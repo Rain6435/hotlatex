@@ -1,26 +1,51 @@
 #![forbid(unsafe_code)]
-//! Per-page scene intermediate representation, deterministic hashing, and page diffing.
+//! Per-page Scene intermediate representation, canonical hashing, and structural diffing for
+//! `hotlatex`.
 //!
-//! All fallible operations in this crate return typed [`SceneError`] values rather than panicking
-//! on malformed geometry or invalid scene metadata.
+//! # Coordinate System
+//!
+//! All coordinates and dimensions in `hlx-scene` use **PDF User Space points** (`pt`, 1/72 inch)
+//! stored as `f64` internally for layout precision:
+//! - **Origin:** Top-left corner of the page `(0.0, 0.0)`.
+//! - **Axes:** `+x` extends right, `+y` extends down.
+//!
+//! Use [`to_pdf_coords`] (or the `to_pdf_coords` methods on [`Point`], [`Rect`], and
+//! [`Transform2D`]) to convert into PDF's native bottom-left Y-up coordinate space.
+//!
+//! # Dual Canonical Hashing
+//!
+//! Each [`PageScene`] carries two deterministic `blake3` hashes computed over normalized,
+//! quantized coordinates (canonicalizing `-0.0` to `+0.0` and rounding to `1e-4 pt` / `1e-6`):
+//! - [`PageScene::visual_hash`]: captures only pixel-rendering state (excludes `StructTag`,
+//!   `LinkAnnotation`, Unicode cluster text, `SpanId`, `ItemId`, `page_index`, and item `bbox`).
+//! - [`PageScene::pdf_hash`]: captures visual state **plus** accessibility `StructTag`s,
+//!   `LinkAnnotation`s, and lossless Unicode cluster mappings.
+//!
+//! All fallible operations return typed [`SceneError`] values rather than panicking on malformed
+//! geometry, unknown resources, or deeply nested groups.
 
-use thiserror::Error;
+mod diff;
+mod error;
+mod geometry;
+mod hash;
+mod resource;
+mod scene;
 
-/// Error type for scene construction, validation, and diffing operations.
-#[derive(Debug, Error)]
-#[non_exhaustive]
-pub enum SceneError {
-    /// Placeholder variant returned while crate functionality is not yet implemented.
-    #[error("hlx-scene operation is not yet implemented")]
-    NotImplemented,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::SceneError;
-
-    #[test]
-    fn error_display_is_non_empty() {
-        assert!(!SceneError::NotImplemented.to_string().is_empty());
-    }
-}
+pub use crate::diff::{DocumentDiff, DocumentScene, MovedItem, PageModification, diff_documents};
+pub use crate::error::SceneError;
+pub use crate::geometry::{Color, Point, Rect, Size, Transform2D, to_pdf_coords};
+pub use crate::hash::{
+    COORD_QUANT_SCALE, PageHashes, UNIT_QUANT_SCALE, canonicalize_f64, compute_page_hash,
+    compute_page_hashes,
+};
+pub use crate::resource::{
+    FontDescriptor, FontId, FontResource, FontStyle, ImageDescriptor, ImageFormat, ImageId,
+    ImageResource, ResourceRegistry,
+};
+pub use crate::scene::{
+    FillRule, FillStyle, GlyphRun, GroupItem, ImageItem, ItemId, LineCap, LineJoin, LinkAnnotation,
+    LinkTarget, MAX_GROUP_DEPTH, PageScene, PathCmd, PathItem, PositionedGlyph, SceneHash,
+    SceneItem, SceneKind, StrokeStyle, StructTag, path_bounds,
+};
+pub use hlx_span::SpanId;
+pub use hlx_vfs::{ContentHash, FileId};
