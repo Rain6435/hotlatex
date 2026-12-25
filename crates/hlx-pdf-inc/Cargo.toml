@@ -12,6 +12,7 @@ blake3.workspace = true
 hlx-scene.workspace = true
 miniz_oxide.workspace = true
 pdf-writer.workspace = true
+subsetter.workspace = true
 thiserror.workspace = true
 ttf-parser.workspace = true
 

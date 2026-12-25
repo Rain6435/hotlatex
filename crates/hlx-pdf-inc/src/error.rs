@@ -1,5 +1,77 @@
-use hlx_scene::{ContentHash, FontId, ImageId, SceneError};
+use std::fmt;
+
+use hlx_scene::{ContentHash, FontId, ImageId, ItemId, SceneError};
 use thiserror::Error;
+
+/// Category of a PDF/A-4 or PDF/UA-2 compliance violation detected prior to export.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ComplianceIssueKind {
+    /// Required document title is missing or empty/whitespace (PDF/UA-2).
+    MissingTitle,
+    /// Required BCP 47 document language tag is missing or empty (PDF/UA-2).
+    MissingLanguage,
+    /// A `Figure` structure element lacks descriptive alt text (PDF/UA-2).
+    MissingFigureAltText {
+        /// 0-based page index containing the offending item.
+        page_index: u32,
+        /// Stable identifier of the offending scene item.
+        item_id: ItemId,
+    },
+    /// A `Formula` structure element lacks alternate LaTeX/MathML description (PDF/UA-2).
+    MissingFormulaAltText {
+        /// 0-based page index containing the offending item.
+        page_index: u32,
+        /// Stable identifier of the offending scene item.
+        item_id: ItemId,
+    },
+    /// A color space incompatible with the requested archival profile was used (PDF/A-4).
+    UnsupportedColorSpace {
+        /// 0-based page index where the unsupported color space appeared.
+        page_index: u32,
+        /// Description of the unsupported color space usage.
+        reason: String,
+    },
+}
+
+/// Structured compliance issue reported inside [`PdfError::ComplianceViolation`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComplianceIssue {
+    /// Machine-readable issue category and location.
+    pub kind: ComplianceIssueKind,
+    /// Human-readable description explaining how to resolve the issue.
+    pub message: String,
+}
+
+impl ComplianceIssue {
+    /// Creates a new [`ComplianceIssue`].
+    #[must_use]
+    pub fn new(kind: ComplianceIssueKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for ComplianceIssue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+
+fn format_compliance_issues(issues: &[ComplianceIssue]) -> String {
+    let mut out = format!("{} compliance issue(s):", issues.len());
+    for issue in issues {
+        out.push(' ');
+        out.push_str(&issue.message);
+        out.push(';');
+    }
+    if out.ends_with(';') {
+        out.pop();
+    }
+    out
+}
 
 /// Error type for incremental PDF construction, page tree management, and resource registries.
 #[derive(Debug, Error, Clone, PartialEq)]
@@ -173,6 +245,35 @@ pub enum PdfError {
         /// Operation or field where the overflow occurred.
         context: &'static str,
     },
+
+    /// Raw font binary bytes are missing when embedding is required for export (e.g., PDF/A-4).
+    #[error("unembedded font {font_id} (content hash {content_hash}): raw font bytes are required")]
+    UnembeddedFont {
+        /// Scene font handle lacking embedded bytes.
+        font_id: FontId,
+        /// Content hash of the missing font binary.
+        content_hash: ContentHash,
+    },
+
+    /// OpenType/TrueType font subsetting failed during clean compaction or export.
+    #[error("font subsetting failed for font {font_id}: {reason}")]
+    FontSubsettingFailed {
+        /// Scene font handle being subsetted.
+        font_id: FontId,
+        /// Human-readable reason returned by the subsetter.
+        reason: String,
+    },
+
+    /// Supplied `PdfDate` component lies outside its valid calendar or timezone range.
+    #[error("invalid PDF date: {reason}")]
+    InvalidDate {
+        /// Human-readable description of the out-of-range component.
+        reason: String,
+    },
+
+    /// One or more PDF/A-4 or PDF/UA-2 compliance requirements were not satisfied.
+    #[error("PDF compliance violation: {}", format_compliance_issues(.0))]
+    ComplianceViolation(Vec<ComplianceIssue>),
 
     /// Error propagated from `hlx-scene`.
     #[error(transparent)]
