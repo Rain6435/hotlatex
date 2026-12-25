@@ -64,6 +64,7 @@ comemo = "0.5.1"
 
 # PDF writing & rendering
 pdf-writer = "0.16.0"
+miniz_oxide = "0.9.1"
 ttf-parser = "0.25.1"
 krilla = "0.8.2"
 hayro = "0.10.0"

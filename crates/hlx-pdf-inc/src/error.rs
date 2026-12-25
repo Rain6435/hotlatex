@@ -90,6 +90,90 @@ pub enum PdfError {
         content_hash: ContentHash,
     },
 
+    /// Attempted to call `initialize` on a session that is already initialized.
+    #[error("incremental PDF session is already initialized")]
+    SessionAlreadyInitialized,
+
+    /// Attempted to apply a diff before initializing the incremental PDF session.
+    #[error("incremental PDF session is not initialized")]
+    SessionNotInitialized,
+
+    /// Raw font binary bytes required for embedding were not provided to the session.
+    #[error("missing raw font bytes for font {font_id} (content hash {content_hash})")]
+    MissingFontData {
+        /// Scene font handle lacking payload bytes.
+        font_id: FontId,
+        /// Content hash of the missing font binary.
+        content_hash: ContentHash,
+    },
+
+    /// Raw image payload bytes required for embedding were not provided to the session.
+    #[error("missing raw image bytes for image {image_id} (content hash {content_hash})")]
+    MissingImageData {
+        /// Scene image handle lacking payload bytes.
+        image_id: ImageId,
+        /// Content hash of the missing image binary.
+        content_hash: ContentHash,
+    },
+
+    /// Glyph ID cannot be encoded as a 16-bit Identity-H CID.
+    #[error("glyph id {glyph_id} for font {font_id} exceeds Identity-H 16-bit range")]
+    InvalidGlyphId {
+        /// Font handle owning the glyph.
+        font_id: FontId,
+        /// Out-of-range glyph identifier.
+        glyph_id: u32,
+    },
+
+    /// Supplied `DocumentDiff` does not match the current session state or target `DocumentScene`.
+    #[error("document diff mismatch: {reason}")]
+    DiffMismatch {
+        /// Human-readable description of the mismatch.
+        reason: String,
+    },
+
+    /// Generic structural PDF syntax error detected while parsing or validating PDF bytes.
+    #[error("invalid PDF: {reason}")]
+    InvalidPdf {
+        /// Human-readable description of the structural error.
+        reason: String,
+    },
+
+    /// Cross-reference stream or trailer structure failed validation.
+    #[error("invalid cross-reference structure: {reason}")]
+    InvalidXref {
+        /// Human-readable description of the xref error.
+        reason: String,
+    },
+
+    /// A `/Prev` pointer chain revisited a previously visited xref byte offset.
+    #[error("cycle detected in /Prev xref chain at byte offset {offset}")]
+    XrefCycleDetected {
+        /// Repeated absolute byte offset.
+        offset: u64,
+    },
+
+    /// Walking a `/Prev` xref chain exceeded the configured safety ceiling.
+    #[error("xref /Prev chain exceeded maximum revision limit ({max})")]
+    MaxRevisionsExceeded {
+        /// Maximum allowed revision count.
+        max: usize,
+    },
+
+    /// Decompressing a FlateDecode PDF or PNG stream failed or exceeded safety bounds.
+    #[error("stream decompression failed: {reason}")]
+    StreamDecompressionFailed {
+        /// Human-readable decompression error description.
+        reason: String,
+    },
+
+    /// Arithmetic overflow while computing PDF offsets, sizes, or dimensions.
+    #[error("integer overflow in {context}")]
+    IntegerOverflow {
+        /// Operation or field where the overflow occurred.
+        context: &'static str,
+    },
+
     /// Error propagated from `hlx-scene`.
     #[error(transparent)]
     Scene(#[from] SceneError),
