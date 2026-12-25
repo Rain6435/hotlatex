@@ -1,0 +1,66 @@
+# Sequential Agent Task Backlog (`T01` – `T12`)
+
+This directory contains the authoritative, sequential engineering specifications for building **`hotlatex` (`hlx`)** from scratch to a complete, embeddable hot-reloading LaTeX-to-PDF engine.
+
+Every task file is mirrored 1:1 as a **GitHub Issue** grouped under **4 Milestones**.
+
+## Execution Order & Dependency Graph
+
+```mermaid
+flowchart TD
+    T01["T01: Workspace & CI Setup"] --> T02["T02: hlx-vfs & hlx-span"]
+    T02 --> T03["T03: hlx-scene IR & PageDiff"]
+    T03 --> T04["T04: hlx-spatial R*-Tree & DirtyRects"]
+    T03 --> T05["T05: hlx-pdf-inc Page Tree & Fonts"]
+    T05 --> T06["T06: hlx-pdf-inc Incremental Updater"]
+    T06 --> T07["T07: hlx-pdf-inc Compactor & Compliance"]
+    T03 --> T08["T08: hlx-backend Trait & Rust Frontend"]
+    T08 --> T09["T09: hlx-backend-tex Checkpointed Bridge"]
+    T04 --> T10["T10: hlx-engine Two-Speed Orchestrator"]
+    T06 --> T10
+    T08 --> T10
+    T06 --> T11["T11: hlx-render Incremental Rasterizer"]
+    T04 --> T11
+    T10 --> T12["T12: hlx-ffi C SDK & E2E Benchmarks"]
+    T11 --> T12
+    T07 --> T12
+```
+
+## Task Index
+
+### Milestone 1: Core Infrastructure, Scene IR & Spatial Index
+| ID | File | Crate(s) | Depends On |
+| :--- | :--- | :--- | :--- |
+| **T01** | [T01-workspace-and-ci-setup.md](T01-workspace-and-ci-setup.md) | Workspace root | None |
+| **T02** | [T02-hlx-vfs-and-span-system.md](T02-hlx-vfs-and-span-system.md) | `hlx-vfs`, `hlx-span` | T01 |
+| **T03** | [T03-hlx-scene-ir-and-page-diffing.md](T03-hlx-scene-ir-and-page-diffing.md) | `hlx-scene` | T02 |
+| **T04** | [T04-hlx-spatial-index-and-dirty-rects.md](T04-hlx-spatial-index-and-dirty-rects.md) | `hlx-spatial` | T03 |
+
+### Milestone 2: ISO 32000-2 Incremental PDF Engine & Standards Compliance
+| ID | File | Crate(s) | Depends On |
+| :--- | :--- | :--- | :--- |
+| **T05** | [T05-hlx-pdf-balanced-page-tree-and-fonts.md](T05-hlx-pdf-balanced-page-tree-and-fonts.md) | `hlx-pdf-inc` | T03 |
+| **T06** | [T06-hlx-pdf-incremental-updater.md](T06-hlx-pdf-incremental-updater.md) | `hlx-pdf-inc` | T05 |
+| **T07** | [T07-hlx-pdf-compactor-and-compliance.md](T07-hlx-pdf-compactor-and-compliance.md) | `hlx-pdf-inc` | T06 |
+
+### Milestone 3: Pluggable Compiler Backends (Dual-Track)
+| ID | File | Crate(s) | Depends On |
+| :--- | :--- | :--- | :--- |
+| **T08** | [T08-hlx-backend-trait-and-rust-latex-frontend.md](T08-hlx-backend-trait-and-rust-latex-frontend.md) | `hlx-backend` | T03 |
+| **T09** | [T09-hlx-backend-checkpointed-tex-bridge.md](T09-hlx-backend-checkpointed-tex-bridge.md) | `hlx-backend-tex` | T08 |
+
+### Milestone 4: Orchestrator, Incremental Renderer & Embeddable C FFI SDK
+| ID | File | Crate(s) | Depends On |
+| :--- | :--- | :--- | :--- |
+| **T10** | [T10-hlx-engine-two-speed-orchestrator.md](T10-hlx-engine-two-speed-orchestrator.md) | `hlx-engine` | T04, T06, T08 |
+| **T11** | [T11-hlx-render-incremental-rasterizer.md](T11-hlx-render-incremental-rasterizer.md) | `hlx-render` | T04, T06 |
+| **T12** | [T12-hlx-ffi-c-sdk-and-e2e-benchmarks.md](T12-hlx-ffi-c-sdk-and-e2e-benchmarks.md) | `hlx-ffi`, `examples/c_embed` | T07, T10, T11 |
+
+## Agent Execution Protocol
+
+Every agent picking up a task **must** follow these rules:
+1. **Verify dependencies:** Confirm all prerequisite tasks in `Depends On` are merged to `main` and passing CI.
+2. **Branch per task:** Create branch `feat/tXX-<short-slug>` from `main`.
+3. **Read the entire spec first:** Implement every functional requirement, invariant, and edge case—do not skip error paths or bounds checks.
+4. **Enforce safety & lints:** All pure-Rust crates must compile with `#![forbid(unsafe_code)]` (only `hlx-ffi` and Unix `fork()` shims in `hlx-backend-tex` may use `unsafe`, with `// SAFETY:` comments). Zero `cargo clippy --workspace --all-targets -- -D warnings` warnings.
+5. **Prove acceptance criteria:** Run all unit, integration, and conformance tests specified in the task before opening a PR referencing `Closes #<issue-number>`.
