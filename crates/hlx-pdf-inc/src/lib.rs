@@ -5,10 +5,14 @@
 //! on corrupt PDFs, invalid fonts, or compliance violations.
 
 mod allocator;
+mod content;
 mod error;
 mod font_registry;
+mod image_codec;
 mod image_registry;
 mod page_tree;
+mod session;
+mod xref;
 
 pub use crate::allocator::{MAX_OBJECT_ID, ObjIdAllocator};
 pub use crate::error::PdfError;
@@ -21,4 +25,6 @@ pub use crate::page_tree::{
     BalancedPageTree, BranchingFactor, DEFAULT_MAX_CHILDREN, DEFAULT_MIN_CHILDREN, MAX_TREE_DEPTH,
     PageInsertResult, PageLeaf, PageRemoveResult, PageTreeNode, PagesBranch, TreeUpdate,
 };
+pub use crate::session::{IncrementalPdfSession, PdfVersion, RevisionPatch};
+pub use crate::xref::{MAX_REVISIONS, XrefChainReport, XrefRevisionInfo, verify_xref_chain};
 pub use pdf_writer::Ref;

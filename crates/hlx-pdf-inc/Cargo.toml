@@ -8,10 +8,15 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+blake3.workspace = true
 hlx-scene.workspace = true
+miniz_oxide.workspace = true
 pdf-writer.workspace = true
 thiserror.workspace = true
 ttf-parser.workspace = true
+
+[dev-dependencies]
+hayro-syntax.workspace = true
 
 [lints]
 workspace = true
