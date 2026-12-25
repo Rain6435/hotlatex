@@ -4,23 +4,21 @@
 //! All fallible operations in this crate return typed [`PdfError`] values rather than panicking
 //! on corrupt PDFs, invalid fonts, or compliance violations.
 
-use thiserror::Error;
+mod allocator;
+mod error;
+mod font_registry;
+mod image_registry;
+mod page_tree;
 
-/// Error type for incremental PDF generation and compaction operations.
-#[derive(Debug, Error)]
-#[non_exhaustive]
-pub enum PdfError {
-    /// Placeholder variant returned while crate functionality is not yet implemented.
-    #[error("hlx-pdf-inc operation is not yet implemented")]
-    NotImplemented,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::PdfError;
-
-    #[test]
-    fn error_display_is_non_empty() {
-        assert!(!PdfError::NotImplemented.to_string().is_empty());
-    }
-}
+pub use crate::allocator::{MAX_OBJECT_ID, ObjIdAllocator};
+pub use crate::error::PdfError;
+pub use crate::font_registry::{
+    CidWidthEntry, FontProgramFormat, LiveFontEntry, LiveFontRefs, LiveFontRegistry,
+    ParsedFontMetrics, REFS_PER_LIVE_FONT,
+};
+pub use crate::image_registry::{LiveImageEntry, LiveImageRegistry};
+pub use crate::page_tree::{
+    BalancedPageTree, BranchingFactor, DEFAULT_MAX_CHILDREN, DEFAULT_MIN_CHILDREN, MAX_TREE_DEPTH,
+    PageInsertResult, PageLeaf, PageRemoveResult, PageTreeNode, PagesBranch, TreeUpdate,
+};
+pub use pdf_writer::Ref;
