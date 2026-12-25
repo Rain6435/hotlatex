@@ -107,6 +107,10 @@ dependencies = [
 name = "hlx-scene"
 version = "0.1.0"
 dependencies = [
+ "blake3",
+ "hlx-span",
+ "hlx-vfs",
+ "serde",
  "thiserror",
 ]
 
