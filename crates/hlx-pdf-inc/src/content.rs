@@ -1,16 +1,18 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU16;
 
 use hlx_scene::{
     Color, FillRule, FontId, GlyphRun, GroupItem, ImageId, ImageItem, LineCap, LineJoin,
     LinkAnnotation, LinkTarget, MAX_GROUP_DEPTH, PageScene, PathCmd, PathItem, Point, SceneItem,
-    SceneKind, StrokeStyle, Transform2D,
+    SceneKind, StrokeStyle, StructTag, Transform2D,
 };
 use miniz_oxide::deflate::compress_to_vec_zlib;
-use pdf_writer::types::{LineCapStyle, LineJoinStyle};
+use pdf_writer::types::{LineCapStyle, LineJoinStyle, StructRole2};
 use pdf_writer::{Content, Name, Settings, Str};
+use subsetter::GlyphRemapper;
 
 use crate::error::PdfError;
-use crate::font_registry::LiveFontRegistry;
+use crate::font_registry::{LiveFontRegistry, ParsedFontMetrics};
 use crate::image_registry::LiveImageRegistry;
 
 /// Default zlib compression level for PDF content streams.
@@ -82,6 +84,58 @@ pub(crate) struct LoweredPageContent {
     pub(crate) links: Vec<CollectedLink>,
 }
 
+/// Subsetted font lookup entry used during clean compacted export.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CompactFontInfo<'a> {
+    pub(crate) pdf_resource_name: &'a str,
+    pub(crate) metrics: &'a ParsedFontMetrics,
+    pub(crate) remapper: &'a GlyphRemapper,
+}
+
+/// Maps scene [`FontId`] handles to deduplicated subsetted font entries.
+pub(crate) type CompactFontLookup<'a> = BTreeMap<FontId, CompactFontInfo<'a>>;
+
+/// Maps scene [`ImageId`] handles to deduplicated PDF `/XObject` resource names.
+pub(crate) type CompactImageLookup = BTreeMap<ImageId, String>;
+
+/// Child node inside a captured PDF/UA-2 logical structure element.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StructChildNode {
+    /// Nested structure element index inside [`PageStructCapture::elements`].
+    Elem(usize),
+    /// Marked content identifier (`/MCID`) on this page.
+    Mcid(i32),
+    /// Index of a link annotation inside [`CompactedPageContent::links`].
+    LinkAnnot(usize),
+}
+
+/// Captured PDF 2.0 structure element emitted while lowering a tagged page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CapturedStructElem {
+    pub(crate) role: StructRole2,
+    pub(crate) alt: Option<String>,
+    pub(crate) children: Vec<StructChildNode>,
+}
+
+/// Per-page logical structure tree capture used to build `/StructTreeRoot` and `/ParentTree`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PageStructCapture {
+    pub(crate) root_children: Vec<usize>,
+    pub(crate) elements: Vec<CapturedStructElem>,
+    pub(crate) mcid_to_elem: Vec<usize>,
+}
+
+/// Output of lowering a [`PageScene`] for clean compacted (and optionally tagged) export.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CompactedPageContent {
+    pub(crate) compressed_stream: Vec<u8>,
+    pub(crate) used_font_names: BTreeSet<String>,
+    pub(crate) used_image_names: BTreeSet<String>,
+    pub(crate) used_ext_gstates: BTreeSet<AlphaStateKey>,
+    pub(crate) links: Vec<CollectedLink>,
+    pub(crate) struct_capture: Option<PageStructCapture>,
+}
+
 /// Lowers a [`PageScene`] from top-left Y-down coordinates into a deterministic Flate-compressed
 /// PDF content stream (bottom-left Y-up).
 pub(crate) fn lower_page_scene(
@@ -92,12 +146,15 @@ pub(crate) fn lower_page_scene(
     let mut ctx = LowerContext {
         content: Content::with_settings(Settings { pretty: false }),
         page_height: page.size.height,
-        font_registry,
-        image_registry,
+        fonts: FontResolver::Live(font_registry),
+        images: ImageResolver::Live(image_registry),
         used_fonts: BTreeSet::new(),
         used_images: BTreeSet::new(),
+        used_font_names: BTreeSet::new(),
+        used_image_names: BTreeSet::new(),
         used_ext_gstates: BTreeSet::new(),
         links: Vec::new(),
+        tagging: None,
     };
 
     ctx.lower_items(&page.items, Transform2D::IDENTITY, 0)?;
@@ -114,15 +171,161 @@ pub(crate) fn lower_page_scene(
     })
 }
 
+/// Lowers a [`PageScene`] using deduplicated subsetted fonts, deduplicated images, and optional
+/// PDF/UA-2 marked content sequences (`BDC`/`EMC` + `/Artifact BMC ... EMC`).
+pub(crate) fn lower_page_scene_compacted(
+    page: &PageScene,
+    font_lookup: &CompactFontLookup<'_>,
+    image_lookup: &CompactImageLookup,
+    tagged: bool,
+) -> Result<CompactedPageContent, PdfError> {
+    let tagging = if tagged {
+        Some(TaggingState::new())
+    } else {
+        None
+    };
+
+    let mut ctx = LowerContext {
+        content: Content::with_settings(Settings { pretty: false }),
+        page_height: page.size.height,
+        fonts: FontResolver::Compact(font_lookup),
+        images: ImageResolver::Compact(image_lookup),
+        used_fonts: BTreeSet::new(),
+        used_images: BTreeSet::new(),
+        used_font_names: BTreeSet::new(),
+        used_image_names: BTreeSet::new(),
+        used_ext_gstates: BTreeSet::new(),
+        links: Vec::new(),
+        tagging,
+    };
+
+    ctx.lower_items(&page.items, Transform2D::IDENTITY, 0)?;
+
+    let raw_stream = ctx.content.finish();
+    let compressed_stream = compress_to_vec_zlib(raw_stream.as_slice(), ZLIB_LEVEL);
+    let struct_capture = ctx.tagging.map(TaggingState::finish);
+
+    Ok(CompactedPageContent {
+        compressed_stream,
+        used_font_names: ctx.used_font_names,
+        used_image_names: ctx.used_image_names,
+        used_ext_gstates: ctx.used_ext_gstates,
+        links: ctx.links,
+        struct_capture,
+    })
+}
+
+enum FontResolver<'a> {
+    Live(&'a LiveFontRegistry),
+    Compact(&'a CompactFontLookup<'a>),
+}
+
+enum ImageResolver<'a> {
+    Live(&'a LiveImageRegistry),
+    Compact(&'a CompactImageLookup),
+}
+
+struct TaggingState {
+    root_children: Vec<usize>,
+    elements: Vec<CapturedStructElem>,
+    mcid_to_elem: Vec<usize>,
+    active_stack: Vec<(usize, String)>,
+    inside_artifact: bool,
+}
+
+impl TaggingState {
+    fn new() -> Self {
+        Self {
+            root_children: Vec::new(),
+            elements: Vec::new(),
+            mcid_to_elem: Vec::new(),
+            active_stack: Vec::new(),
+            inside_artifact: false,
+        }
+    }
+
+    fn push_elem(&mut self, role: StructRole2, alt: Option<String>) -> usize {
+        let idx = self.elements.len();
+        self.elements.push(CapturedStructElem {
+            role,
+            alt,
+            children: Vec::new(),
+        });
+        if let Some(&(parent_idx, _)) = self.active_stack.last() {
+            self.elements[parent_idx]
+                .children
+                .push(StructChildNode::Elem(idx));
+        } else {
+            self.root_children.push(idx);
+        }
+        idx
+    }
+
+    fn alloc_mcid(&mut self, elem_idx: usize) -> i32 {
+        let mcid = self.mcid_to_elem.len() as i32;
+        self.mcid_to_elem.push(elem_idx);
+        self.elements[elem_idx]
+            .children
+            .push(StructChildNode::Mcid(mcid));
+        mcid
+    }
+
+    fn attach_link_annot(&mut self, link_idx: usize) {
+        if self.inside_artifact {
+            return;
+        }
+        let elem_idx = self.push_elem(StructRole2::Link, None);
+        self.elements[elem_idx]
+            .children
+            .push(StructChildNode::LinkAnnot(link_idx));
+    }
+
+    fn finish(self) -> PageStructCapture {
+        PageStructCapture {
+            root_children: self.root_children,
+            elements: self.elements,
+            mcid_to_elem: self.mcid_to_elem,
+        }
+    }
+}
+
+fn map_struct_tag(tag: &StructTag) -> Option<(StructRole2, String, Option<String>)> {
+    match tag {
+        StructTag::Heading(level) => {
+            let clamped = (*level).max(1);
+            let nz = NonZeroU16::new(u16::from(clamped))?;
+            Some((StructRole2::Heading(nz), format!("H{clamped}"), None))
+        }
+        StructTag::Paragraph => Some((StructRole2::P, "P".to_string(), None)),
+        StructTag::Formula { alt_latex } => Some((
+            StructRole2::Formula,
+            "Formula".to_string(),
+            Some(alt_latex.clone()),
+        )),
+        StructTag::Figure { alt_text } => Some((
+            StructRole2::Figure,
+            "Figure".to_string(),
+            Some(alt_text.clone()),
+        )),
+        StructTag::Table => Some((StructRole2::Table, "Table".to_string(), None)),
+        StructTag::List => Some((StructRole2::L, "L".to_string(), None)),
+        StructTag::ListItem => Some((StructRole2::LI, "LI".to_string(), None)),
+        StructTag::Artifact => None,
+    }
+}
+
 struct LowerContext<'a> {
     content: Content,
     page_height: f64,
-    font_registry: &'a LiveFontRegistry,
-    image_registry: &'a LiveImageRegistry,
+    fonts: FontResolver<'a>,
+    images: ImageResolver<'a>,
     used_fonts: BTreeSet<FontId>,
     used_images: BTreeSet<ImageId>,
+    used_font_names: BTreeSet<String>,
+    used_image_names: BTreeSet<String>,
     used_ext_gstates: BTreeSet<AlphaStateKey>,
     links: Vec<CollectedLink>,
+    tagging: Option<TaggingState>,
 }
 
 impl LowerContext<'_> {
@@ -140,10 +343,42 @@ impl LowerContext<'_> {
 
         for item in items {
             match &item.kind {
-                SceneKind::GlyphRun(run) => self.lower_glyph_run(run)?,
-                SceneKind::Path(path) => self.lower_path(path)?,
-                SceneKind::Image(image) => self.lower_image(image)?,
-                SceneKind::Group(group) => self.lower_group(group, acc_transform, depth)?,
+                SceneKind::GlyphRun(run) => {
+                    if run.glyphs.is_empty() {
+                        continue;
+                    }
+                    let mc_close = self.begin_leaf_marking(item.struct_tag.as_ref());
+                    let res = self.lower_glyph_run(run);
+                    if mc_close {
+                        self.content.end_marked_content();
+                    }
+                    res?;
+                }
+                SceneKind::Path(path) => {
+                    if path.commands.is_empty() || (path.fill.is_none() && path.stroke.is_none()) {
+                        continue;
+                    }
+                    let mc_close = self.begin_leaf_marking(item.struct_tag.as_ref());
+                    let res = self.lower_path(path);
+                    if mc_close {
+                        self.content.end_marked_content();
+                    }
+                    res?;
+                }
+                SceneKind::Image(image) => {
+                    if image.dest_rect.width <= 0.0 || image.dest_rect.height <= 0.0 {
+                        continue;
+                    }
+                    let mc_close = self.begin_leaf_marking(item.struct_tag.as_ref());
+                    let res = self.lower_image(image);
+                    if mc_close {
+                        self.content.end_marked_content();
+                    }
+                    res?;
+                }
+                SceneKind::Group(group) => {
+                    self.lower_group(group, item.struct_tag.as_ref(), acc_transform, depth)?;
+                }
                 SceneKind::LinkAnnotation(link) => {
                     self.collect_link(link, acc_transform)?;
                 }
@@ -152,19 +387,81 @@ impl LowerContext<'_> {
         Ok(())
     }
 
+    /// Begins a marked-content sequence (`/<Tag> << /MCID <n> >> BDC` or `/Artifact BMC`) for a
+    /// visible leaf item when tagging is active. Returns `true` if `EMC` must be emitted after
+    /// drawing the leaf.
+    fn begin_leaf_marking(&mut self, tag: Option<&StructTag>) -> bool {
+        let Some(tagging) = self.tagging.as_mut() else {
+            return false;
+        };
+        if tagging.inside_artifact {
+            return false;
+        }
+        match tag {
+            Some(StructTag::Artifact) => {
+                self.content.begin_marked_content(Name(b"Artifact"));
+                true
+            }
+            Some(semantic) => {
+                let Some((role, tag_name, alt)) = map_struct_tag(semantic) else {
+                    self.content.begin_marked_content(Name(b"Artifact"));
+                    return true;
+                };
+                let elem_idx = tagging.push_elem(role, alt);
+                let mcid = tagging.alloc_mcid(elem_idx);
+                self.content
+                    .begin_marked_content_with_properties(Name(tag_name.as_bytes()))
+                    .properties()
+                    .identify(mcid);
+                true
+            }
+            None => {
+                if let Some((parent_idx, parent_tag)) = tagging.active_stack.last().cloned() {
+                    let mcid = tagging.alloc_mcid(parent_idx);
+                    self.content
+                        .begin_marked_content_with_properties(Name(parent_tag.as_bytes()))
+                        .properties()
+                        .identify(mcid);
+                } else {
+                    self.content.begin_marked_content(Name(b"Artifact"));
+                }
+                true
+            }
+        }
+    }
+
     fn lower_glyph_run(&mut self, run: &GlyphRun) -> Result<(), PdfError> {
         if run.glyphs.is_empty() {
             return Ok(());
         }
         run.validate(None)?;
 
-        let font_entry = self
-            .font_registry
-            .get(run.font)
-            .ok_or(PdfError::UnknownFont { font_id: run.font })?;
+        let (font_name, metrics, remapper): (String, &ParsedFontMetrics, Option<&GlyphRemapper>) =
+            match self.fonts {
+                FontResolver::Live(reg) => {
+                    let entry = reg
+                        .get(run.font)
+                        .ok_or(PdfError::UnknownFont { font_id: run.font })?;
+                    (
+                        LiveFontRegistry::pdf_resource_name(run.font),
+                        &entry.metrics,
+                        None,
+                    )
+                }
+                FontResolver::Compact(lookup) => {
+                    let info = lookup
+                        .get(&run.font)
+                        .ok_or(PdfError::UnknownFont { font_id: run.font })?;
+                    (
+                        info.pdf_resource_name.to_string(),
+                        info.metrics,
+                        Some(info.remapper),
+                    )
+                }
+            };
         self.used_fonts.insert(run.font);
+        self.used_font_names.insert(font_name.clone());
 
-        let font_name = LiveFontRegistry::pdf_resource_name(run.font);
         let font_size = canon_f32_raw(run.font_size_pt);
         let origin_pdf = run.origin.to_pdf_coords(self.page_height)?;
         let ox = origin_pdf.x;
@@ -194,13 +491,19 @@ impl LowerContext<'_> {
                     glyph_id: glyph.glyph_id,
                 });
             }
-            let gid = glyph.glyph_id as u16;
-            let pdf_width = font_entry
-                .metrics
+            let old_gid = glyph.glyph_id as u16;
+            let emit_gid = match remapper {
+                Some(map) => map.get(old_gid).ok_or(PdfError::InvalidGlyphId {
+                    font_id: run.font,
+                    glyph_id: glyph.glyph_id,
+                })?,
+                None => old_gid,
+            };
+            let pdf_width = metrics
                 .glyph_widths
-                .get(usize::from(gid))
+                .get(usize::from(old_gid))
                 .copied()
-                .unwrap_or(font_entry.metrics.default_width);
+                .unwrap_or(metrics.default_width);
             let expected_advance = (f32::from(pdf_width) / 1000.0) * font_size;
 
             if glyph.y_offset != 0.0 {
@@ -215,7 +518,7 @@ impl LowerContext<'_> {
                 let gy = oy - f64::from(glyph.y_offset);
                 self.content
                     .set_text_matrix([1.0, 0.0, 0.0, 1.0, canon_f32(gx), canon_f32(gy)]);
-                self.content.show(Str(&gid.to_be_bytes()));
+                self.content.show(Str(&emit_gid.to_be_bytes()));
                 cursor_x += f64::from(glyph.x_advance);
                 self.content.set_text_matrix([
                     1.0,
@@ -238,7 +541,7 @@ impl LowerContext<'_> {
                 }
             }
 
-            gid_run.extend_from_slice(&gid.to_be_bytes());
+            gid_run.extend_from_slice(&emit_gid.to_be_bytes());
             tj_open = true;
 
             let delta_x = (glyph.x_advance - glyph.x_offset) - expected_advance;
@@ -322,12 +625,26 @@ impl LowerContext<'_> {
 
     fn lower_image(&mut self, image: &ImageItem) -> Result<(), PdfError> {
         image.validate(None)?;
-        if self.image_registry.get(image.image_id).is_none() {
-            return Err(PdfError::UnknownImage {
-                image_id: image.image_id,
-            });
-        }
+        let image_name = match self.images {
+            ImageResolver::Live(reg) => {
+                if reg.get(image.image_id).is_none() {
+                    return Err(PdfError::UnknownImage {
+                        image_id: image.image_id,
+                    });
+                }
+                LiveImageRegistry::pdf_resource_name(image.image_id)
+            }
+            ImageResolver::Compact(lookup) => {
+                lookup
+                    .get(&image.image_id)
+                    .cloned()
+                    .ok_or(PdfError::UnknownImage {
+                        image_id: image.image_id,
+                    })?
+            }
+        };
         self.used_images.insert(image.image_id);
+        self.used_image_names.insert(image_name.clone());
 
         if image.dest_rect.width <= 0.0 || image.dest_rect.height <= 0.0 {
             return Ok(());
@@ -351,7 +668,6 @@ impl LowerContext<'_> {
                 .multiply(&m_rect)
         };
 
-        let image_name = LiveImageRegistry::pdf_resource_name(image.image_id);
         self.content.save_state();
         self.content.transform(transform_to_f32(&matrix));
         self.content.x_object(Name(image_name.as_bytes()));
@@ -362,6 +678,7 @@ impl LowerContext<'_> {
     fn lower_group(
         &mut self,
         group: &GroupItem,
+        struct_tag: Option<&StructTag>,
         acc_transform: Transform2D,
         depth: usize,
     ) -> Result<(), PdfError> {
@@ -371,6 +688,32 @@ impl LowerContext<'_> {
                 context: "Group.opacity",
                 reason: "opacity must be finite and within [0.0, 1.0]",
             }));
+        }
+
+        let mut entered_artifact = false;
+        let mut pushed_elem = false;
+        if let Some(tagging) = self.tagging.as_mut()
+            && !tagging.inside_artifact
+        {
+            match struct_tag {
+                Some(StructTag::Artifact) => {
+                    tagging.inside_artifact = true;
+                    entered_artifact = true;
+                    self.content.begin_marked_content(Name(b"Artifact"));
+                }
+                Some(semantic) => {
+                    if let Some((role, tag_name, alt)) = map_struct_tag(semantic) {
+                        let elem_idx = tagging.push_elem(role, alt);
+                        tagging.active_stack.push((elem_idx, tag_name));
+                        pushed_elem = true;
+                    } else {
+                        tagging.inside_artifact = true;
+                        entered_artifact = true;
+                        self.content.begin_marked_content(Name(b"Artifact"));
+                    }
+                }
+                None => {}
+            }
         }
 
         self.content.save_state();
@@ -394,10 +737,20 @@ impl LowerContext<'_> {
         }
 
         let child_transform = acc_transform.multiply(&group.transform);
-        self.lower_items(&group.children, child_transform, depth + 1)?;
+        let res = self.lower_items(&group.children, child_transform, depth + 1);
 
         self.content.restore_state();
-        Ok(())
+
+        if let Some(tagging) = self.tagging.as_mut() {
+            if pushed_elem {
+                tagging.active_stack.pop();
+            }
+            if entered_artifact {
+                tagging.inside_artifact = false;
+                self.content.end_marked_content();
+            }
+        }
+        res
     }
 
     fn collect_link(
@@ -408,6 +761,7 @@ impl LowerContext<'_> {
         link.validate()?;
         let world_rect = acc_transform.transform_rect(link.rect);
         let bbox = world_rect.to_pdf_bbox(self.page_height)?;
+        let link_idx = self.links.len();
         self.links.push(CollectedLink {
             pdf_bbox: [
                 canon_f32(bbox[0]),
@@ -417,6 +771,9 @@ impl LowerContext<'_> {
             ],
             target: link.target.clone(),
         });
+        if let Some(tagging) = self.tagging.as_mut() {
+            tagging.attach_link_annot(link_idx);
+        }
         Ok(())
     }
 

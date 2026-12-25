@@ -212,61 +212,7 @@ impl ParsedFontMetrics {
     /// Encodes all glyph widths that differ from `default_width` into compact PDF `/W` entries.
     #[must_use]
     pub fn compact_w_array(&self) -> Vec<CidWidthEntry> {
-        let mut entries = Vec::new();
-        let len = self.glyph_widths.len();
-        let mut i = 0usize;
-
-        while i < len {
-            let w = self.glyph_widths[i];
-            if w == self.default_width {
-                i += 1;
-                continue;
-            }
-
-            // Measure run of equal widths starting at `i`.
-            let mut run_end = i + 1;
-            while run_end < len && self.glyph_widths[run_end] == w {
-                run_end += 1;
-            }
-            let run_len = run_end - i;
-            if run_len >= 3 {
-                entries.push(CidWidthEntry::Range {
-                    start_cid: i as u16,
-                    end_cid: (run_end - 1) as u16,
-                    width: w,
-                });
-                i = run_end;
-                continue;
-            }
-
-            // Otherwise accumulate a contiguous list until hitting a default width or an equal-run
-            // of length >= 3.
-            let list_start = i;
-            let mut widths = Vec::new();
-            while i < len {
-                let cur = self.glyph_widths[i];
-                if cur == self.default_width {
-                    break;
-                }
-                let mut eq_end = i + 1;
-                while eq_end < len && self.glyph_widths[eq_end] == cur {
-                    eq_end += 1;
-                }
-                if eq_end - i >= 3 {
-                    break;
-                }
-                widths.push(cur);
-                i += 1;
-            }
-            if !widths.is_empty() {
-                entries.push(CidWidthEntry::List {
-                    start_cid: list_start as u16,
-                    widths,
-                });
-            }
-        }
-
-        entries
+        encode_compact_w_array(&self.glyph_widths, self.default_width)
     }
 
     /// Generates a deterministic ISO 32000-2 §9.10.3 `/ToUnicode` CMap stream for all mapped GIDs.
@@ -630,7 +576,68 @@ fn scale_to_pdf_units_u16(value: u16, units_per_em: u16) -> u16 {
     scaled.min(u64::from(u16::MAX)) as u16
 }
 
-fn most_frequent_width(widths: &[u16]) -> u16 {
+pub(crate) fn encode_compact_w_array(
+    glyph_widths: &[u16],
+    default_width: u16,
+) -> Vec<CidWidthEntry> {
+    let mut entries = Vec::new();
+    let len = glyph_widths.len();
+    let mut i = 0usize;
+
+    while i < len {
+        let w = glyph_widths[i];
+        if w == default_width {
+            i += 1;
+            continue;
+        }
+
+        // Measure run of equal widths starting at `i`.
+        let mut run_end = i + 1;
+        while run_end < len && glyph_widths[run_end] == w {
+            run_end += 1;
+        }
+        let run_len = run_end - i;
+        if run_len >= 3 {
+            entries.push(CidWidthEntry::Range {
+                start_cid: i as u16,
+                end_cid: (run_end - 1) as u16,
+                width: w,
+            });
+            i = run_end;
+            continue;
+        }
+
+        // Otherwise accumulate a contiguous list until hitting a default width or an equal-run
+        // of length >= 3.
+        let list_start = i;
+        let mut widths = Vec::new();
+        while i < len {
+            let cur = glyph_widths[i];
+            if cur == default_width {
+                break;
+            }
+            let mut eq_end = i + 1;
+            while eq_end < len && glyph_widths[eq_end] == cur {
+                eq_end += 1;
+            }
+            if eq_end - i >= 3 {
+                break;
+            }
+            widths.push(cur);
+            i += 1;
+        }
+        if !widths.is_empty() {
+            entries.push(CidWidthEntry::List {
+                start_cid: list_start as u16,
+                widths,
+            });
+        }
+    }
+
+    entries
+}
+
+pub(crate) fn most_frequent_width(widths: &[u16]) -> u16 {
     if widths.is_empty() {
         return 1000;
     }

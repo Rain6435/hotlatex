@@ -55,6 +55,15 @@ pub(crate) struct XrefEmitResult {
     pub(crate) xref_obj_bytes_len: usize,
 }
 
+/// Cross-reference entry emitted into a pure `/Type /XRef` stream (ISO 32000-2 §7.5.8.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum XrefEntry {
+    /// Type 1: uncompressed top-level indirect object at an absolute byte offset.
+    InUse { offset: u64, generation: u16 },
+    /// Type 2: compressed object stored inside a `/Type /ObjStm` stream.
+    Compressed { obj_stm_id: i32, index: u16 },
+}
+
 /// Parameters for emitting a single pure `/Type /XRef` stream and trailer.
 pub(crate) struct XrefEmitParams {
     pub(crate) base_offset: u64,
@@ -64,14 +73,14 @@ pub(crate) struct XrefEmitParams {
     pub(crate) prev_xref_offset: Option<u64>,
     pub(crate) doc_seed: [u8; 16],
     pub(crate) revision: u64,
-    pub(crate) entries: BTreeMap<i32, u64>,
+    pub(crate) entries: BTreeMap<i32, XrefEntry>,
 }
 
 /// Appends a pure ISO 32000-2 §7.5.8 `/Type /XRef` stream object and `startxref`/`%%EOF` trailer
 /// onto `patch_buf`.
 ///
-/// Every entry offset in `params.entries` must be an **absolute** byte offset from byte `0` of the
-/// complete PDF file.
+/// Every type-1 entry offset in `params.entries` must be an **absolute** byte offset from byte `0`
+/// of the complete PDF file.
 pub(crate) fn append_xref_stream_and_trailer(
     patch_buf: &mut Vec<u8>,
     mut params: XrefEmitParams,
@@ -83,25 +92,36 @@ pub(crate) fn append_xref_stream_and_trailer(
             context: "xref absolute byte offset",
         })?;
 
-    params
-        .entries
-        .insert(params.xref_ref.get(), xref_abs_offset);
+    params.entries.insert(
+        params.xref_ref.get(),
+        XrefEntry::InUse {
+            offset: xref_abs_offset,
+            generation: 0,
+        },
+    );
 
     let mut rows: Vec<(i32, u8, u64, u16)> = Vec::with_capacity(params.entries.len() + 1);
     if params.prev_xref_offset.is_none() {
         // Object 0 is the free-list head on Revision 0 (ISO 32000-2 §7.5.4).
         rows.push((0, 0, 0, 65535));
     }
-    for (obj_id, abs_offset) in params.entries {
-        rows.push((obj_id, 1, abs_offset, 0));
+    for (obj_id, entry) in params.entries {
+        match entry {
+            XrefEntry::InUse { offset, generation } => {
+                rows.push((obj_id, 1, offset, generation));
+            }
+            XrefEntry::Compressed { obj_stm_id, index } => {
+                rows.push((obj_id, 2, obj_stm_id as u64, index));
+            }
+        }
     }
 
-    let max_offset = rows
+    let max_field2 = rows
         .iter()
-        .map(|&(_, _, off, _)| off)
+        .map(|&(_, _, field2, _)| field2)
         .max()
         .unwrap_or(xref_abs_offset);
-    let offset_width: usize = if max_offset <= u64::from(u32::MAX) {
+    let offset_width: usize = if max_field2 <= u64::from(u32::MAX) {
         4
     } else {
         8

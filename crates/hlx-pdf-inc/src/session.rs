@@ -11,11 +11,12 @@ use pdf_writer::{Chunk, Filter, Finish, Name, Null, Rect as PdfRect, Ref, Settin
 use crate::allocator::ObjIdAllocator;
 use crate::content::{AlphaStateKey, CollectedLink, lower_page_scene};
 use crate::error::PdfError;
+use crate::export::ExportConfig;
 use crate::font_registry::{CidWidthEntry, FontProgramFormat, LiveFontEntry, LiveFontRegistry};
 use crate::image_codec::{DecodedImage, ImageColorSpace, decode_image_for_pdf};
 use crate::image_registry::{LiveImageEntry, LiveImageRegistry};
 use crate::page_tree::{BalancedPageTree, PageLeaf, PageTreeNode, PagesBranch};
-use crate::xref::{XrefEmitParams, append_xref_stream_and_trailer};
+use crate::xref::{XrefEmitParams, XrefEntry, append_xref_stream_and_trailer};
 
 /// Default zlib compression level for embedded font and ToUnicode streams.
 const ZLIB_LEVEL: u8 = 6;
@@ -363,7 +364,18 @@ impl IncrementalPdfSession {
                 prev_xref_offset: None,
                 doc_seed: self.doc_seed,
                 revision: 0,
-                entries,
+                entries: entries
+                    .into_iter()
+                    .map(|(id, offset)| {
+                        (
+                            id,
+                            XrefEntry::InUse {
+                                offset,
+                                generation: 0,
+                            },
+                        )
+                    })
+                    .collect(),
             },
         )?;
 
@@ -790,7 +802,18 @@ impl IncrementalPdfSession {
                 prev_xref_offset: self.prev_xref_offset,
                 doc_seed: self.doc_seed,
                 revision: next_revision,
-                entries,
+                entries: entries
+                    .into_iter()
+                    .map(|(id, offset)| {
+                        (
+                            id,
+                            XrefEntry::InUse {
+                                offset,
+                                generation: 0,
+                            },
+                        )
+                    })
+                    .collect(),
             },
         )?;
 
@@ -831,6 +854,45 @@ impl IncrementalPdfSession {
             appended_bytes: patch_buf,
             dirty_pages: dirty_page_indices.into_iter().collect(),
         }))
+    }
+
+    /// Rewrites `doc` into a clean, single-xref (exactly 1 `%%EOF`), garbage-collected,
+    /// font-subsetted PDF 2.0 conforming to `config.profile` without mutating this live session.
+    pub fn compact_export(
+        &self,
+        doc: &DocumentScene,
+        resources: &ResourceRegistry,
+        config: &ExportConfig,
+    ) -> Result<Vec<u8>, PdfError> {
+        crate::compactor::compact_export(
+            doc,
+            resources,
+            &self.font_bytes,
+            &self.image_bytes,
+            config,
+        )
+    }
+
+    /// Replaces the accumulated multi-revision live buffer with a fresh single-revision live PDF
+    /// (keeping live-mode fonts ready for subsequent instant incremental updates) and resets
+    /// `revision_count = 0` and `dead_byte_estimate = 0`.
+    ///
+    /// On error, `self` is left completely untouched.
+    pub fn compact_in_place(
+        &mut self,
+        doc: &DocumentScene,
+        resources: &ResourceRegistry,
+    ) -> Result<Vec<u8>, PdfError> {
+        if !self.initialized {
+            return Err(PdfError::SessionNotInitialized);
+        }
+        let mut fresh = Self::new(self.version, self.doc_seed);
+        fresh.font_bytes = self.font_bytes.clone();
+        fresh.image_bytes = self.image_bytes.clone();
+        fresh.initialize(doc, resources)?;
+        let bytes = fresh.buffer.clone();
+        *self = fresh;
+        Ok(bytes)
     }
 
     /// Returns the complete current valid PDF bytes (Revision 0 + all appended revisions).

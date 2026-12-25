@@ -66,6 +66,7 @@ comemo = "0.5.1"
 pdf-writer = "0.16.0"
 miniz_oxide = "0.9.1"
 ttf-parser = "0.25.1"
+subsetter = { version = "0.2.6", default-features = false }
 krilla = "0.8.2"
 hayro = "0.10.0"
 hayro-syntax = "0.10.0"
