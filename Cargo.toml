@@ -1,0 +1,77 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/hlx-vfs",
+    "crates/hlx-span",
+    "crates/hlx-scene",
+    "crates/hlx-spatial",
+    "crates/hlx-pdf-inc",
+    "crates/hlx-backend",
+    "crates/hlx-backend-tex",
+    "crates/hlx-render",
+    "crates/hlx-engine",
+    "crates/hlx-ffi",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Rain6435/hotlatex"
+
+[workspace.lints.rust]
+missing_debug_implementations = "deny"
+unreachable_pub = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+undocumented_unsafe_blocks = "deny"
+
+[workspace.lints.cargo]
+# Shared crates and internal workspace members are pre-pinned here for T02–T12.
+unused_workspace_dependencies = "allow"
+
+[workspace.dependencies]
+# Internal workspace crates
+hlx-vfs = { path = "crates/hlx-vfs" }
+hlx-span = { path = "crates/hlx-span" }
+hlx-scene = { path = "crates/hlx-scene" }
+hlx-spatial = { path = "crates/hlx-spatial" }
+hlx-pdf-inc = { path = "crates/hlx-pdf-inc" }
+hlx-backend = { path = "crates/hlx-backend" }
+hlx-backend-tex = { path = "crates/hlx-backend-tex" }
+hlx-render = { path = "crates/hlx-render" }
+hlx-engine = { path = "crates/hlx-engine" }
+
+# Error handling
+thiserror = "2.0.24"
+
+# Hashing
+blake3 = "1.8.9"
+xxhash-rust = { version = "0.8.21", features = ["xxh3", "xxh64"] }
+
+# Serialization & diagnostics
+serde = { version = "1.0.230", features = ["derive"] }
+tracing = "0.1.45"
+
+# Spatial indexing & incremental memoization
+rstar = "0.14.0"
+comemo = "0.5.1"
+
+# PDF writing & rendering
+pdf-writer = "0.16.0"
+krilla = "0.8.2"
+hayro = "0.10.0"
+hayro-syntax = "0.10.0"
+
+# Parsing
+tree-sitter = "0.27.3"
+tree-sitter-latex = "0.1.0"
+
+# Benchmarking & FFI header generation
+criterion = "0.8.2"
+cbindgen = "0.29.4"

@@ -1,0 +1,25 @@
+# Rust build artifacts
+/target
+**/*.rs.bk
+*.pdb
+
+# Temporary LaTeX / PDF test artifacts
+*.pdf
+*.aux
+*.log
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+*.xdv
+*.toc
+*.out
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+Desktop.ini
+*~
+*.swp
+*.swo
+.idea/
+.vscode/
