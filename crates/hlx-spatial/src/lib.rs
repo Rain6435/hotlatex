@@ -1,26 +1,26 @@
 #![forbid(unsafe_code)]
-//! Per-page spatial index and dirty-rectangle invalidation for `hotlatex`.
+//! Per-page R\*-tree spatial location index and sub-page dirty-rectangle invalidation for
+//! `hotlatex`.
 //!
 //! All fallible operations in this crate return typed [`SpatialError`] values rather than panicking
-//! on out-of-bounds coordinates or invalid query rectangles.
+//! on out-of-bounds coordinates, negative radii/padding, or invalid geometry.
 
-use thiserror::Error;
+mod dirty_rect;
+mod document_index;
+mod error;
+mod page_index;
 
-/// Error type for spatial indexing and lookup operations.
-#[derive(Debug, Error)]
-#[non_exhaustive]
-pub enum SpatialError {
-    /// Placeholder variant returned while crate functionality is not yet implemented.
-    #[error("hlx-spatial operation is not yet implemented")]
-    NotImplemented,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::SpatialError;
-
-    #[test]
-    fn error_display_is_non_empty() {
-        assert!(!SpatialError::NotImplemented.to_string().is_empty());
-    }
-}
+pub use crate::dirty_rect::{
+    DEFAULT_DIRTY_PADDING_PT, DIRTY_COLLAPSE_AREA_RATIO, compute_dirty_rects,
+};
+pub use crate::document_index::{
+    DEFAULT_LINE_Y_TOLERANCE_PT, DEFAULT_MAX_HORIZONTAL_GAP_PT, DocumentSpatialIndex,
+    ForwardLookupOptions, PdfLocation, SourceHit, SourceResolver, coalesce_same_line_rects,
+};
+pub use crate::error::SpatialError;
+pub use crate::page_index::{
+    DEGENERATE_RECT_EPSILON, IndexOptions, MatchConfidence, PRIORITY_GLYPH_RUN, PRIORITY_GROUP,
+    PRIORITY_IMAGE, PRIORITY_PATH, PageSpatialHit, PageSpatialIndex, SpatialEntry,
+};
+pub use hlx_scene::{ItemId, Point, Rect};
+pub use hlx_span::{FileId, SourceLocation, SpanId};
