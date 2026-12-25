@@ -8,6 +8,11 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+blake3.workspace = true
+hlx-scene.workspace = true
+hlx-span.workspace = true
+rstar.workspace = true
+serde.workspace = true
 thiserror.workspace = true
 
 [lints]
