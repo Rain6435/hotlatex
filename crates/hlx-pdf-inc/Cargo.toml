@@ -8,7 +8,10 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+hlx-scene.workspace = true
+pdf-writer.workspace = true
 thiserror.workspace = true
+ttf-parser.workspace = true
 
 [lints]
 workspace = true
