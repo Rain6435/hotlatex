@@ -30,5 +30,23 @@ crates/
 ├── hlx-backend-tex/     # Unix checkpointed XeTeX/Tectonic bridge (TeXpresso-style protocol)
 ├── hlx-render/          # Incremental tile/page rasterizer (hayro)
 ├── hlx-engine/          # Two-speed orchestrator (fast viewport + async background convergence)
-└── hlx-ffi/             # C ABI (extern "C") + cbindgen header generation (hotlatex.h)
+├── hlx-ffi/             # C ABI (extern "C") + cbindgen header generation (hotlatex.h)
+└── hlx-wasm/            # WebAssembly (wasm-bindgen) SDK bindings for browser execution
+web/                     # Interactive hot-reload LaTeX editor & dirty-rect Canvas2D viewer
 ```
+
+## Interactive Browser Editor (WASM)
+
+Run the zero-backend hot-reload LaTeX editor locally in your browser (requires `wasm-pack` and Node.js 20+):
+
+```bash
+wasm-pack build crates/hlx-wasm --target web --out-dir ../../web/src/wasm-pkg
+cd web && npm ci && npm run dev
+```
+
+To run type-checking, tests, and build the production bundle:
+
+```bash
+cd web && npm run test && npm run build
+```
+
