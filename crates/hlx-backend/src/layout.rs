@@ -1,0 +1,1925 @@
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+use comemo::Tracked;
+use hlx_scene::{
+    Color, FontId, GlyphRun, ImageItem, ItemId, LinkAnnotation, LinkTarget, PathCmd, PathItem,
+    Point, PositionedGlyph, Rect, SceneItem, SceneKind, StrokeStyle, StructTag, Transform2D,
+};
+use hlx_span::SpanId;
+
+use crate::eval::{ColAlign, DocBlock, HashedParagraph, InlineAtom, ResolvedFigureImage, TableRow};
+use crate::font::{FontSlot, shape_text_run};
+use crate::math::{layout_math_node, parse_math, shift_items};
+use crate::world::{EvalWorld, TocEntry, record_memo_miss};
+
+/// Quantized floating-point length in `1e-4 pt` units (`-0.0` canonicalized to `0`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct PtQuant(i64);
+
+impl PtQuant {
+    pub(crate) fn from_pt(pt: f64) -> Self {
+        let v = if !pt.is_finite() || pt == 0.0 {
+            0.0
+        } else {
+            pt
+        };
+        Self((v * 10_000.0).round() as i64)
+    }
+
+    pub(crate) fn to_pt(self) -> f64 {
+        (self.0 as f64) / 10_000.0
+    }
+}
+
+/// Stable `O(1)`-hashable style key passed to `#[comemo::memoize]` layout functions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct ParagraphStyleKey {
+    pub(crate) regular_font: FontId,
+    pub(crate) bold_font: FontId,
+    pub(crate) italic_font: FontId,
+    pub(crate) bold_italic_font: FontId,
+    pub(crate) mono_font: FontId,
+    pub(crate) math_font: FontId,
+    pub(crate) base_size_dp: u32,
+    pub(crate) line_height: PtQuant,
+    pub(crate) indent: PtQuant,
+    pub(crate) centered: bool,
+    pub(crate) struct_kind: StructKindKey,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum StructKindKey {
+    Paragraph,
+    Heading(u8),
+    ListItem,
+    FigureCaption,
+}
+
+impl StructKindKey {
+    fn to_struct_tag(self) -> StructTag {
+        match self {
+            Self::Paragraph => StructTag::Paragraph,
+            Self::Heading(l) => StructTag::Heading(l.max(1)),
+            Self::ListItem => StructTag::ListItem,
+            Self::FigureCaption => StructTag::Paragraph,
+        }
+    }
+}
+
+impl ParagraphStyleKey {
+    pub(crate) fn font_for_slot(self, slot: FontSlot) -> FontId {
+        match slot {
+            FontSlot::SerifRegular => self.regular_font,
+            FontSlot::SerifBold => self.bold_font,
+            FontSlot::SerifItalic => self.italic_font,
+            FontSlot::SerifBoldItalic => self.bold_italic_font,
+            FontSlot::MonoRegular => self.mono_font,
+            FontSlot::MathRegular => self.math_font,
+        }
+    }
+}
+
+/// Cheap `O(1)`-hashable wrapper around a display math block.
+#[derive(Debug, Clone)]
+pub(crate) struct HashedMath {
+    pub(crate) span_id: SpanId,
+    pub(crate) content_hash: [u8; 32],
+    pub(crate) latex: String,
+    pub(crate) eq_num: String,
+    pub(crate) numbered: bool,
+}
+
+impl PartialEq for HashedMath {
+    fn eq(&self, other: &Self) -> bool {
+        self.span_id == other.span_id && self.content_hash == other.content_hash
+    }
+}
+impl Eq for HashedMath {}
+impl Hash for HashedMath {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.span_id.hash(state);
+        self.content_hash.hash(state);
+    }
+}
+
+/// Cheap `O(1)`-hashable wrapper around a verbatim block.
+#[derive(Debug, Clone)]
+pub(crate) struct HashedVerbatim {
+    pub(crate) span_id: SpanId,
+    pub(crate) content_hash: [u8; 32],
+    pub(crate) lines: Arc<Vec<String>>,
+}
+
+impl PartialEq for HashedVerbatim {
+    fn eq(&self, other: &Self) -> bool {
+        self.span_id == other.span_id && self.content_hash == other.content_hash
+    }
+}
+impl Eq for HashedVerbatim {}
+impl Hash for HashedVerbatim {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.span_id.hash(state);
+        self.content_hash.hash(state);
+    }
+}
+
+/// Cheap `O(1)`-hashable wrapper around a table block.
+#[derive(Debug, Clone)]
+pub(crate) struct HashedTable {
+    pub(crate) span_id: SpanId,
+    pub(crate) content_hash: [u8; 32],
+    pub(crate) col_specs: Vec<ColAlign>,
+    pub(crate) rows: Arc<Vec<TableRow>>,
+}
+
+impl PartialEq for HashedTable {
+    fn eq(&self, other: &Self) -> bool {
+        self.span_id == other.span_id && self.content_hash == other.content_hash
+    }
+}
+impl Eq for HashedTable {}
+impl Hash for HashedTable {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.span_id.hash(state);
+        self.content_hash.hash(state);
+    }
+}
+
+/// Single visual line produced by memoized paragraph layout (origin at line top-left).
+#[derive(Debug, Clone)]
+pub(crate) struct LaidOutLine {
+    pub(crate) items: Vec<SceneItem>,
+    pub(crate) height: f64,
+    pub(crate) content_hash: [u8; 32],
+}
+
+/// Extracted footnote rendered at the bottom of the page holding its anchor line.
+#[derive(Debug, Clone)]
+pub(crate) struct LaidOutFootnote {
+    pub(crate) items: Vec<SceneItem>,
+    pub(crate) height: f64,
+    pub(crate) content_hash: [u8; 32],
+}
+
+/// Memoized layout output for a document block.
+#[derive(Debug, Clone)]
+pub(crate) struct LaidOutBlock {
+    pub(crate) lines: Vec<LaidOutLine>,
+    pub(crate) space_before: f64,
+    pub(crate) space_after: f64,
+    pub(crate) keep_together: bool,
+    pub(crate) keep_with_next: bool,
+    pub(crate) footnotes: Vec<LaidOutFootnote>,
+    pub(crate) unresolved_refs: Vec<(String, SpanId)>,
+}
+
+/// Lays out a single paragraph (or heading/list item/caption) using `comemo` constrained
+/// memoization and Knuth–Plass optimal line breaking with greedy fallback.
+#[comemo::memoize]
+pub(crate) fn layout_paragraph_memo(
+    block: HashedParagraph,
+    max_width: PtQuant,
+    style: ParagraphStyleKey,
+    prefix_label: Option<String>,
+    world: Tracked<dyn EvalWorld + '_>,
+) -> Arc<LaidOutBlock> {
+    record_memo_miss();
+
+    let max_w = max_width.to_pt().max(36.0);
+    let mut unresolved_refs = Vec::new();
+    let mut footnotes = Vec::new();
+    let mut occ = 0u32;
+
+    // Expand inline atoms into shaped Knuth–Plass tokens, tracking per-label dependencies!
+    let mut tokens: Vec<KpToken> = Vec::new();
+
+    // Cache font_bytes/font_metrics per FontSlot inside this paragraph so `Tracked<dyn EvalWorld>`
+    // records at most one constraint per distinct font used in the paragraph.
+    let mut font_bytes_cache: [Option<Option<crate::font::FontBytes>>; 6] = [const { None }; 6];
+    let mut font_metrics_cache: [Option<Option<crate::font::FontMetricsInfo>>; 6] =
+        [const { None }; 6];
+    let mut get_bytes = |slot: FontSlot, font_id: FontId| -> Option<crate::font::FontBytes> {
+        let idx = slot as usize;
+        if let Some(cached) = &font_bytes_cache[idx] {
+            return cached.clone();
+        }
+        let val = world.font_bytes(font_id);
+        font_bytes_cache[idx] = Some(val.clone());
+        val
+    };
+    let mut get_space_w = |slot: FontSlot, font_id: FontId, font_size_pt: f32| -> f64 {
+        let idx = slot as usize;
+        let metrics = if let Some(cached) = font_metrics_cache[idx] {
+            cached
+        } else {
+            let val = world.font_metrics(font_id);
+            font_metrics_cache[idx] = Some(val);
+            val
+        };
+        let ratio = metrics.map_or(0.28, |m| m.space_ratio);
+        (f64::from(ratio) * f64::from(font_size_pt)).max(1.5)
+    };
+
+    if let Some(prefix) = &prefix_label {
+        let slot = FontSlot::SerifRegular;
+        let font_id = style.regular_font;
+        let bytes = get_bytes(slot, font_id);
+        let size_pt = (style.base_size_dp as f32) / 10.0;
+        let adv = shape_advance(bytes.as_ref().map(|b| b.as_slice()), size_pt, prefix);
+        let item = make_glyph_run_item(
+            font_id,
+            bytes.as_ref().map(|b| b.as_slice()),
+            size_pt,
+            Color::BLACK,
+            prefix,
+            block.span_id,
+            style.struct_kind.to_struct_tag(),
+            &mut occ,
+        );
+        if let Some(it) = item {
+            tokens.push(KpToken::InlineBox {
+                width: adv,
+                items: vec![it],
+                ascent: f64::from(size_pt) * 0.78,
+                descent: f64::from(size_pt) * 0.22,
+            });
+            let sp_w = get_space_w(slot, font_id, size_pt);
+            tokens.push(KpToken::Glue {
+                width: sp_w,
+                stretch: sp_w * 0.5,
+                shrink: sp_w * 0.2,
+            });
+        }
+    }
+
+    for atom in block.atoms.iter() {
+        match atom {
+            InlineAtom::Text {
+                text,
+                style: ts,
+                span,
+            } => {
+                let slot = ts.font_slot();
+                let font_id = style.font_for_slot(slot);
+                let bytes = get_bytes(slot, font_id);
+                let size_pt = ts.size_pt();
+                let sp_w = get_space_w(slot, font_id, size_pt);
+                push_text_tokens(
+                    text,
+                    font_id,
+                    bytes.as_ref().map(|b| b.as_slice()),
+                    size_pt,
+                    ts.scene_color(),
+                    ts.underline,
+                    *span,
+                    style.struct_kind.to_struct_tag(),
+                    sp_w,
+                    &mut occ,
+                    &mut tokens,
+                );
+            }
+            InlineAtom::Ref {
+                key,
+                eqref,
+                style: ts,
+                span,
+            } => {
+                // Fine-grained comemo read: only this label key is recorded!
+                let resolved = world.resolve_label(key);
+                let text = match resolved {
+                    Some(t) => {
+                        if *eqref {
+                            format!("({})", t.section_num)
+                        } else {
+                            t.section_num
+                        }
+                    }
+                    None => {
+                        unresolved_refs.push((key.clone(), *span));
+                        if *eqref {
+                            "(??)".to_owned()
+                        } else {
+                            "??".to_owned()
+                        }
+                    }
+                };
+                let slot = ts.font_slot();
+                let font_id = style.font_for_slot(slot);
+                let bytes = get_bytes(slot, font_id);
+                let size_pt = ts.size_pt();
+                let sp_w = get_space_w(slot, font_id, size_pt);
+                push_text_tokens(
+                    &text,
+                    font_id,
+                    bytes.as_ref().map(|b| b.as_slice()),
+                    size_pt,
+                    ts.scene_color(),
+                    ts.underline,
+                    *span,
+                    style.struct_kind.to_struct_tag(),
+                    sp_w,
+                    &mut occ,
+                    &mut tokens,
+                );
+            }
+            InlineAtom::PageRef {
+                key,
+                style: ts,
+                span,
+            } => {
+                let resolved = world.resolve_label(key);
+                let text = match resolved {
+                    Some(t) => t.page_num.to_string(),
+                    None => {
+                        unresolved_refs.push((key.clone(), *span));
+                        "??".to_owned()
+                    }
+                };
+                let slot = ts.font_slot();
+                let font_id = style.font_for_slot(slot);
+                let bytes = get_bytes(slot, font_id);
+                let size_pt = ts.size_pt();
+                let sp_w = get_space_w(slot, font_id, size_pt);
+                push_text_tokens(
+                    &text,
+                    font_id,
+                    bytes.as_ref().map(|b| b.as_slice()),
+                    size_pt,
+                    ts.scene_color(),
+                    ts.underline,
+                    *span,
+                    style.struct_kind.to_struct_tag(),
+                    sp_w,
+                    &mut occ,
+                    &mut tokens,
+                );
+            }
+            InlineAtom::Link {
+                uri,
+                label,
+                style: ts,
+                span,
+            } => {
+                let slot = ts.font_slot();
+                let font_id = style.font_for_slot(slot);
+                let bytes = get_bytes(slot, font_id);
+                let size_pt = ts.size_pt();
+                let adv = shape_advance(bytes.as_ref().map(|b| b.as_slice()), size_pt, label);
+                let mut items = Vec::new();
+                if let Some(it) = make_glyph_run_item(
+                    font_id,
+                    bytes.as_ref().map(|b| b.as_slice()),
+                    size_pt,
+                    ts.scene_color(),
+                    label,
+                    *span,
+                    style.struct_kind.to_struct_tag(),
+                    &mut occ,
+                ) {
+                    items.push(it);
+                }
+                let ascent = f64::from(size_pt) * 0.78;
+                let descent = f64::from(size_pt) * 0.22;
+                if ts.underline
+                    && let Some(ul) = make_underline_item(
+                        adv,
+                        ts.scene_color(),
+                        *span,
+                        style.struct_kind.to_struct_tag(),
+                        &mut occ,
+                    )
+                {
+                    items.push(ul);
+                }
+                items.push(SceneItem {
+                    id: ItemId::from_span(*span, occ),
+                    bbox: Rect {
+                        x: 0.0,
+                        y: -ascent,
+                        width: adv.max(0.0),
+                        height: ascent + descent,
+                    },
+                    span: *span,
+                    struct_tag: None,
+                    kind: SceneKind::LinkAnnotation(LinkAnnotation {
+                        rect: Rect {
+                            x: 0.0,
+                            y: -ascent,
+                            width: adv.max(0.0),
+                            height: ascent + descent,
+                        },
+                        target: LinkTarget::ExternalUri(uri.clone()),
+                    }),
+                });
+                occ = occ.saturating_add(1);
+                tokens.push(KpToken::InlineBox {
+                    width: adv,
+                    items,
+                    ascent,
+                    descent,
+                });
+            }
+            InlineAtom::InlineMath {
+                latex,
+                size_dp,
+                color,
+                span,
+            } => {
+                let size_pt = (*size_dp as f32) / 10.0;
+                let col = Color::rgba8(color[0], color[1], color[2], color[3]);
+                let ast = parse_math(latex);
+                let bytes = get_bytes(FontSlot::MathRegular, style.math_font);
+                let laid = layout_math_node(
+                    &ast,
+                    style.math_font,
+                    bytes.as_ref().map(|b| b.as_slice()).unwrap_or(&[]),
+                    size_pt,
+                    col,
+                    *span,
+                    latex,
+                    false,
+                    &mut occ,
+                );
+                tokens.push(KpToken::InlineBox {
+                    width: laid.width,
+                    items: laid.items,
+                    ascent: laid.ascent,
+                    descent: laid.descent,
+                });
+            }
+            InlineAtom::Footnote {
+                number,
+                atoms: fn_atoms,
+                span,
+            } => {
+                // Superscript marker in body.
+                let base_pt = (style.base_size_dp as f32) / 10.0;
+                let sup_pt = (base_pt * 0.65).max(4.5);
+                let marker = number.to_string();
+                let bytes = get_bytes(FontSlot::SerifRegular, style.regular_font);
+                let adv = shape_advance(bytes.as_ref().map(|b| b.as_slice()), sup_pt, &marker);
+                if let Some(mut it) = make_glyph_run_item(
+                    style.regular_font,
+                    bytes.as_ref().map(|b| b.as_slice()),
+                    sup_pt,
+                    Color::BLACK,
+                    &marker,
+                    *span,
+                    style.struct_kind.to_struct_tag(),
+                    &mut occ,
+                ) {
+                    let dy = -(f64::from(base_pt) * 0.35);
+                    shift_items(std::slice::from_mut(&mut it), 0.0, dy);
+                    tokens.push(KpToken::InlineBox {
+                        width: adv,
+                        items: vec![it],
+                        ascent: f64::from(base_pt) * 0.85,
+                        descent: 0.0,
+                    });
+                }
+
+                // Render footnote text line for placement at page bottom.
+                let fn_text = collect_simple_text(fn_atoms);
+                let full_fn = format!("{number} {fn_text}");
+                let fn_pt = (base_pt * 0.82).max(6.0);
+                let mut fn_items = Vec::new();
+                if let Some(mut it) = make_glyph_run_item(
+                    style.regular_font,
+                    bytes.as_ref().map(|b| b.as_slice()),
+                    fn_pt,
+                    Color::BLACK,
+                    &full_fn,
+                    *span,
+                    StructTag::Paragraph,
+                    &mut occ,
+                ) {
+                    let baseline = f64::from(fn_pt) * 0.82;
+                    shift_items(std::slice::from_mut(&mut it), 0.0, baseline);
+                    fn_items.push(it);
+                }
+                let fn_h = f64::from(fn_pt) * 1.25;
+                let fn_hash = *blake3::hash(full_fn.as_bytes()).as_bytes();
+                footnotes.push(LaidOutFootnote {
+                    items: fn_items,
+                    height: fn_h,
+                    content_hash: fn_hash,
+                });
+            }
+            InlineAtom::LineBreak => {
+                tokens.push(KpToken::ForcedBreak);
+            }
+        }
+    }
+
+    let line_h = style.line_height.to_pt();
+    let indent = style.indent.to_pt();
+    let lines = break_into_lines(&tokens, max_w, indent, line_h, style.centered);
+
+    let (space_before, space_after, keep_together, keep_with_next) = match style.struct_kind {
+        StructKindKey::Heading(1) => (14.0, 6.0, true, true),
+        StructKindKey::Heading(2) => (10.0, 4.0, true, true),
+        StructKindKey::Heading(_) => (8.0, 3.0, true, true),
+        StructKindKey::ListItem => (1.5, 2.5, false, false),
+        StructKindKey::FigureCaption => (4.0, 8.0, true, false),
+        StructKindKey::Paragraph => (0.0, 6.0, false, false),
+    };
+
+    Arc::new(LaidOutBlock {
+        lines,
+        space_before,
+        space_after,
+        keep_together,
+        keep_with_next,
+        footnotes,
+        unresolved_refs,
+    })
+}
+
+/// Memoized display math layout (`$$...$$`, `\[...\]`, `equation`, `align`).
+#[comemo::memoize]
+pub(crate) fn layout_math_block_memo(
+    block: HashedMath,
+    max_width: PtQuant,
+    math_font: FontId,
+    regular_font: FontId,
+    base_size_dp: u32,
+    world: Tracked<dyn EvalWorld + '_>,
+) -> Arc<LaidOutBlock> {
+    record_memo_miss();
+
+    let max_w = max_width.to_pt();
+    let size_pt = (base_size_dp as f32) / 10.0;
+    let ast = parse_math(&block.latex);
+    let math_bytes = world.font_bytes(math_font);
+    let mut occ = 0u32;
+
+    let mut laid = layout_math_node(
+        &ast,
+        math_font,
+        math_bytes.as_ref().map(|b| b.as_slice()).unwrap_or(&[]),
+        size_pt,
+        Color::BLACK,
+        block.span_id,
+        &block.latex,
+        true,
+        &mut occ,
+    );
+
+    let x_shift = ((max_w - laid.width) * 0.5).max(0.0);
+    let baseline_y = laid.ascent + 2.0;
+    shift_items(&mut laid.items, x_shift, baseline_y);
+
+    if block.numbered && !block.eq_num.is_empty() {
+        let reg_bytes = world.font_bytes(regular_font);
+        let label = format!("({})", block.eq_num);
+        let lw = shape_advance(reg_bytes.as_ref().map(|b| b.as_slice()), size_pt, &label);
+        if let Some(mut it) = make_glyph_run_item(
+            regular_font,
+            reg_bytes.as_ref().map(|b| b.as_slice()),
+            size_pt,
+            Color::BLACK,
+            &label,
+            block.span_id,
+            StructTag::Formula {
+                alt_latex: block.latex.clone(),
+            },
+            &mut occ,
+        ) {
+            shift_items(
+                std::slice::from_mut(&mut it),
+                (max_w - lw).max(0.0),
+                baseline_y,
+            );
+            laid.items.push(it);
+        }
+    }
+
+    let height = laid.total_height() + 4.0;
+    let line = LaidOutLine {
+        items: laid.items,
+        height,
+        content_hash: block.content_hash,
+    };
+
+    Arc::new(LaidOutBlock {
+        lines: vec![line],
+        space_before: 6.0,
+        space_after: 6.0,
+        keep_together: true,
+        keep_with_next: false,
+        footnotes: Vec::new(),
+        unresolved_refs: Vec::new(),
+    })
+}
+
+/// Memoized `verbatim` block layout using the monospace font slot.
+#[comemo::memoize]
+pub(crate) fn layout_verbatim_memo(
+    block: HashedVerbatim,
+    mono_font: FontId,
+    base_size_dp: u32,
+    world: Tracked<dyn EvalWorld + '_>,
+) -> Arc<LaidOutBlock> {
+    record_memo_miss();
+
+    let size_pt = ((base_size_dp as f32) / 10.0 * 0.88).max(6.5);
+    let line_h = f64::from(size_pt) * 1.25;
+    let bytes = world.font_bytes(mono_font);
+    let mut occ = 0u32;
+    let mut lines = Vec::with_capacity(block.lines.len());
+
+    for text_line in block.lines.iter() {
+        let mut items = Vec::new();
+        if let Some(mut it) = make_glyph_run_item(
+            mono_font,
+            bytes.as_ref().map(|b| b.as_slice()),
+            size_pt,
+            Color::BLACK,
+            text_line,
+            block.span_id,
+            StructTag::Paragraph,
+            &mut occ,
+        ) {
+            shift_items(
+                std::slice::from_mut(&mut it),
+                12.0,
+                f64::from(size_pt) * 0.85,
+            );
+            items.push(it);
+        }
+        let h = *blake3::hash(text_line.as_bytes()).as_bytes();
+        lines.push(LaidOutLine {
+            items,
+            height: line_h,
+            content_hash: h,
+        });
+    }
+
+    Arc::new(LaidOutBlock {
+        lines,
+        space_before: 4.0,
+        space_after: 6.0,
+        keep_together: false,
+        keep_with_next: false,
+        footnotes: Vec::new(),
+        unresolved_refs: Vec::new(),
+    })
+}
+
+/// Memoized `tabular` layout with `l`/`c`/`r` column alignment and `\hline` rules.
+#[comemo::memoize]
+pub(crate) fn layout_table_memo(
+    block: HashedTable,
+    max_width: PtQuant,
+    style: ParagraphStyleKey,
+    world: Tracked<dyn EvalWorld + '_>,
+) -> Arc<LaidOutBlock> {
+    record_memo_miss();
+
+    let max_w = max_width.to_pt();
+    let num_cols = block.col_specs.len().max(1);
+    let size_pt = ((style.base_size_dp as f32) / 10.0 * 0.94).max(6.5);
+    let cell_pad_x = 8.0f64;
+    let row_h = f64::from(size_pt) * 1.55;
+    let mut occ = 0u32;
+
+    // First pass: measure column natural widths.
+    type TableCellRender = (String, f64, FontId, Color, SpanId);
+    let mut col_widths = vec![24.0f64; num_cols];
+    let mut rendered_rows: Vec<(bool, Vec<TableCellRender>)> = Vec::new();
+
+    for row in block.rows.iter() {
+        match row {
+            TableRow::HLine => rendered_rows.push((true, Vec::new())),
+            TableRow::Cells(cells) => {
+                let mut r_cells = Vec::new();
+                for (c_idx, atoms) in cells.iter().enumerate() {
+                    if c_idx >= num_cols {
+                        break;
+                    }
+                    let txt = collect_simple_text(atoms);
+                    let font_id = atoms.first().map_or(style.regular_font, |a| match a {
+                        InlineAtom::Text { style: ts, .. } => style.font_for_slot(ts.font_slot()),
+                        _ => style.regular_font,
+                    });
+                    let bytes = world.font_bytes(font_id);
+                    let w = shape_advance(bytes.as_ref().map(|b| b.as_slice()), size_pt, &txt);
+                    col_widths[c_idx] = col_widths[c_idx].max(w + 2.0 * cell_pad_x);
+                    let col = Color::BLACK;
+                    let sp = atoms.first().map_or(block.span_id, |a| match a {
+                        InlineAtom::Text { span, .. } => *span,
+                        _ => block.span_id,
+                    });
+                    r_cells.push((txt, w, font_id, col, sp));
+                }
+                rendered_rows.push((false, r_cells));
+            }
+        }
+    }
+
+    let total_w: f64 = col_widths.iter().sum();
+    if total_w > max_w && total_w > 0.0 {
+        let scale = max_w / total_w;
+        for cw in &mut col_widths {
+            *cw *= scale;
+        }
+    }
+    let table_w: f64 = col_widths.iter().sum();
+    let table_x = ((max_w - table_w) * 0.5).max(0.0);
+
+    let mut lines = Vec::new();
+    for (is_hline, cells) in rendered_rows {
+        if is_hline {
+            let mut items = Vec::new();
+            if let Ok(stroke) = StrokeStyle::solid(Color::BLACK, 0.6) {
+                items.push(SceneItem {
+                    id: ItemId::from_span(block.span_id, occ),
+                    bbox: Rect {
+                        x: table_x,
+                        y: 0.0,
+                        width: table_w,
+                        height: 0.6,
+                    },
+                    span: block.span_id,
+                    struct_tag: Some(StructTag::Table),
+                    kind: SceneKind::Path(PathItem {
+                        commands: vec![
+                            PathCmd::MoveTo(Point { x: table_x, y: 0.3 }),
+                            PathCmd::LineTo(Point {
+                                x: table_x + table_w,
+                                y: 0.3,
+                            }),
+                        ],
+                        fill: None,
+                        stroke: Some(stroke),
+                    }),
+                });
+                occ = occ.saturating_add(1);
+            }
+            lines.push(LaidOutLine {
+                items,
+                height: 2.0,
+                content_hash: [0x11; 32],
+            });
+            continue;
+        }
+
+        let mut items = Vec::new();
+        let mut cx = table_x;
+        let baseline = f64::from(size_pt) * 1.05;
+        let mut row_hasher = blake3::Hasher::new();
+
+        for (c_idx, (txt, text_w, font_id, color, sp)) in cells.into_iter().enumerate() {
+            let cw = col_widths.get(c_idx).copied().unwrap_or(24.0);
+            let align = block
+                .col_specs
+                .get(c_idx)
+                .copied()
+                .unwrap_or(ColAlign::Left);
+            let tx = match align {
+                ColAlign::Left => cx + cell_pad_x,
+                ColAlign::Center => cx + (cw - text_w) * 0.5,
+                ColAlign::Right => cx + cw - text_w - cell_pad_x,
+            };
+            let bytes = world.font_bytes(font_id);
+            if let Some(mut it) = make_glyph_run_item(
+                font_id,
+                bytes.as_ref().map(|b| b.as_slice()),
+                size_pt,
+                color,
+                &txt,
+                sp,
+                StructTag::Table,
+                &mut occ,
+            ) {
+                shift_items(std::slice::from_mut(&mut it), tx, baseline);
+                items.push(it);
+            }
+            row_hasher.update(txt.as_bytes());
+            cx += cw;
+        }
+
+        lines.push(LaidOutLine {
+            items,
+            height: row_h,
+            content_hash: *row_hasher.finalize().as_bytes(),
+        });
+    }
+
+    Arc::new(LaidOutBlock {
+        lines,
+        space_before: 6.0,
+        space_after: 6.0,
+        keep_together: true,
+        keep_with_next: false,
+        footnotes: Vec::new(),
+        unresolved_refs: Vec::new(),
+    })
+}
+
+/// Lays out a [`DocBlock::TitleBlock`] without requiring memoization overhead.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn layout_title_block(
+    title: &str,
+    author: &str,
+    date: &str,
+    span_id: SpanId,
+    content_hash: [u8; 32],
+    max_width: f64,
+    style: ParagraphStyleKey,
+    world: &dyn EvalWorld,
+) -> Arc<LaidOutBlock> {
+    let mut lines = Vec::new();
+    let mut occ = 0u32;
+    let base_pt = (style.base_size_dp as f32) / 10.0;
+
+    if !title.is_empty() {
+        let size = base_pt * 1.8;
+        let bytes = world.font_bytes(style.bold_font);
+        let w = shape_advance(bytes.as_ref().map(|b| b.as_slice()), size, title);
+        let mut items = Vec::new();
+        if let Some(mut it) = make_glyph_run_item(
+            style.bold_font,
+            bytes.as_ref().map(|b| b.as_slice()),
+            size,
+            Color::BLACK,
+            title,
+            span_id,
+            StructTag::Heading(1),
+            &mut occ,
+        ) {
+            shift_items(
+                std::slice::from_mut(&mut it),
+                ((max_width - w) * 0.5).max(0.0),
+                f64::from(size) * 0.85,
+            );
+            items.push(it);
+        }
+        lines.push(LaidOutLine {
+            items,
+            height: f64::from(size) * 1.35,
+            content_hash,
+        });
+    }
+    if !author.is_empty() {
+        let size = base_pt * 1.15;
+        let bytes = world.font_bytes(style.regular_font);
+        let w = shape_advance(bytes.as_ref().map(|b| b.as_slice()), size, author);
+        let mut items = Vec::new();
+        if let Some(mut it) = make_glyph_run_item(
+            style.regular_font,
+            bytes.as_ref().map(|b| b.as_slice()),
+            size,
+            Color::BLACK,
+            author,
+            span_id,
+            StructTag::Paragraph,
+            &mut occ,
+        ) {
+            shift_items(
+                std::slice::from_mut(&mut it),
+                ((max_width - w) * 0.5).max(0.0),
+                f64::from(size) * 0.9,
+            );
+            items.push(it);
+        }
+        lines.push(LaidOutLine {
+            items,
+            height: f64::from(size) * 1.4,
+            content_hash,
+        });
+    }
+    if !date.is_empty() {
+        let size = base_pt;
+        let bytes = world.font_bytes(style.regular_font);
+        let w = shape_advance(bytes.as_ref().map(|b| b.as_slice()), size, date);
+        let mut items = Vec::new();
+        if let Some(mut it) = make_glyph_run_item(
+            style.regular_font,
+            bytes.as_ref().map(|b| b.as_slice()),
+            size,
+            Color::BLACK,
+            date,
+            span_id,
+            StructTag::Paragraph,
+            &mut occ,
+        ) {
+            shift_items(
+                std::slice::from_mut(&mut it),
+                ((max_width - w) * 0.5).max(0.0),
+                f64::from(size) * 0.9,
+            );
+            items.push(it);
+        }
+        lines.push(LaidOutLine {
+            items,
+            height: f64::from(size) * 1.4,
+            content_hash,
+        });
+    }
+
+    Arc::new(LaidOutBlock {
+        lines,
+        space_before: 8.0,
+        space_after: 18.0,
+        keep_together: true,
+        keep_with_next: false,
+        footnotes: Vec::new(),
+        unresolved_refs: Vec::new(),
+    })
+}
+
+#[derive(Debug, Clone)]
+struct HashedToc {
+    hash: [u8; 32],
+    entries: Arc<Vec<TocEntry>>,
+}
+
+impl HashedToc {
+    fn new(entries: &[TocEntry]) -> Self {
+        let mut h = blake3::Hasher::new();
+        for e in entries {
+            h.update(&[e.level]);
+            h.update(e.number.as_bytes());
+            h.update(&[0]);
+            h.update(e.title.as_bytes());
+            h.update(&[0]);
+            h.update(&e.page_num.to_le_bytes());
+            h.update(&e.span_id.into_raw().to_le_bytes());
+        }
+        Self {
+            hash: *h.finalize().as_bytes(),
+            entries: Arc::new(entries.to_vec()),
+        }
+    }
+}
+
+impl PartialEq for HashedToc {
+    fn eq(&self, other: &Self) -> bool {
+        self.hash == other.hash
+    }
+}
+impl Eq for HashedToc {}
+impl Hash for HashedToc {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.hash.hash(state);
+    }
+}
+
+/// Renders a `\tableofcontents` block using `comemo` memoization keyed on the TOC content hash.
+#[comemo::memoize]
+fn layout_toc_memo(
+    toc: HashedToc,
+    span_id: SpanId,
+    max_width: PtQuant,
+    style: ParagraphStyleKey,
+    world: Tracked<dyn EvalWorld + '_>,
+) -> Arc<LaidOutBlock> {
+    record_memo_miss();
+    let max_width = max_width.to_pt();
+    let base_pt = (style.base_size_dp as f32) / 10.0;
+    let mut lines = Vec::new();
+    let mut occ = 0u32;
+
+    // "Contents" header.
+    let title_size = base_pt * 1.3;
+    let bold_bytes = world.font_bytes(style.bold_font);
+    let mut header_items = Vec::new();
+    if let Some(mut it) = make_glyph_run_item(
+        style.bold_font,
+        bold_bytes.as_ref().map(|b| b.as_slice()),
+        title_size,
+        Color::BLACK,
+        "Contents",
+        span_id,
+        StructTag::Heading(1),
+        &mut occ,
+    ) {
+        shift_items(
+            std::slice::from_mut(&mut it),
+            0.0,
+            f64::from(title_size) * 0.85,
+        );
+        header_items.push(it);
+    }
+    lines.push(LaidOutLine {
+        items: header_items,
+        height: f64::from(title_size) * 1.5,
+        content_hash: *blake3::hash(b"Contents").as_bytes(),
+    });
+
+    let reg_bytes = world.font_bytes(style.regular_font);
+    let reg_slice = reg_bytes.as_ref().map(|b| b.as_slice());
+    for entry in toc.entries.iter() {
+        let indent = f64::from(entry.level.saturating_sub(1)) * 16.0;
+        let label = if entry.number.is_empty() {
+            entry.title.clone()
+        } else {
+            format!("{}  {}", entry.number, entry.title)
+        };
+        let page_str = entry.page_num.to_string();
+        let page_w = shape_advance(reg_slice, base_pt, &page_str);
+
+        let mut items = Vec::new();
+        let baseline = f64::from(base_pt) * 0.9;
+        if let Some(mut it) = make_glyph_run_item(
+            style.regular_font,
+            reg_slice,
+            base_pt,
+            Color::BLACK,
+            &label,
+            entry.span_id,
+            StructTag::Paragraph,
+            &mut occ,
+        ) {
+            shift_items(std::slice::from_mut(&mut it), indent, baseline);
+            items.push(it);
+        }
+        if let Some(mut it) = make_glyph_run_item(
+            style.regular_font,
+            reg_slice,
+            base_pt,
+            Color::BLACK,
+            &page_str,
+            entry.span_id,
+            StructTag::Paragraph,
+            &mut occ,
+        ) {
+            shift_items(
+                std::slice::from_mut(&mut it),
+                (max_width - page_w).max(indent),
+                baseline,
+            );
+            items.push(it);
+        }
+
+        let lh = *blake3::hash(format!("{label}:{}", entry.page_num).as_bytes()).as_bytes();
+        lines.push(LaidOutLine {
+            items,
+            height: f64::from(base_pt) * 1.35,
+            content_hash: lh,
+        });
+    }
+
+    Arc::new(LaidOutBlock {
+        lines,
+        space_before: 6.0,
+        space_after: 12.0,
+        keep_together: false,
+        keep_with_next: false,
+        footnotes: Vec::new(),
+        unresolved_refs: Vec::new(),
+    })
+}
+
+/// Renders a `\tableofcontents` block from the current converged [`TocEntry`] slice.
+pub(crate) fn layout_toc_block(
+    entries: &[TocEntry],
+    span_id: SpanId,
+    max_width: f64,
+    style: ParagraphStyleKey,
+    tracked_world: Tracked<dyn EvalWorld + '_>,
+) -> Arc<LaidOutBlock> {
+    layout_toc_memo(
+        HashedToc::new(entries),
+        span_id,
+        PtQuant::from_pt(max_width),
+        style,
+        tracked_world,
+    )
+}
+
+/// Lays out a figure image placement box centered within `max_width`.
+pub(crate) fn layout_figure_image(
+    img: &ResolvedFigureImage,
+    span_id: SpanId,
+    content_hash: [u8; 32],
+    max_width: f64,
+) -> Arc<LaidOutBlock> {
+    let target_w = if let Some(frac_bp) = img.width_frac_bp {
+        max_width * (f64::from(frac_bp) / 10_000.0)
+    } else if let Some(wdp) = img.explicit_width_dp {
+        (f64::from(wdp) / 10.0).min(max_width)
+    } else {
+        f64::from(img.intrinsic_w_px).min(max_width)
+    }
+    .max(1.0);
+
+    let aspect = if img.intrinsic_w_px > 0 {
+        f64::from(img.intrinsic_h_px) / f64::from(img.intrinsic_w_px)
+    } else {
+        0.75
+    };
+    let target_h = (target_w * aspect).max(1.0);
+    let x = ((max_width - target_w) * 0.5).max(0.0);
+    let rect = Rect {
+        x,
+        y: 0.0,
+        width: target_w,
+        height: target_h,
+    };
+
+    let item = SceneItem {
+        id: ItemId::from_span(span_id, 0),
+        bbox: rect,
+        span: span_id,
+        struct_tag: Some(StructTag::Figure {
+            alt_text: img.alt_text.clone(),
+        }),
+        kind: SceneKind::Image(ImageItem {
+            image_id: img.image_id,
+            dest_rect: rect,
+            transform: Transform2D::IDENTITY,
+        }),
+    };
+
+    Arc::new(LaidOutBlock {
+        lines: vec![LaidOutLine {
+            items: vec![item],
+            height: target_h,
+            content_hash,
+        }],
+        space_before: 8.0,
+        space_after: 4.0,
+        keep_together: true,
+        keep_with_next: true,
+        footnotes: Vec::new(),
+        unresolved_refs: Vec::new(),
+    })
+}
+
+/// Dispatches layout for a single [`DocBlock`], reporting whether a memoized miss occurred.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn layout_doc_block(
+    block: &DocBlock,
+    max_width: f64,
+    base_style: ParagraphStyleKey,
+    toc_entries: &[TocEntry],
+    tracked_world: Tracked<dyn EvalWorld + '_>,
+    raw_world: &dyn EvalWorld,
+) -> (Vec<Arc<LaidOutBlock>>, u64, u64) {
+    let mut hits = 0u64;
+    let mut misses = 0u64;
+    let mw = PtQuant::from_pt(max_width);
+
+    match block {
+        DocBlock::TitleBlock {
+            title,
+            author,
+            date,
+            span_id,
+            content_hash,
+        } => {
+            let b = layout_title_block(
+                title,
+                author,
+                date,
+                *span_id,
+                *content_hash,
+                max_width,
+                base_style,
+                raw_world,
+            );
+            (vec![b], hits, misses)
+        }
+        DocBlock::Toc { span_id } => {
+            let (b, did_miss) = crate::world::measure_memo_call(|| {
+                layout_toc_block(toc_entries, *span_id, max_width, base_style, tracked_world)
+            });
+            if did_miss {
+                misses += 1;
+            } else {
+                hits += 1;
+            }
+            (vec![b], hits, misses)
+        }
+        DocBlock::Heading { level, para, .. } => {
+            let pt = match level {
+                1 => (base_style.base_size_dp as f32 / 10.0) * 1.45,
+                2 => (base_style.base_size_dp as f32 / 10.0) * 1.22,
+                _ => (base_style.base_size_dp as f32 / 10.0) * 1.08,
+            };
+            let st = ParagraphStyleKey {
+                base_size_dp: (pt * 10.0).round() as u32,
+                line_height: PtQuant::from_pt(f64::from(pt) * 1.25),
+                indent: PtQuant::from_pt(0.0),
+                struct_kind: StructKindKey::Heading(*level),
+                ..base_style
+            };
+            let (b, did_miss) = crate::world::measure_memo_call(|| {
+                layout_paragraph_memo(para.clone(), mw, st, None, tracked_world)
+            });
+            if did_miss {
+                misses += 1;
+            } else {
+                hits += 1;
+            }
+            (vec![b], hits, misses)
+        }
+        DocBlock::Paragraph { para } => {
+            let (b, did_miss) = crate::world::measure_memo_call(|| {
+                layout_paragraph_memo(para.clone(), mw, base_style, None, tracked_world)
+            });
+            if did_miss {
+                misses += 1;
+            } else {
+                hits += 1;
+            }
+            (vec![b], hits, misses)
+        }
+        DocBlock::Quote { para } => {
+            let st = ParagraphStyleKey {
+                indent: PtQuant::from_pt(18.0),
+                ..base_style
+            };
+            let (b, did_miss) = crate::world::measure_memo_call(|| {
+                layout_paragraph_memo(
+                    para.clone(),
+                    PtQuant::from_pt((max_width - 36.0).max(72.0)),
+                    st,
+                    None,
+                    tracked_world,
+                )
+            });
+            if did_miss {
+                misses += 1;
+            } else {
+                hits += 1;
+            }
+            (vec![b], hits, misses)
+        }
+        DocBlock::List { ordered, items, .. } => {
+            let mut out = Vec::with_capacity(items.len());
+            let item_w = PtQuant::from_pt((max_width - 18.0).max(72.0));
+            let st = ParagraphStyleKey {
+                indent: PtQuant::from_pt(14.0),
+                struct_kind: StructKindKey::ListItem,
+                ..base_style
+            };
+            for (idx, item) in items.iter().enumerate() {
+                let prefix = if *ordered {
+                    format!("{}.", idx + 1)
+                } else {
+                    "•".to_owned()
+                };
+                let (b, did_miss) = crate::world::measure_memo_call(|| {
+                    layout_paragraph_memo(item.clone(), item_w, st, Some(prefix), tracked_world)
+                });
+                if did_miss {
+                    misses += 1;
+                } else {
+                    hits += 1;
+                }
+                out.push(b);
+            }
+            (out, hits, misses)
+        }
+        DocBlock::DisplayMath {
+            latex,
+            numbered,
+            eq_num,
+            span_id,
+            content_hash,
+            ..
+        } => {
+            let hm = HashedMath {
+                span_id: *span_id,
+                content_hash: *content_hash,
+                latex: latex.clone(),
+                eq_num: eq_num.clone(),
+                numbered: *numbered,
+            };
+            let (b, did_miss) = crate::world::measure_memo_call(|| {
+                layout_math_block_memo(
+                    hm,
+                    mw,
+                    base_style.math_font,
+                    base_style.regular_font,
+                    base_style.base_size_dp,
+                    tracked_world,
+                )
+            });
+            if did_miss {
+                misses += 1;
+            } else {
+                hits += 1;
+            }
+            (vec![b], hits, misses)
+        }
+        DocBlock::Verbatim {
+            lines,
+            span_id,
+            content_hash,
+        } => {
+            let hv = HashedVerbatim {
+                span_id: *span_id,
+                content_hash: *content_hash,
+                lines: Arc::clone(lines),
+            };
+            let (b, did_miss) = crate::world::measure_memo_call(|| {
+                layout_verbatim_memo(
+                    hv,
+                    base_style.mono_font,
+                    base_style.base_size_dp,
+                    tracked_world,
+                )
+            });
+            if did_miss {
+                misses += 1;
+            } else {
+                hits += 1;
+            }
+            (vec![b], hits, misses)
+        }
+        DocBlock::Tabular {
+            col_specs,
+            rows,
+            span_id,
+            content_hash,
+        } => {
+            let ht = HashedTable {
+                span_id: *span_id,
+                content_hash: *content_hash,
+                col_specs: col_specs.clone(),
+                rows: Arc::clone(rows),
+            };
+            let (b, did_miss) = crate::world::measure_memo_call(|| {
+                layout_table_memo(ht, mw, base_style, tracked_world)
+            });
+            if did_miss {
+                misses += 1;
+            } else {
+                hits += 1;
+            }
+            (vec![b], hits, misses)
+        }
+        DocBlock::Figure {
+            image,
+            caption,
+            span_id,
+            content_hash,
+            ..
+        } => {
+            let mut out = Vec::new();
+            if let Some(img) = image {
+                out.push(layout_figure_image(img, *span_id, *content_hash, max_width));
+            }
+            if let Some(cap) = caption {
+                let st = ParagraphStyleKey {
+                    centered: true,
+                    struct_kind: StructKindKey::FigureCaption,
+                    ..base_style
+                };
+                let (b, did_miss) = crate::world::measure_memo_call(|| {
+                    layout_paragraph_memo(cap.clone(), mw, st, None, tracked_world)
+                });
+                if did_miss {
+                    misses += 1;
+                } else {
+                    hits += 1;
+                }
+                out.push(b);
+            }
+            (out, hits, misses)
+        }
+        DocBlock::PageBreak => (Vec::new(), hits, misses),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Knuth–Plass line breaking with greedy fallback
+// ---------------------------------------------------------------------------
+
+enum KpToken {
+    InlineBox {
+        width: f64,
+        items: Vec<SceneItem>,
+        ascent: f64,
+        descent: f64,
+    },
+    Glue {
+        width: f64,
+        stretch: f64,
+        shrink: f64,
+    },
+    ForcedBreak,
+}
+
+fn break_into_lines(
+    tokens: &[KpToken],
+    max_width: f64,
+    first_indent: f64,
+    default_line_h: f64,
+    centered: bool,
+) -> Vec<LaidOutLine> {
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+
+    // Split on forced line breaks (`\\`).
+    let mut segments: Vec<&[KpToken]> = Vec::new();
+    let mut start = 0usize;
+    for (i, tok) in tokens.iter().enumerate() {
+        if matches!(tok, KpToken::ForcedBreak) {
+            segments.push(&tokens[start..i]);
+            start = i + 1;
+        }
+    }
+    segments.push(&tokens[start..]);
+
+    let mut out = Vec::new();
+    for (seg_idx, seg) in segments.iter().enumerate() {
+        if seg.is_empty() {
+            continue;
+        }
+        let indent = if seg_idx == 0 { first_indent } else { 0.0 };
+        let breaks = knuth_plass_breaks(seg, max_width, indent)
+            .unwrap_or_else(|| greedy_breaks(seg, max_width, indent));
+        emit_lines_from_breaks(
+            seg,
+            &breaks,
+            max_width,
+            indent,
+            default_line_h,
+            centered,
+            &mut out,
+        );
+    }
+
+    out
+}
+
+/// Optimal Knuth–Plass dynamic-programming line breaker returning end token indices for each line.
+fn knuth_plass_breaks(tokens: &[KpToken], max_width: f64, first_indent: f64) -> Option<Vec<usize>> {
+    let n = tokens.len();
+    // Candidate breakpoints: indices of `Glue` tokens plus end-of-paragraph `n`.
+    let mut bp_indices: Vec<usize> = Vec::with_capacity(n / 2 + 2);
+    bp_indices.push(0); // start sentinel
+    for (i, tok) in tokens.iter().enumerate() {
+        if matches!(tok, KpToken::Glue { .. }) {
+            bp_indices.push(i);
+        }
+    }
+    bp_indices.push(n);
+
+    // Prefix sums of (width, stretch, shrink) for O(1) line measure queries.
+    let mut pref_w = vec![0.0f64; n + 1];
+    let mut pref_y = vec![0.0f64; n + 1];
+    let mut pref_z = vec![0.0f64; n + 1];
+    for (i, tok) in tokens.iter().enumerate() {
+        let (dw, dy, dz) = match tok {
+            KpToken::InlineBox { width, .. } => (*width, 0.0, 0.0),
+            KpToken::Glue {
+                width,
+                stretch,
+                shrink,
+            } => (*width, *stretch, *shrink),
+            KpToken::ForcedBreak => (0.0, 0.0, 0.0),
+        };
+        pref_w[i + 1] = pref_w[i] + dw;
+        pref_y[i + 1] = pref_y[i] + dy;
+        pref_z[i + 1] = pref_z[i] + dz;
+    }
+
+    let m = bp_indices.len();
+    let mut dp = vec![f64::INFINITY; m];
+    let mut prev = vec![0usize; m];
+    dp[0] = 0.0;
+
+    for j in 1..m {
+        let end = bp_indices[j];
+        let is_last = j == m - 1;
+        // Walk backwards from j-1 while line width stays feasible.
+        for i in (0..j).rev() {
+            if !dp[i].is_finite() {
+                continue;
+            }
+            let start = if i == 0 { 0 } else { bp_indices[i] + 1 };
+            if start > end {
+                continue;
+            }
+            let line_target = if i == 0 {
+                (max_width - first_indent).max(18.0)
+            } else {
+                max_width
+            };
+
+            let w = pref_w[end] - pref_w[start];
+            let y = pref_y[end] - pref_y[start];
+            let z = pref_z[end] - pref_z[start];
+
+            let ratio = if w < line_target {
+                if is_last {
+                    0.0
+                } else if y > 0.0 {
+                    (line_target - w) / y
+                } else {
+                    10.0
+                }
+            } else if w > line_target {
+                if z > 0.0 {
+                    (line_target - w) / z
+                } else {
+                    -10.0
+                }
+            } else {
+                0.0
+            };
+
+            if ratio < -1.0 {
+                // Overfull beyond shrink limit; earlier start indices will only be wider.
+                break;
+            }
+
+            if ratio > 6.0 && !is_last {
+                continue;
+            }
+
+            let badness = (100.0 * ratio.abs().powi(3)).min(10_000.0);
+            let demerits = (1.0 + badness).powi(2);
+            let total = dp[i] + demerits;
+            if total < dp[j] {
+                dp[j] = total;
+                prev[j] = i;
+            }
+        }
+    }
+
+    if !dp[m - 1].is_finite() {
+        return None;
+    }
+
+    let mut breaks = Vec::new();
+    let mut cur = m - 1;
+    while cur > 0 {
+        breaks.push(bp_indices[cur]);
+        cur = prev[cur];
+    }
+    breaks.reverse();
+    Some(breaks)
+}
+
+/// Greedy fallback used when Knuth–Plass cannot find a feasible break (e.g., giant unbreakable token).
+fn greedy_breaks(tokens: &[KpToken], max_width: f64, first_indent: f64) -> Vec<usize> {
+    let mut breaks = Vec::new();
+    let mut line_w = 0.0f64;
+    let mut line_target = (max_width - first_indent).max(18.0);
+    let mut last_glue: Option<usize> = None;
+
+    for (i, tok) in tokens.iter().enumerate() {
+        match tok {
+            KpToken::InlineBox { width, .. } => {
+                if line_w + width > line_target && line_w > 0.0 {
+                    if let Some(g) = last_glue.take() {
+                        breaks.push(g);
+                        line_w = 0.0;
+                        line_target = max_width;
+                    } else {
+                        breaks.push(i);
+                        line_w = 0.0;
+                        line_target = max_width;
+                    }
+                }
+                line_w += width;
+            }
+            KpToken::Glue { width, .. } => {
+                last_glue = Some(i);
+                line_w += width;
+            }
+            KpToken::ForcedBreak => {
+                breaks.push(i);
+                line_w = 0.0;
+                line_target = max_width;
+                last_glue = None;
+            }
+        }
+    }
+    breaks.push(tokens.len());
+    breaks
+}
+
+fn emit_lines_from_breaks(
+    tokens: &[KpToken],
+    breaks: &[usize],
+    max_width: f64,
+    first_indent: f64,
+    default_line_h: f64,
+    centered: bool,
+    out: &mut Vec<LaidOutLine>,
+) {
+    let mut start = 0usize;
+    for (line_idx, &end) in breaks.iter().enumerate() {
+        if start >= end {
+            start = (end + 1).min(tokens.len());
+            continue;
+        }
+        let indent = if line_idx == 0 { first_indent } else { 0.0 };
+        let slice = &tokens[start..end.min(tokens.len())];
+
+        // Compute natural width and max ascent/descent for the line.
+        let mut content_w = 0.0f64;
+        let mut max_asc = default_line_h * 0.72;
+        let mut max_desc = default_line_h * 0.22;
+        for tok in slice {
+            match tok {
+                KpToken::InlineBox {
+                    width,
+                    ascent,
+                    descent,
+                    ..
+                } => {
+                    content_w += width;
+                    max_asc = max_asc.max(*ascent);
+                    max_desc = max_desc.max(*descent);
+                }
+                KpToken::Glue { width, .. } => content_w += width,
+                KpToken::ForcedBreak => {}
+            }
+        }
+
+        let start_x = if centered {
+            ((max_width - content_w) * 0.5).max(0.0)
+        } else {
+            indent
+        };
+        let baseline_y = max_asc;
+        let line_h = (max_asc + max_desc).max(default_line_h);
+
+        let mut x = start_x;
+        let mut items: Vec<SceneItem> = Vec::new();
+        let mut lh = blake3::Hasher::new();
+
+        for tok in slice {
+            match tok {
+                KpToken::InlineBox {
+                    width,
+                    items: box_items,
+                    ..
+                } => {
+                    for it in box_items {
+                        let mut cloned = it.clone();
+                        shift_items(std::slice::from_mut(&mut cloned), x, baseline_y);
+                        if let SceneKind::GlyphRun(ref run) = cloned.kind {
+                            for g in &run.glyphs {
+                                lh.update(g.unicode_cluster.as_bytes());
+                            }
+                        }
+                        if !try_merge_glyph_run(&mut items, &cloned) {
+                            items.push(cloned);
+                        }
+                    }
+                    x += width;
+                }
+                KpToken::Glue { width, .. } => {
+                    x += width;
+                    lh.update(b" ");
+                }
+                KpToken::ForcedBreak => {}
+            }
+        }
+
+        out.push(LaidOutLine {
+            items,
+            height: line_h,
+            content_hash: *lh.finalize().as_bytes(),
+        });
+
+        start = end + 1;
+    }
+}
+
+/// Coalesces `next` into the last item of `items` when both are [`SceneKind::GlyphRun`]s with
+/// identical font, size, color, `SpanId`, `StructTag`, and baseline `y`.
+fn try_merge_glyph_run(items: &mut [SceneItem], next: &SceneItem) -> bool {
+    let Some(prev) = items.last_mut() else {
+        return false;
+    };
+    if prev.span != next.span || prev.struct_tag != next.struct_tag {
+        return false;
+    }
+    let (SceneKind::GlyphRun(prev_run), SceneKind::GlyphRun(next_run)) =
+        (&mut prev.kind, &next.kind)
+    else {
+        return false;
+    };
+    if prev_run.font != next_run.font
+        || prev_run.font_size_pt.to_bits() != next_run.font_size_pt.to_bits()
+        || prev_run.color != next_run.color
+        || (prev_run.origin.y - next_run.origin.y).abs() > 1e-4
+    {
+        return false;
+    }
+
+    let prev_adv: f64 = prev_run.glyphs.iter().map(|g| f64::from(g.x_advance)).sum();
+    let prev_end_x = prev_run.origin.x + prev_adv;
+    let gap = next_run.origin.x - prev_end_x;
+    if gap < -0.5 {
+        return false;
+    }
+    if gap > 0.01 {
+        prev_run.glyphs.push(PositionedGlyph {
+            glyph_id: 0,
+            x_advance: gap as f32,
+            x_offset: 0.0,
+            y_offset: 0.0,
+            unicode_cluster: " ".to_owned(),
+        });
+    }
+    prev_run.glyphs.extend(next_run.glyphs.iter().cloned());
+
+    let new_min_x = prev.bbox.x.min(next.bbox.x);
+    let new_min_y = prev.bbox.y.min(next.bbox.y);
+    let new_max_x = prev.bbox.max_x().max(next.bbox.max_x());
+    let new_max_y = prev.bbox.max_y().max(next.bbox.max_y());
+    prev.bbox = Rect {
+        x: new_min_x,
+        y: new_min_y,
+        width: (new_max_x - new_min_x).max(0.0),
+        height: (new_max_y - new_min_y).max(0.0),
+    };
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Text shaping & item builders
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+fn push_text_tokens(
+    text: &str,
+    font_id: FontId,
+    font_bytes: Option<&[u8]>,
+    font_size_pt: f32,
+    color: Color,
+    underline: bool,
+    span: SpanId,
+    struct_tag: StructTag,
+    sp_w: f64,
+    occ: &mut u32,
+    tokens: &mut Vec<KpToken>,
+) {
+    let mut pos = 0usize;
+    while pos < text.len() {
+        let Some(rest) = text.get(pos..) else {
+            break;
+        };
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        if ch.is_whitespace() {
+            tokens.push(KpToken::Glue {
+                width: sp_w,
+                stretch: sp_w * 0.5,
+                shrink: sp_w * 0.25,
+            });
+            let ws_len = rest
+                .char_indices()
+                .take_while(|&(_, c)| c.is_whitespace())
+                .last()
+                .map_or(ch.len_utf8(), |(i, c)| i + c.len_utf8());
+            pos += ws_len;
+        } else {
+            let word_len = rest
+                .char_indices()
+                .take_while(|&(_, c)| !c.is_whitespace())
+                .last()
+                .map_or(ch.len_utf8(), |(i, c)| i + c.len_utf8());
+            let word = &rest[..word_len];
+            // Shape each word exactly ONCE and reuse both its advance width and glyph vector.
+            let shaped = shape_text_run(font_bytes.unwrap_or(&[]), font_size_pt, word);
+            let adv = f64::from(shaped.total_advance_pt).max(0.0);
+            let ascent = f64::from(font_size_pt) * 0.78;
+            let descent = f64::from(font_size_pt) * 0.22;
+            let mut items = Vec::with_capacity(if underline { 2 } else { 1 });
+            let id = ItemId::from_span(span, *occ);
+            *occ = occ.saturating_add(1);
+            items.push(SceneItem {
+                id,
+                bbox: Rect {
+                    x: 0.0,
+                    y: -ascent,
+                    width: adv,
+                    height: ascent + descent,
+                },
+                span,
+                struct_tag: Some(struct_tag.clone()),
+                kind: SceneKind::GlyphRun(GlyphRun {
+                    font: font_id,
+                    font_size_pt,
+                    color,
+                    origin: Point { x: 0.0, y: 0.0 },
+                    glyphs: shaped.glyphs,
+                }),
+            });
+            if underline
+                && let Some(ul) = make_underline_item(adv, color, span, struct_tag.clone(), occ)
+            {
+                items.push(ul);
+            }
+            tokens.push(KpToken::InlineBox {
+                width: adv,
+                items,
+                ascent,
+                descent,
+            });
+            pos += word_len;
+        }
+    }
+}
+
+fn shape_advance(font_bytes: Option<&[u8]>, font_size_pt: f32, text: &str) -> f64 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    if let Some(bytes) = font_bytes {
+        f64::from(shape_text_run(bytes, font_size_pt, text).total_advance_pt)
+    } else {
+        (text.chars().count() as f64) * f64::from(font_size_pt) * 0.5
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_glyph_run_item(
+    font_id: FontId,
+    font_bytes: Option<&[u8]>,
+    font_size_pt: f32,
+    color: Color,
+    text: &str,
+    span: SpanId,
+    struct_tag: StructTag,
+    occ: &mut u32,
+) -> Option<SceneItem> {
+    if text.is_empty() {
+        return None;
+    }
+    let bytes = font_bytes.unwrap_or(&[]);
+    let shaped = shape_text_run(bytes, font_size_pt, text);
+    let width = f64::from(shaped.total_advance_pt).max(0.0);
+    let ascent = f64::from(font_size_pt) * 0.78;
+    let descent = f64::from(font_size_pt) * 0.22;
+    let id = ItemId::from_span(span, *occ);
+    *occ = occ.saturating_add(1);
+    Some(SceneItem {
+        id,
+        bbox: Rect {
+            x: 0.0,
+            y: -ascent,
+            width,
+            height: ascent + descent,
+        },
+        span,
+        struct_tag: Some(struct_tag),
+        kind: SceneKind::GlyphRun(GlyphRun {
+            font: font_id,
+            font_size_pt,
+            color,
+            origin: Point { x: 0.0, y: 0.0 },
+            glyphs: shaped.glyphs,
+        }),
+    })
+}
+
+fn make_underline_item(
+    width: f64,
+    color: Color,
+    span: SpanId,
+    struct_tag: StructTag,
+    occ: &mut u32,
+) -> Option<SceneItem> {
+    let stroke = StrokeStyle::solid(color, 0.55).ok()?;
+    let id = ItemId::from_span(span, *occ);
+    *occ = occ.saturating_add(1);
+    Some(SceneItem {
+        id,
+        bbox: Rect {
+            x: 0.0,
+            y: 1.2,
+            width: width.max(0.0),
+            height: 0.6,
+        },
+        span,
+        struct_tag: Some(struct_tag),
+        kind: SceneKind::Path(PathItem {
+            commands: vec![
+                PathCmd::MoveTo(Point { x: 0.0, y: 1.5 }),
+                PathCmd::LineTo(Point { x: width, y: 1.5 }),
+            ],
+            fill: None,
+            stroke: Some(stroke),
+        }),
+    })
+}
+
+fn collect_simple_text(atoms: &[InlineAtom]) -> String {
+    let mut out = String::new();
+    for a in atoms {
+        match a {
+            InlineAtom::Text { text, .. } => out.push_str(text),
+            InlineAtom::Link { label, .. } => out.push_str(label),
+            InlineAtom::InlineMath { latex, .. } => out.push_str(latex),
+            _ => {}
+        }
+    }
+    out
+}

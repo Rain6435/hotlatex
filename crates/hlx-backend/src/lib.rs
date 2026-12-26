@@ -1,26 +1,33 @@
 #![forbid(unsafe_code)]
 //! `CompilerBackend` trait and pure-Rust incremental LaTeX frontend for `hotlatex`.
 //!
+//! This crate defines the backend-agnostic [`CompilerBackend`] contract consumed by `hlx-engine`
+//! and implements Track 1 ([`RustIncrementalBackend`]): an error-resilient, zero-`unsafe`,
+//! `tree-sitter-latex` + `comemo` + `rustybuzz` LaTeX frontend producing `hlx-scene::PageScene`s.
+//!
 //! All fallible operations in this crate return typed [`BackendError`] values rather than
 //! panicking on malformed LaTeX input or missing resources.
 
-use thiserror::Error;
+mod backend;
+mod diagnostics;
+mod error;
+mod eval;
+mod font;
+mod image;
+mod layout;
+mod math;
+mod paginate;
+mod parser;
+mod rust_backend;
+mod world;
 
-/// Error type for compiler backend execution operations.
-#[derive(Debug, Error)]
-#[non_exhaustive]
-pub enum BackendError {
-    /// Placeholder variant returned while crate functionality is not yet implemented.
-    #[error("hlx-backend operation is not yet implemented")]
-    NotImplemented,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::BackendError;
-
-    #[test]
-    fn error_display_is_non_empty() {
-        assert!(!BackendError::NotImplemented.to_string().is_empty());
-    }
-}
+pub use crate::backend::{CancelToken, CompileMetrics, CompileOutput, CompilerBackend};
+pub use crate::diagnostics::{Diagnostic, DiagnosticCode, Severity, suggest_command};
+pub use crate::error::BackendError;
+pub use crate::font::{
+    FontBytes, FontMetricsInfo, FontSlot, FontStore, ShapedRun, builtin_font_bytes,
+    extract_font_metrics, shape_text_run,
+};
+pub use crate::image::parse_image_header;
+pub use crate::rust_backend::{RustBackendConfig, RustIncrementalBackend};
+pub use crate::world::{AuxState, BackendWorld, EvalWorld, HashedBytes, LabelTarget, TocEntry};
