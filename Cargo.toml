@@ -12,6 +12,7 @@ members = [
     "crates/hlx-engine",
     "crates/hlx-ffi",
     "crates/hlx-wasm",
+    "crates/hlx-cli",
 ]
 
 [workspace.package]
@@ -87,6 +88,10 @@ cbindgen = "0.29.4"
 wasm-bindgen = "0.2"
 js-sys = "0.3"
 serde-wasm-bindgen = "0.6"
+
+# CLI & signal handling
+clap = { version = "4.6", features = ["derive"] }
+ctrlc = "3.4"
 
 [profile.release.package.hlx-wasm]
 opt-level = "s"

@@ -1,0 +1,30 @@
+[package]
+name = "hlx-cli"
+description = "Command-line interface for the hotlatex incremental LaTeX-to-PDF engine."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "hlx_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "hlx"
+path = "src/main.rs"
+
+[dependencies]
+blake3.workspace = true
+clap.workspace = true
+ctrlc.workspace = true
+hlx-backend.workspace = true
+hlx-engine.workspace = true
+hlx-pdf-inc.workspace = true
+hlx-span.workspace = true
+hlx-vfs.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

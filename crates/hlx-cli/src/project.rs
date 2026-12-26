@@ -1,0 +1,395 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use hlx_engine::HotLatexEngine;
+use hlx_vfs::{FileId, normalize_virtual_path};
+
+use crate::error::CliError;
+
+const MAX_PROJECT_FILES: usize = 128;
+const MAX_INCLUDE_DEPTH: usize = 32;
+
+/// Metadata and last-known contents for a file mounted from disk into `HotLatexEngine`.
+#[derive(Debug, Clone)]
+pub(crate) struct TrackedFile {
+    pub(crate) vpath: String,
+    pub(crate) disk_path: PathBuf,
+    pub(crate) is_text: bool,
+    pub(crate) last_text: Option<String>,
+    pub(crate) last_bytes: Vec<u8>,
+}
+
+/// Manages a root `.tex` file and its relative `\input`/`\include`/`\includegraphics` project files.
+#[derive(Debug)]
+pub(crate) struct ProjectWorkspace {
+    root_dir: PathBuf,
+    root_vpath: String,
+    root_file_id: FileId,
+    files: BTreeMap<FileId, TrackedFile>,
+    vpath_to_id: BTreeMap<String, FileId>,
+}
+
+impl ProjectWorkspace {
+    /// Reads `input_path`, mounts it and all resolvable relative dependencies into `engine`.
+    pub(crate) fn load_into(
+        input_path: &Path,
+        engine: &mut HotLatexEngine,
+    ) -> Result<Self, CliError> {
+        let root_name = input_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| CliError::InvalidPath {
+                path: input_path.to_path_buf(),
+                reason: "input path must have a valid UTF-8 filename".to_owned(),
+            })?;
+        let root_vpath =
+            normalize_virtual_path(root_name).map_err(|err| CliError::InvalidPath {
+                path: input_path.to_path_buf(),
+                reason: err.to_string(),
+            })?;
+
+        let root_dir = match input_path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+
+        let bytes = read_file_bytes(input_path)?;
+        let text = decode_utf8(input_path, &bytes)?.to_owned();
+        let file_id = engine.mount_file(&root_vpath, bytes.clone())?;
+
+        let mut workspace = Self {
+            root_dir,
+            root_vpath: root_vpath.clone(),
+            root_file_id: file_id,
+            files: BTreeMap::new(),
+            vpath_to_id: BTreeMap::new(),
+        };
+        workspace.vpath_to_id.insert(root_vpath.clone(), file_id);
+        workspace.files.insert(
+            file_id,
+            TrackedFile {
+                vpath: root_vpath,
+                disk_path: input_path.to_path_buf(),
+                is_text: true,
+                last_text: Some(text.clone()),
+                last_bytes: bytes,
+            },
+        );
+
+        let _ = workspace.scan_references_recursive(file_id, &text, 0, engine)?;
+        Ok(workspace)
+    }
+
+    /// Scans `from_file_id`'s latest text for newly referenced project files and mounts them.
+    pub(crate) fn discover_new_references(
+        &mut self,
+        from_file_id: FileId,
+        engine: &mut HotLatexEngine,
+    ) -> Result<Vec<FileId>, CliError> {
+        let Some(text) = self
+            .files
+            .get(&from_file_id)
+            .and_then(|f| f.last_text.clone())
+        else {
+            return Ok(Vec::new());
+        };
+        self.scan_references_recursive(from_file_id, &text, 0, engine)
+    }
+
+    /// Returns the virtual path of the root `.tex` file.
+    pub(crate) fn root_vpath(&self) -> &str {
+        &self.root_vpath
+    }
+
+    /// Returns the [`FileId`] of the root `.tex` file.
+    pub(crate) fn root_file_id(&self) -> FileId {
+        self.root_file_id
+    }
+
+    /// Returns all currently tracked file IDs in deterministic order.
+    pub(crate) fn tracked_file_ids(&self) -> Vec<FileId> {
+        self.files.keys().copied().collect()
+    }
+
+    /// Returns metadata for a tracked file by [`FileId`].
+    pub(crate) fn file(&self, file_id: FileId) -> Option<&TrackedFile> {
+        self.files.get(&file_id)
+    }
+
+    /// Returns mutable metadata for a tracked file by [`FileId`].
+    pub(crate) fn file_mut(&mut self, file_id: FileId) -> Option<&mut TrackedFile> {
+        self.files.get_mut(&file_id)
+    }
+
+    /// Returns a display-friendly filename for diagnostic output.
+    pub(crate) fn display_name(&self, file_id: FileId) -> Option<&str> {
+        self.files.get(&file_id).map(|f| f.vpath.as_str())
+    }
+
+    /// Returns the last-known UTF-8 source text for a tracked text file.
+    pub(crate) fn source_text(&self, file_id: FileId) -> Option<&str> {
+        self.files
+            .get(&file_id)
+            .and_then(|f| f.last_text.as_deref())
+    }
+
+    fn scan_references_recursive(
+        &mut self,
+        from_file_id: FileId,
+        source: &str,
+        depth: usize,
+        engine: &mut HotLatexEngine,
+    ) -> Result<Vec<FileId>, CliError> {
+        if depth >= MAX_INCLUDE_DEPTH || self.files.len() >= MAX_PROJECT_FILES {
+            return Ok(Vec::new());
+        }
+        let base_dir = self
+            .files
+            .get(&from_file_id)
+            .and_then(|f| f.vpath.rsplit_once('/').map(|(d, _)| d.to_owned()))
+            .unwrap_or_default();
+
+        let mut added = Vec::new();
+        for ref_item in extract_references(source) {
+            if self.files.len() >= MAX_PROJECT_FILES {
+                break;
+            }
+            let Some((vpath, disk_path)) =
+                resolve_candidate_on_disk(&self.root_dir, &base_dir, &ref_item)
+            else {
+                continue;
+            };
+            if self.vpath_to_id.contains_key(&vpath) {
+                continue;
+            }
+
+            let Ok(bytes) = fs::read(&disk_path) else {
+                continue;
+            };
+            let is_text = ref_item.kind == ReferenceKind::Tex;
+            let last_text = if is_text {
+                match std::str::from_utf8(&bytes) {
+                    Ok(s) => Some(s.to_owned()),
+                    Err(_) => continue,
+                }
+            } else {
+                None
+            };
+
+            let file_id = engine.mount_file(&vpath, bytes.clone())?;
+            self.vpath_to_id.insert(vpath.clone(), file_id);
+            self.files.insert(
+                file_id,
+                TrackedFile {
+                    vpath,
+                    disk_path,
+                    is_text,
+                    last_text: last_text.clone(),
+                    last_bytes: bytes,
+                },
+            );
+            added.push(file_id);
+
+            if let Some(child_text) = last_text {
+                let nested =
+                    self.scan_references_recursive(file_id, &child_text, depth + 1, engine)?;
+                added.extend(nested);
+            }
+        }
+        Ok(added)
+    }
+}
+
+/// Derives a deterministic 16-byte PDF seed from the input path using BLAKE3.
+pub(crate) fn deterministic_doc_seed(input_path: &Path) -> [u8; 16] {
+    let canonical = fs::canonicalize(input_path).unwrap_or_else(|_| input_path.to_path_buf());
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"hlx-cli-doc-seed-v1\0");
+    hasher.update(canonical.to_string_lossy().as_bytes());
+    let digest = hasher.finalize();
+    let mut seed = [0u8; 16];
+    seed.copy_from_slice(&digest.as_bytes()[..16]);
+    seed
+}
+
+pub(crate) fn read_file_bytes(path: &Path) -> Result<Vec<u8>, CliError> {
+    fs::read(path).map_err(|source| CliError::Io {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+pub(crate) fn decode_utf8<'a>(path: &Path, bytes: &'a [u8]) -> Result<&'a str, CliError> {
+    std::str::from_utf8(bytes).map_err(|source| CliError::InvalidUtf8 {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReferenceKind {
+    Tex,
+    Image,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileReference {
+    kind: ReferenceKind,
+    raw_path: String,
+}
+
+fn resolve_candidate_on_disk(
+    root_dir: &Path,
+    base_dir: &str,
+    reference: &FileReference,
+) -> Option<(String, PathBuf)> {
+    let trimmed = reference.raw_path.trim();
+    if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.starts_with('\\') {
+        return None;
+    }
+
+    let extensions: &[&str] = match reference.kind {
+        ReferenceKind::Tex => &["", ".tex"],
+        ReferenceKind::Image => &["", ".png", ".jpg", ".jpeg"],
+    };
+
+    let prefixes: Vec<String> = if base_dir.is_empty() {
+        vec![String::new()]
+    } else {
+        vec![format!("{base_dir}/"), String::new()]
+    };
+
+    for prefix in prefixes {
+        for ext in extensions {
+            let raw_candidate = format!("{prefix}{trimmed}{ext}");
+            let Ok(vpath) = normalize_virtual_path(&raw_candidate) else {
+                continue;
+            };
+            let mut disk_path = root_dir.to_path_buf();
+            for segment in vpath.split('/') {
+                disk_path.push(segment);
+            }
+            if disk_path.is_file() {
+                return Some((vpath, disk_path));
+            }
+        }
+    }
+    None
+}
+
+fn extract_references(source: &str) -> Vec<FileReference> {
+    let mut refs = Vec::new();
+    for line in source.lines() {
+        let code = strip_comment(line);
+        scan_command_refs(code, "\\includegraphics", ReferenceKind::Image, &mut refs);
+        scan_command_refs(code, "\\input", ReferenceKind::Tex, &mut refs);
+        scan_command_refs(code, "\\include", ReferenceKind::Tex, &mut refs);
+    }
+    refs
+}
+
+fn strip_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i = i.saturating_add(2);
+            continue;
+        }
+        if bytes[i] == b'%' {
+            return &line[..i];
+        }
+        i = i.saturating_add(1);
+    }
+    line
+}
+
+fn scan_command_refs(line: &str, cmd: &str, kind: ReferenceKind, out: &mut Vec<FileReference>) {
+    let mut search_from = 0usize;
+    while let Some(rel_pos) = line[search_from..].find(cmd) {
+        let start = search_from + rel_pos;
+        let after_cmd = start + cmd.len();
+        search_from = after_cmd;
+
+        // Reject longer control words such as `\includegraphics` when scanning `\include`.
+        if let Some(next_ch) = line[after_cmd..].chars().next()
+            && next_ch.is_ascii_alphabetic()
+        {
+            continue;
+        }
+
+        if let Some(arg) = parse_optional_and_braced_arg(&line[after_cmd..]) {
+            let trimmed = arg.trim();
+            if !trimmed.is_empty() {
+                out.push(FileReference {
+                    kind,
+                    raw_path: trimmed.to_owned(),
+                });
+            }
+        }
+    }
+}
+
+fn parse_optional_and_braced_arg(input: &str) -> Option<&str> {
+    let mut rest = input.trim_start();
+    if let Some(after_open) = rest.strip_prefix('[') {
+        let mut depth = 1usize;
+        let mut end_idx = None;
+        for (idx, ch) in after_open.char_indices() {
+            match ch {
+                '[' => depth = depth.saturating_add(1),
+                ']' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        end_idx = Some(idx);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let close = end_idx?;
+        rest = after_open[close + 1..].trim_start();
+    }
+
+    let after_brace = rest.strip_prefix('{')?;
+    let mut depth = 1usize;
+    for (idx, ch) in after_brace.char_indices() {
+        match ch {
+            '{' => depth = depth.saturating_add(1),
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(&after_brace[..idx]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ReferenceKind, extract_references};
+
+    #[test]
+    fn extracts_input_include_and_includegraphics_ignoring_comments() {
+        let src = "\
+% \\input{ignored_comment}
+\\input{chapters/intro}
+\\include{appendix}
+\\includegraphics[width=0.5\\textwidth]{figs/plot}
+\\end{document}
+";
+        let refs = extract_references(src);
+        assert_eq!(refs.len(), 3);
+        assert_eq!(refs[0].kind, ReferenceKind::Tex);
+        assert_eq!(refs[0].raw_path, "chapters/intro");
+        assert_eq!(refs[1].kind, ReferenceKind::Tex);
+        assert_eq!(refs[1].raw_path, "appendix");
+        assert_eq!(refs[2].kind, ReferenceKind::Image);
+        assert_eq!(refs[2].raw_path, "figs/plot");
+    }
+}
