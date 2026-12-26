@@ -9,6 +9,7 @@
 //! panicking on malformed LaTeX input or missing resources.
 
 mod backend;
+mod bibtex;
 mod clock;
 mod diagnostics;
 mod error;
@@ -33,4 +34,6 @@ pub use crate::font::{
 };
 pub use crate::image::parse_image_header;
 pub use crate::rust_backend::{RustBackendConfig, RustIncrementalBackend};
-pub use crate::world::{AuxState, BackendWorld, EvalWorld, HashedBytes, LabelTarget, TocEntry};
+pub use crate::world::{
+    AuxState, BackendWorld, CitationTarget, EvalWorld, HashedBytes, LabelTarget, TocEntry,
+};

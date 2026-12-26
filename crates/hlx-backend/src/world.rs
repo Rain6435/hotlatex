@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use hlx_scene::{ContentHash, FontId};
 use hlx_span::SpanId;
-use hlx_vfs::{FileId, VfsSnapshot};
+use hlx_vfs::{DependencyRecorder, FileId, VfsSnapshot};
 
 use crate::font::{FontBytes, FontMetricsInfo, FontStore};
 
@@ -57,6 +57,19 @@ pub struct LabelTarget {
     pub page_num: u32,
 }
 
+/// Resolved citation label and internal PDF bibliography destination for a BibTeX key.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CitationTarget {
+    /// Formatted label without outer brackets (e.g., `"1"`, `"Knu84"`, `"Knu84a"`).
+    pub label: String,
+    /// Short author representation for `\citet` (e.g., `"Knuth"`, `"Knuth et al."`).
+    pub author_short: String,
+    /// 0-based page index where the bibliography entry landed, when known.
+    pub target_page: Option<u32>,
+    /// Quantized vertical offset in `1e-4 pt` from top of `target_page`.
+    pub target_y_qpt: Option<i64>,
+}
+
 /// Entry captured for `\tableofcontents` rendering during pagination.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TocEntry {
@@ -72,13 +85,15 @@ pub struct TocEntry {
     pub span_id: SpanId,
 }
 
-/// Auxiliary cross-reference and TOC state iterated to fixed-point convergence.
+/// Auxiliary cross-reference, citation, and TOC state iterated to fixed-point convergence.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct AuxState {
     /// Map from `\label` key to resolved `(section_num, page_num)`.
     pub labels: BTreeMap<String, LabelTarget>,
     /// Ordered table-of-contents entries.
     pub toc_entries: Vec<TocEntry>,
+    /// Map from lowercased BibTeX citation key to resolved citation label & link target.
+    pub citations: BTreeMap<String, CitationTarget>,
 }
 
 /// Constrained-memoization world trait tracked by `comemo`.
@@ -96,18 +111,23 @@ pub trait EvalWorld: Send + Sync {
     /// Returns the content-hashed OpenType font bytes for `font_id`.
     fn font_bytes(&self, font_id: FontId) -> Option<FontBytes>;
 
-    /// Returns the full auxiliary state (labels + TOC).
+    /// Returns the full auxiliary state (labels + TOC + citations).
     fn aux_state(&self) -> Arc<AuxState>;
 
     /// Looks up a single `\label` target so `comemo` invalidates only paragraphs referencing
     /// a label whose resolved value actually changed.
     fn resolve_label(&self, name: &str) -> Option<LabelTarget>;
+
+    /// Looks up a single BibTeX citation target so `comemo` invalidates only paragraphs citing
+    /// a key whose label or target coordinates actually changed.
+    fn resolve_citation(&self, key: &str) -> Option<CitationTarget>;
 }
 
-/// Concrete [`EvalWorld`] backed by an immutable [`VfsSnapshot`], [`FontStore`], and [`AuxState`].
-#[derive(Debug, Clone)]
+/// Concrete [`EvalWorld`] backed by a dependency-recorded [`VfsSnapshot`], [`FontStore`],
+/// and [`AuxState`].
+#[derive(Debug)]
 pub struct BackendWorld {
-    vfs: VfsSnapshot,
+    vfs: DependencyRecorder<VfsSnapshot>,
     fonts: Arc<FontStore>,
     aux: Arc<AuxState>,
 }
@@ -116,7 +136,17 @@ impl BackendWorld {
     /// Creates a new [`BackendWorld`].
     #[must_use]
     pub fn new(vfs: VfsSnapshot, fonts: Arc<FontStore>, aux: Arc<AuxState>) -> Self {
-        Self { vfs, fonts, aux }
+        Self {
+            vfs: DependencyRecorder::new(vfs),
+            fonts,
+            aux,
+        }
+    }
+
+    /// Returns all `(FileId, ContentHash)` reads recorded through this world.
+    #[must_use]
+    pub fn recorded_dependencies(&self) -> Vec<(FileId, ContentHash)> {
+        self.vfs.dependencies()
     }
 }
 
@@ -143,5 +173,12 @@ impl EvalWorld for BackendWorld {
 
     fn resolve_label(&self, name: &str) -> Option<LabelTarget> {
         self.aux.labels.get(name).cloned()
+    }
+
+    fn resolve_citation(&self, key: &str) -> Option<CitationTarget> {
+        self.aux
+            .citations
+            .get(&key.trim().to_ascii_lowercase())
+            .cloned()
     }
 }

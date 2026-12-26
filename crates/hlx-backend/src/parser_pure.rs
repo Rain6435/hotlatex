@@ -2200,6 +2200,8 @@ fn is_preamble_command(cmd: &str) -> bool {
         "\\documentclass"
             | "\\usepackage"
             | "\\RequirePackage"
+            | "\\addbibresource"
+            | "\\bibliographystyle"
             | "\\title"
             | "\\author"
             | "\\date"
@@ -2230,6 +2232,8 @@ fn is_standalone_command(cmd: &str) -> bool {
             | "\\pagebreak"
             | "\\input"
             | "\\include"
+            | "\\bibliography"
+            | "\\printbibliography"
     )
 }
 

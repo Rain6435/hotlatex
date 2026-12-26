@@ -1289,6 +1289,10 @@ mod ts {
                 || after.starts_with("providecommand")
                 || after.starts_with("usepackage")
                 || after.starts_with("documentclass")
+                || after.starts_with("bibliography")
+                || after.starts_with("bibliographystyle")
+                || after.starts_with("addbibresource")
+                || after.starts_with("printbibliography")
                 || after.starts_with("title")
                 || after.starts_with("author")
                 || after.starts_with("date")
@@ -1351,6 +1355,8 @@ mod ts {
         match node.kind() {
             "class_include"
             | "package_include"
+            | "biblatex_include"
+            | "bibstyle_include"
             | "title_declaration"
             | "author_declaration"
             | "new_command_definition"
@@ -1362,7 +1368,10 @@ mod ts {
                 let cmd = node
                     .child_by_field_name("command")
                     .map_or("", |n| node_text(text, n));
-                matches!(cmd, "\\date" | "\\geometry")
+                matches!(
+                    cmd,
+                    "\\date" | "\\geometry" | "\\bibliographystyle" | "\\addbibresource"
+                )
             }
             _ => false,
         }
@@ -1480,7 +1489,7 @@ mod ts {
 
     fn is_standalone_command(text: &str, node: Node<'_>) -> bool {
         match node.kind() {
-            "latex_include" => true,
+            "latex_include" | "bibtex_include" => true,
             "generic_command" => {
                 let cmd = node
                     .child_by_field_name("command")
@@ -1492,6 +1501,8 @@ mod ts {
                         | "\\newpage"
                         | "\\clearpage"
                         | "\\pagebreak"
+                        | "\\bibliography"
+                        | "\\printbibliography"
                 )
             }
             _ => false,

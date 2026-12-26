@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use comemo::Tracked;
 use hlx_scene::{
-    Color, FontId, GlyphRun, ItemId, PageScene, PathCmd, PathItem, Point, Rect, ResourceRegistry,
-    SceneItem, SceneKind, Size, StrokeStyle, StructTag,
+    Color, FontId, GlyphRun, GroupItem, ItemId, PageScene, PathCmd, PathItem, Point, Rect,
+    ResourceRegistry, SceneItem, SceneKind, Size, StrokeStyle, StructTag, Transform2D,
 };
 use hlx_span::SpanId;
 
@@ -12,7 +12,7 @@ use crate::backend::CancelToken;
 use crate::error::BackendError;
 use crate::eval::{DocBlock, DocumentConfig};
 use crate::font::shape_text_run;
-use crate::layout::{LaidOutBlock, LaidOutFootnote, ParagraphStyleKey, layout_doc_block};
+use crate::layout::{LaidOutBlock, LaidOutFootnote, ParagraphStyleKey, PtQuant, layout_doc_block};
 use crate::math::shift_items;
 use crate::world::{AuxState, EvalWorld, LabelTarget, TocEntry};
 
@@ -68,8 +68,10 @@ pub(crate) fn layout_and_paginate(
     let mut aux = AuxState {
         labels: BTreeMap::new(),
         toc_entries: Vec::new(),
+        citations: prev_aux.citations.clone(),
     };
     let mut unresolved_refs: Vec<(String, SpanId)> = Vec::new();
+
     let mut cache_hits = 0u64;
     let mut cache_misses = 0u64;
 
@@ -94,6 +96,7 @@ pub(crate) fn layout_and_paginate(
             page_hasher.update(&c.content_hash);
             let yq = (c.y * 10_000.0).round() as i64;
             page_hasher.update(&yq.to_le_bytes());
+            page_hasher.update(&[u8::from(c.block.is_bib_list_item)]);
         }
         for f in footnotes.iter() {
             page_hasher.update(&f.content_hash);
@@ -113,12 +116,55 @@ pub(crate) fn layout_and_paginate(
 
         // Cache miss: materialize and shift SceneItems only for this changed page.
         let mut items: Vec<SceneItem> = Vec::new();
+        let mut bib_list_items: Vec<SceneItem> = Vec::new();
         for chunk in chunks.drain(..) {
             if let Some(line) = chunk.block.lines.get(chunk.line_idx) {
                 let mut line_items = line.items.clone();
                 shift_items(&mut line_items, config.margin_left, chunk.y);
-                items.extend(line_items);
+                if chunk.block.is_bib_list_item {
+                    bib_list_items.extend(line_items);
+                } else {
+                    if !bib_list_items.is_empty() {
+                        let list_group = SceneItem::group(
+                            ItemId::from_span(
+                                SpanId::DETACHED,
+                                100_000u32
+                                    .saturating_add(page_idx.saturating_mul(16))
+                                    .saturating_add(items.len() as u32),
+                            ),
+                            SpanId::DETACHED,
+                            Some(StructTag::List),
+                            GroupItem {
+                                transform: Transform2D::IDENTITY,
+                                clip: None,
+                                opacity: 1.0,
+                                children: std::mem::take(&mut bib_list_items),
+                            },
+                        )?;
+                        items.push(list_group);
+                    }
+                    items.extend(line_items);
+                }
             }
+        }
+        if !bib_list_items.is_empty() {
+            let list_group = SceneItem::group(
+                ItemId::from_span(
+                    SpanId::DETACHED,
+                    100_000u32
+                        .saturating_add(page_idx.saturating_mul(16))
+                        .saturating_add(items.len() as u32),
+                ),
+                SpanId::DETACHED,
+                Some(StructTag::List),
+                GroupItem {
+                    transform: Transform2D::IDENTITY,
+                    clip: None,
+                    opacity: 1.0,
+                    children: bib_list_items,
+                },
+            )?;
+            items.push(list_group);
         }
 
         // Place collected footnotes at the bottom of the content box above a thin rule.
@@ -221,7 +267,7 @@ pub(crate) fn layout_and_paginate(
         // Remember the page where this block's first line lands for `\label` & TOC tracking.
         let mut block_landing_page: Option<u32> = None;
 
-        for laid in laid_blocks {
+        for (laid_idx, laid) in laid_blocks.into_iter().enumerate() {
             unresolved_refs.extend(laid.unresolved_refs.iter().cloned());
             let mut pending_footnotes = laid.footnotes.clone();
             let extra_fn_h: f64 = if pending_footnotes.is_empty() {
@@ -321,6 +367,7 @@ pub(crate) fn layout_and_paginate(
                 cur_footnotes.append(&mut pending_footnotes);
             }
 
+            let mut entry_landing: Option<(u32, f64)> = None;
             for (l_idx, line) in laid.lines.iter().enumerate() {
                 let effective_avail = (max_height - footnote_height_used).max(36.0);
                 // Widow penalty: avoid stranding the very last line of a >= 4 line paragraph alone.
@@ -361,6 +408,9 @@ pub(crate) fn layout_and_paginate(
                 }
 
                 let abs_y = config.margin_top + cur_y;
+                if entry_landing.is_none() {
+                    entry_landing = Some((cur_page_idx, abs_y));
+                }
                 cur_chunks.push(PlacedChunk {
                     block: Arc::clone(&laid),
                     line_idx: l_idx,
@@ -368,6 +418,16 @@ pub(crate) fn layout_and_paginate(
                     content_hash: line.content_hash,
                 });
                 cur_y += line.height;
+            }
+
+            if let DocBlock::Bibliography { entries, .. } = block
+                && laid_idx >= 1
+                && let Some(entry) = entries.get(laid_idx - 1)
+                && let Some((target_page, target_y)) = entry_landing
+                && let Some(cit) = aux.citations.get_mut(&entry.key_lower)
+            {
+                cit.target_page = Some(target_page);
+                cit.target_y_qpt = Some(PtQuant::from_pt(target_y).into_raw());
             }
 
             if !laid.lines.is_empty() {
