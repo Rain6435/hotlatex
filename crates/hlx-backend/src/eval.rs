@@ -319,6 +319,27 @@ pub(crate) struct ResolvedFigureImage {
     pub(crate) alt_text: String,
 }
 
+/// Variant of a display math block determining alignment and row numbering behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum DisplayMathKind {
+    /// Single display equation (`$$...$$`, `\[...\]`, `equation`, `equation*`).
+    Equation,
+    /// Multi-row `&`-aligned right/left pairs (`align`, `align*`, `eqnarray`, `flalign`, `alignat`).
+    Align,
+    /// Multi-row independently centered equations (`gather`, `gather*`, `multline`).
+    Gather,
+}
+
+/// Single row inside a display math block with its optional equation number and line spans.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct DisplayMathRow {
+    pub(crate) latex: String,
+    pub(crate) eq_num: Option<String>,
+    pub(crate) span_id: SpanId,
+    /// Sorted `(relative_byte_offset, SpanId)` entries for multi-line matrices inside the row.
+    pub(crate) line_spans: Vec<(usize, SpanId)>,
+}
+
 /// Lowered document-level block ready for memoized layout and pagination.
 #[derive(Debug, Clone)]
 pub(crate) enum DocBlock {
@@ -342,9 +363,9 @@ pub(crate) enum DocBlock {
         para: HashedParagraph,
     },
     DisplayMath {
-        latex: String,
-        numbered: bool,
-        eq_num: String,
+        kind: DisplayMathKind,
+        alt_latex: String,
+        rows: Arc<Vec<DisplayMathRow>>,
         span_id: SpanId,
         content_hash: [u8; 32],
         labels: Vec<LabelDef>,
@@ -788,55 +809,151 @@ impl<V: VfsRead> EvalCtx<'_, V> {
     }
 
     fn eval_display_math_block(&mut self, parsed: &ParsedFile, block: &RawBlock, slice: &str) {
+        let lead_ws = slice.len() - slice.trim_start().len();
         let trimmed = slice.trim();
-        let (inner, numbered) = if let Some(s) = trimmed
-            .strip_prefix("$$")
-            .and_then(|r| r.strip_suffix("$$"))
-        {
-            (s.trim(), false)
-        } else if let Some(s) = trimmed
-            .strip_prefix("\\[")
-            .and_then(|r| r.strip_suffix("\\]"))
-        {
-            (s.trim(), false)
-        } else if let Some((env_name, body)) = strip_environment(trimmed) {
-            let num = matches!(env_name, "equation" | "align" | "gather" | "eqnarray");
-            (body.trim(), num)
-        } else {
-            (trimmed, false)
-        };
+        let trimmed_abs = block.range.start + lead_ws;
 
-        let eq_num = if numbered {
-            self.counters.equation += 1;
-            let s = format!("{}", self.counters.equation);
-            self.counters.last_label_num = s.clone();
-            s
-        } else {
-            String::new()
-        };
+        let (kind, numbered_env, body_start, body_end) = classify_display_math_slice(trimmed);
+        let raw_body = trimmed.get(body_start..body_end).unwrap_or("");
+        let body_abs_start = trimmed_abs + body_start;
 
+        let mut rows_out: Vec<DisplayMathRow> = Vec::new();
         let mut labels = Vec::new();
-        for key in extract_labels_in_str(inner) {
-            labels.push(LabelDef {
-                key,
-                section_num: self.counters.last_label_num.clone(),
+
+        let raw_rows: Vec<(usize, &str)> = match kind {
+            DisplayMathKind::Align | DisplayMathKind::Gather => {
+                let split = crate::math::split_top_level_rows(raw_body);
+                if split.len() > 1 {
+                    split.into_iter().filter(|(_, s)| !s.is_empty()).collect()
+                } else {
+                    split
+                }
+            }
+            DisplayMathKind::Equation => {
+                let lead = raw_body.len() - raw_body.trim_start().len();
+                vec![(lead, raw_body.trim())]
+            }
+        };
+
+        for (rel_off, row_str) in raw_rows {
+            let row_abs_start = body_abs_start + rel_off;
+            let row_len = row_str.len();
+            let row_span = block.span_for_offset(row_abs_start);
+            let has_nonumber = has_top_level_nonumber(row_str);
+
+            let eq_num = if numbered_env && !has_nonumber {
+                self.counters.equation += 1;
+                let s = format!("{}", self.counters.equation);
+                self.counters.last_label_num = s.clone();
+                Some(s)
+            } else {
+                None
+            };
+
+            for key in extract_labels_in_str(row_str) {
+                labels.push(LabelDef {
+                    key,
+                    section_num: self.counters.last_label_num.clone(),
+                });
+            }
+
+            self.collect_math_diags(parsed, block, row_str, row_abs_start);
+
+            let row_line_spans: Vec<(usize, SpanId)> = block
+                .line_spans
+                .iter()
+                .filter_map(|&(range, sid)| {
+                    if range.end >= row_abs_start && range.start <= row_abs_start + row_len {
+                        Some((range.start.saturating_sub(row_abs_start), sid))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+
+            rows_out.push(DisplayMathRow {
+                latex: row_str.to_owned(),
+                eq_num,
+                span_id: row_span,
+                line_spans: row_line_spans,
             });
         }
-        let _ = parsed;
+
+        if rows_out.is_empty() {
+            rows_out.push(DisplayMathRow {
+                latex: String::new(),
+                eq_num: None,
+                span_id: block.span_id,
+                line_spans: Vec::new(),
+            });
+        }
 
         let mut h = blake3::Hasher::new();
         h.update(&block.content_hash);
-        h.update(eq_num.as_bytes());
+        h.update(&[match kind {
+            DisplayMathKind::Equation => 0,
+            DisplayMathKind::Align => 1,
+            DisplayMathKind::Gather => 2,
+        }]);
+        for row in &rows_out {
+            h.update(row.latex.as_bytes());
+            h.update(&[0]);
+            if let Some(eq) = &row.eq_num {
+                h.update(&[1]);
+                h.update(eq.as_bytes());
+            } else {
+                h.update(&[0]);
+            }
+            h.update(&row.span_id.into_raw().to_le_bytes());
+            for &(off, sid) in &row.line_spans {
+                h.update(&off.to_le_bytes());
+                h.update(&sid.into_raw().to_le_bytes());
+            }
+        }
         let content_hash = *h.finalize().as_bytes();
 
         self.blocks.push(DocBlock::DisplayMath {
-            latex: inner.to_owned(),
-            numbered,
-            eq_num,
+            kind,
+            alt_latex: raw_body.trim().to_owned(),
+            rows: Arc::new(rows_out),
             span_id: block.span_id,
             content_hash,
             labels,
         });
+    }
+
+    fn collect_math_diags(
+        &mut self,
+        parsed: &ParsedFile,
+        block: &RawBlock,
+        latex: &str,
+        base_abs_off: usize,
+    ) {
+        let (_, math_diags) = crate::math::parse_math_with_diags(latex);
+        for d in math_diags {
+            let abs_off = base_abs_off.saturating_add(d.offset);
+            let span = block.span_for_offset(abs_off);
+            let loc = parsed
+                .line_index
+                .source_location(parsed.file_id, abs_off)
+                .ok();
+            let dup = self.diagnostics.iter().any(|existing| {
+                existing.code == d.code
+                    && existing.span == span
+                    && existing.location == loc
+                    && existing.message == d.message
+            });
+            if !dup {
+                self.diagnostics.push(Diagnostic::new(
+                    Severity::Error,
+                    d.code,
+                    span,
+                    loc,
+                    d.message,
+                    None,
+                ));
+            }
+        }
     }
 
     fn eval_environment_block(&mut self, parsed: &ParsedFile, block: &RawBlock, slice: &str) {
@@ -944,7 +1061,10 @@ impl<V: VfsRead> EvalCtx<'_, V> {
             "center" => {
                 self.eval_paragraph_block(parsed, block, body);
             }
-            "equation" | "equation*" | "align" | "align*" | "gather" | "gather*" => {
+            "equation" | "equation*" | "align" | "align*" | "gather" | "gather*" | "eqnarray"
+            | "eqnarray*" | "multline" | "multline*" | "flalign" | "flalign*" | "alignat"
+            | "alignat*" | "displaymath" | "matrix" | "pmatrix" | "bmatrix" | "Bmatrix"
+            | "vmatrix" | "Vmatrix" | "smallmatrix" | "cases" => {
                 self.eval_display_math_block(parsed, block, trimmed);
             }
             _ => {
@@ -1161,6 +1281,7 @@ impl<V: VfsRead> EvalCtx<'_, V> {
 
         let mut atoms = Vec::new();
         let mut labels = Vec::new();
+        let diag_before = self.diagnostics.len();
         self.lower_inline_text(
             parsed,
             block,
@@ -1171,10 +1292,11 @@ impl<V: VfsRead> EvalCtx<'_, V> {
             &mut labels,
             0,
         );
+        let emitted_diags = self.diagnostics.len() > diag_before;
 
         let atoms_arc = Arc::new(atoms);
         let labels_arc = Arc::new(labels);
-        if !slice.contains("\\footnote") {
+        if !slice.contains("\\footnote") && !emitted_diags {
             self.cache
                 .entries
                 .insert(cache_key, (Arc::clone(&atoms_arc), Arc::clone(&labels_arc)));
@@ -1255,42 +1377,42 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                     flush(&mut text_buf, buf_span, cur_style, atoms);
                     let math_span = block.span_for_offset(abs_off);
                     if let Some(after) = rest.strip_prefix("$$") {
-                        if let Some(end) = after.find("$$") {
-                            atoms.push(InlineAtom::InlineMath {
-                                latex: after[..end].trim().to_owned(),
-                                size_dp: cur_style.size_dp,
-                                color: cur_style.color,
-                                span: math_span,
-                            });
+                        let raw_inner = if let Some(end) = after.find("$$") {
+                            let s = &after[..end];
                             pos += 2 + end + 2;
+                            s
                         } else {
-                            atoms.push(InlineAtom::InlineMath {
-                                latex: after.trim().to_owned(),
-                                size_dp: cur_style.size_dp,
-                                color: cur_style.color,
-                                span: math_span,
-                            });
                             pos = src.len();
-                        }
+                            after
+                        };
+                        let lead = raw_inner.len() - raw_inner.trim_start().len();
+                        let latex = raw_inner.trim();
+                        self.collect_math_diags(parsed, block, latex, abs_off + 2 + lead);
+                        atoms.push(InlineAtom::InlineMath {
+                            latex: latex.to_owned(),
+                            size_dp: cur_style.size_dp,
+                            color: cur_style.color,
+                            span: math_span,
+                        });
                     } else {
                         let after = &rest[1..];
-                        if let Some(end) = find_unescaped_char(after, '$') {
-                            atoms.push(InlineAtom::InlineMath {
-                                latex: after[..end].trim().to_owned(),
-                                size_dp: cur_style.size_dp,
-                                color: cur_style.color,
-                                span: math_span,
-                            });
+                        let raw_inner = if let Some(end) = find_unescaped_char(after, '$') {
+                            let s = &after[..end];
                             pos += 1 + end + 1;
+                            s
                         } else {
-                            atoms.push(InlineAtom::InlineMath {
-                                latex: after.trim().to_owned(),
-                                size_dp: cur_style.size_dp,
-                                color: cur_style.color,
-                                span: math_span,
-                            });
                             pos = src.len();
-                        }
+                            after
+                        };
+                        let lead = raw_inner.len() - raw_inner.trim_start().len();
+                        let latex = raw_inner.trim();
+                        self.collect_math_diags(parsed, block, latex, abs_off + 1 + lead);
+                        atoms.push(InlineAtom::InlineMath {
+                            latex: latex.to_owned(),
+                            size_dp: cur_style.size_dp,
+                            color: cur_style.color,
+                            span: math_span,
+                        });
                     }
                     buf_span = block.span_for_offset(base_offset + pos);
                 }
@@ -1326,8 +1448,12 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                     if first == '(' {
                         let inner_start = &after_bs[1..];
                         if let Some(end) = inner_start.find("\\)") {
+                            let raw_inner = &inner_start[..end];
+                            let lead = raw_inner.len() - raw_inner.trim_start().len();
+                            let latex = raw_inner.trim();
+                            self.collect_math_diags(parsed, block, latex, abs_off + 2 + lead);
                             atoms.push(InlineAtom::InlineMath {
-                                latex: inner_start[..end].trim().to_owned(),
+                                latex: latex.to_owned(),
                                 size_dp: cur_style.size_dp,
                                 color: cur_style.color,
                                 span: cmd_span,
@@ -2098,4 +2224,117 @@ fn skip_ws_bytes(src: &str, mut pos: usize) -> usize {
         }
     }
     pos
+}
+
+fn classify_display_math_slice(trimmed: &str) -> (DisplayMathKind, bool, usize, usize) {
+    if let Some(after) = trimmed.strip_prefix("$$") {
+        let end = after
+            .strip_suffix("$$")
+            .map_or(trimmed.len(), |s| 2 + s.len());
+        return (DisplayMathKind::Equation, false, 2, end);
+    }
+    if let Some(after) = trimmed.strip_prefix("\\[") {
+        let end = after
+            .strip_suffix("\\]")
+            .map_or(trimmed.len(), |s| 2 + s.len());
+        return (DisplayMathKind::Equation, false, 2, end);
+    }
+    if let Some(after_begin) = trimmed.strip_prefix("\\begin{")
+        && let Some(name_end) = after_begin.find('}')
+    {
+        let env_name = after_begin[..name_end].trim();
+        let mut body_start = "\\begin{".len() + name_end + 1;
+        if let Some(after_opt) = trimmed.get(body_start..) {
+            let tr = after_opt.trim_start();
+            if tr.starts_with('[')
+                && let Some(close) = tr.find(']')
+            {
+                body_start =
+                    trimmed.len() - after_opt.len() + (after_opt.len() - tr.len()) + close + 1;
+            }
+        }
+        // Skip column count argument on `\begin{alignat}{n}` / `alignat*`.
+        if matches!(env_name, "alignat" | "alignat*")
+            && let Some(after_arg) = trimmed.get(body_start..)
+        {
+            let tr = after_arg.trim_start();
+            if tr.starts_with('{')
+                && let Some(close) = tr.find('}')
+            {
+                body_start =
+                    trimmed.len() - after_arg.len() + (after_arg.len() - tr.len()) + close + 1;
+            }
+        }
+        let end_tag = format!("\\end{{{env_name}}}");
+        let body_end = trimmed
+            .get(body_start..)
+            .and_then(|s| s.rfind(&end_tag))
+            .map_or(trimmed.len(), |rel| body_start + rel);
+
+        if matches!(
+            env_name,
+            "matrix"
+                | "pmatrix"
+                | "bmatrix"
+                | "Bmatrix"
+                | "vmatrix"
+                | "Vmatrix"
+                | "smallmatrix"
+                | "cases"
+        ) {
+            // Preserve the outer `\begin{pmatrix}...\end{pmatrix}` so MathParser builds Matrix.
+            return (DisplayMathKind::Equation, false, 0, trimmed.len());
+        }
+
+        let (kind, numbered) = match env_name {
+            "align" | "eqnarray" | "flalign" | "alignat" => (DisplayMathKind::Align, true),
+            "align*" | "eqnarray*" | "flalign*" | "alignat*" => (DisplayMathKind::Align, false),
+            "gather" | "multline" => (DisplayMathKind::Gather, true),
+            "gather*" | "multline*" => (DisplayMathKind::Gather, false),
+            "equation" => (DisplayMathKind::Equation, true),
+            _ => (DisplayMathKind::Equation, false),
+        };
+        return (kind, numbered, body_start, body_end);
+    }
+
+    (DisplayMathKind::Equation, false, 0, trimmed.len())
+}
+
+fn has_top_level_nonumber(src: &str) -> bool {
+    let mut brace_depth = 0usize;
+    let mut i = 0usize;
+    while i < src.len() {
+        let Some(rest) = src.get(i..) else {
+            break;
+        };
+        match rest.as_bytes()[0] {
+            b'{' => {
+                brace_depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                brace_depth = brace_depth.saturating_sub(1);
+                i += 1;
+            }
+            b'\\' => {
+                if brace_depth == 0
+                    && (rest.starts_with("\\nonumber") || rest.starts_with("\\notag"))
+                {
+                    let cmd_len = if rest.starts_with("\\nonumber") { 9 } else { 6 };
+                    let next_is_alpha = rest
+                        .as_bytes()
+                        .get(cmd_len)
+                        .is_some_and(|b| b.is_ascii_alphabetic());
+                    if !next_is_alpha {
+                        return true;
+                    }
+                }
+                i += 1;
+            }
+            _ => {
+                i += rest.chars().next().map_or(1, char::len_utf8);
+            }
+        }
+    }
+    false
 }

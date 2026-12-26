@@ -981,15 +981,7 @@ mod ts {
 
             if is_block_env_or_math(text, child) {
                 flush_para(&mut para_start, para_end, in_body, &mut out);
-                let bkind = classify_block_node(kind);
-                push_trimmed_block(
-                    text,
-                    child.start_byte(),
-                    child.end_byte(),
-                    bkind,
-                    in_body,
-                    &mut out,
-                );
+                push_block_or_split_error_env(text, child, in_body, &mut out);
                 continue;
             }
 
@@ -1035,10 +1027,27 @@ mod ts {
             }
         };
 
+        let mut skip_before = doc_env.start_byte();
+        let mut skip_after = doc_env.end_byte();
+        if doc_env.kind() == "ERROR" {
+            let slice = node_text(text, doc_env);
+            if let Some(pos) = slice.find("\\begin{document}") {
+                skip_before = doc_env.start_byte() + pos + "\\begin{document}".len();
+            }
+            if let Some(pos) = slice.rfind("\\end{document}") {
+                skip_after = doc_env.start_byte() + pos;
+            }
+        }
+
         let mut walker = doc_env.walk();
         for child in doc_env.children(&mut walker) {
             let kind = child.kind();
             if kind == "begin" || kind == "end" || kind == "line_comment" || kind == "block_comment"
+            {
+                continue;
+            }
+            if doc_env.kind() == "ERROR"
+                && (child.end_byte() <= skip_before || child.start_byte() >= skip_after)
             {
                 continue;
             }
@@ -1047,6 +1056,18 @@ mod ts {
         }
 
         flush_para(&mut para_start, para_end, out);
+        if doc_env.kind() == "ERROR" {
+            for b in out.iter_mut() {
+                if b.range.end > skip_after && b.range.start < skip_after {
+                    let trimmed = text[b.range.start..skip_after].trim_end();
+                    let new_end = b.range.start + trimmed.len();
+                    if let Ok(r) = hlx_span::ByteRange::new(b.range.start, new_end) {
+                        b.range = r;
+                        b.content_hash = *blake3::hash(trimmed.as_bytes()).as_bytes();
+                    }
+                }
+            }
+        }
     }
 
     fn extract_section_container(text: &str, sec_node: Node<'_>, out: &mut Vec<ExtractedBlock>) {
@@ -1176,8 +1197,18 @@ mod ts {
 
         if is_block_env_or_math(text, child) {
             flush(para_start, *para_end, out);
-            let bkind = classify_block_node(kind);
-            push_trimmed_block(text, child.start_byte(), child.end_byte(), bkind, true, out);
+            push_block_or_split_error_env(text, child, true, out);
+            return;
+        }
+
+        if kind == "ERROR" && text_contains_block_child(text, child) {
+            let mut tw = child.walk();
+            for sub in child.children(&mut tw) {
+                if sub.kind() == "line_comment" || sub.kind() == "block_comment" {
+                    continue;
+                }
+                extract_body_node(text, sub, para_start, para_end, out);
+            }
             return;
         }
 
@@ -1218,6 +1249,9 @@ mod ts {
     }
 
     fn might_contain_block_cmd(slice: &str) -> bool {
+        if slice.contains("\\[") || slice.contains("$$") {
+            return true;
+        }
         let mut rem = slice;
         while let Some(pos) = rem.find('\\') {
             let after = &rem[pos + 1..];
@@ -1279,7 +1313,7 @@ mod ts {
                 || is_preamble_node(text, sub)
                 || is_block_env_or_math(text, sub)
                 || is_standalone_command(text, sub)
-                || (sk == "text" && text_contains_block_child(text, sub))
+                || ((sk == "text" || sk == "ERROR") && text_contains_block_child(text, sub))
             {
                 return true;
             }
@@ -1295,10 +1329,14 @@ mod ts {
     }
 
     fn is_document_environment(text: &str, node: Node<'_>) -> bool {
-        if node.kind() != "generic_environment" {
-            return false;
+        match node.kind() {
+            "generic_environment" => environment_name(text, node).as_deref() == Some("document"),
+            "ERROR" => {
+                let t = node_text(text, node).trim_start();
+                t.starts_with("\\begin{document}")
+            }
+            _ => false,
         }
-        environment_name(text, node).as_deref() == Some("document")
     }
 
     fn environment_name(text: &str, node: Node<'_>) -> Option<String> {
@@ -1341,7 +1379,9 @@ mod ts {
             | "displayed_equation" => true,
             "ERROR" => {
                 let t = node_text(text, node).trim_start();
-                t.starts_with("\\begin{")
+                (t.starts_with("\\begin{") && !t.starts_with("\\begin{document}"))
+                    || t.starts_with("\\[")
+                    || t.starts_with("$$")
             }
             _ => false,
         }
@@ -1352,6 +1392,90 @@ mod ts {
             "math_environment" | "displayed_equation" => RawBlockKind::DisplayMath,
             _ => RawBlockKind::Environment,
         }
+    }
+
+    fn push_block_or_split_error_env(
+        text: &str,
+        node: Node<'_>,
+        in_body: bool,
+        out: &mut Vec<ExtractedBlock>,
+    ) {
+        let start = node.start_byte();
+        let end = node.end_byte();
+        if let Some(slice) = text.get(start..end) {
+            let trimmed = slice.trim_start();
+            let is_unclosed = !has_matching_end_delimiter(trimmed);
+            if is_unclosed
+                && let Some((bl_rel_start, bl_rel_end)) = find_first_blank_line_span(slice)
+            {
+                let first_kind = if trimmed.starts_with("\\[") || trimmed.starts_with("$$") {
+                    RawBlockKind::DisplayMath
+                } else {
+                    RawBlockKind::Environment
+                };
+                push_trimmed_block(text, start, start + bl_rel_start, first_kind, in_body, out);
+                push_trimmed_block(
+                    text,
+                    start + bl_rel_end,
+                    end,
+                    RawBlockKind::Paragraph,
+                    in_body,
+                    out,
+                );
+                return;
+            }
+            if node.kind() == "ERROR" && (trimmed.starts_with("\\[") || trimmed.starts_with("$$")) {
+                push_trimmed_block(text, start, end, RawBlockKind::DisplayMath, in_body, out);
+                return;
+            }
+        }
+        let bkind = classify_block_node(node.kind());
+        push_trimmed_block(text, start, end, bkind, in_body, out);
+    }
+
+    fn has_matching_end_delimiter(trimmed: &str) -> bool {
+        if let Some(after) = trimmed.strip_prefix("\\begin{")
+            && let Some(close) = after.find('}')
+        {
+            let name = after[..close].trim();
+            return trimmed.contains(&format!("\\end{{{name}}}"));
+        }
+        if let Some(after) = trimmed.strip_prefix("\\[") {
+            return after.contains("\\]");
+        }
+        if let Some(after) = trimmed.strip_prefix("$$") {
+            return after.contains("$$");
+        }
+        false
+    }
+
+    fn find_first_blank_line_span(slice: &str) -> Option<(usize, usize)> {
+        let bytes = slice.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if bytes[i] == b'\n' {
+                let line_break_pos = i;
+                let mut j = i + 1;
+                let mut found_second_nl = false;
+                let mut after_blank = j;
+                while j < bytes.len() {
+                    match bytes[j] {
+                        b' ' | b'\t' | b'\r' => j += 1,
+                        b'\n' => {
+                            found_second_nl = true;
+                            j += 1;
+                            after_blank = j;
+                        }
+                        _ => break,
+                    }
+                }
+                if found_second_nl {
+                    return Some((line_break_pos, after_blank));
+                }
+            }
+            i += 1;
+        }
+        None
     }
 
     fn is_standalone_command(text: &str, node: Node<'_>) -> bool {

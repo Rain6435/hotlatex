@@ -1341,6 +1341,7 @@ impl<'a> ParserCursor<'a> {
         let mut inner_stack = Vec::with_capacity(enclosing_envs.len() + 1);
         inner_stack.extend_from_slice(enclosing_envs);
         inner_stack.push(env_name);
+        let mut first_blank_line: Option<usize> = None;
 
         while !self.is_eof() {
             let cur = self.rest();
@@ -1366,6 +1367,10 @@ impl<'a> ParserCursor<'a> {
                         }
                         if enclosing_envs.contains(&end_name) {
                             // Do NOT consume outer `\end{...}` (e.g. `\end{document}`).
+                            if is_math && let Some(bl) = first_blank_line {
+                                self.pos = bl;
+                                children.retain(|c| c.end <= bl);
+                            }
                             self.push_error(
                                 start,
                                 DiagnosticCode::UnclosedEnvironment,
@@ -1474,6 +1479,9 @@ impl<'a> ParserCursor<'a> {
                 }
                 b'\n' => {
                     if let Some(after_blank) = match_blank_line_at(cur) {
+                        if is_math && first_blank_line.is_none() {
+                            first_blank_line = Some(self.pos);
+                        }
                         children.push(CstNode::leaf(
                             CstNodeKind::ParagraphBreak,
                             self.pos,
@@ -1492,6 +1500,10 @@ impl<'a> ParserCursor<'a> {
             }
         }
 
+        if is_math && let Some(bl) = first_blank_line {
+            self.pos = bl;
+            children.retain(|c| c.end <= bl);
+        }
         self.push_error(
             start,
             DiagnosticCode::UnclosedEnvironment,
@@ -2146,6 +2158,17 @@ fn is_math_env(name: &str) -> bool {
             | "eqnarray"
             | "eqnarray*"
             | "displaymath"
+            | "matrix"
+            | "pmatrix"
+            | "bmatrix"
+            | "Bmatrix"
+            | "vmatrix"
+            | "Vmatrix"
+            | "smallmatrix"
+            | "cases"
+            | "aligned"
+            | "gathered"
+            | "split"
     )
 }
 
