@@ -219,7 +219,14 @@ dependencies = [
 name = "hlx-backend-tex"
 version = "0.1.0"
 dependencies = [
+ "hlx-backend",
+ "hlx-scene",
+ "hlx-span",
+ "hlx-vfs",
+ "libc",
+ "serde",
  "thiserror",
+ "ttf-parser",
 ]
 
 [[package]]

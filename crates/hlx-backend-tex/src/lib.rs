@@ -1,48 +1,52 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 //! Unix checkpointed XeTeX/Tectonic bridge backend for `hotlatex`.
 //!
-//! POSIX process-checkpointing code is gated under `#[cfg(unix)]` so non-Unix targets compile
-//! cleanly and report [`TexBridgeError::UnsupportedPlatform`]. Every `unsafe` block introduced in
-//! later tasks must carry a `// SAFETY:` justification comment.
+//! Track 2 ([`CheckpointedTexBackend`]) implements `hlx_backend::CompilerBackend` using POSIX
+//! `fork()` copy-on-write snapshots over a Unix domain socketpair (`SCM_RIGHTS`), streaming XDV
+//! page translation, and streaming SyncTeX-to-`SpanId` correlation.
+//!
+//! All POSIX process-checkpointing code is gated under `#[cfg(unix)]` so non-Unix targets compile
+//! cleanly and return `BackendError::UnsupportedPlatform`. Every `unsafe` block is confined to
+//! `unix_ipc` with an explicit `// SAFETY:` justification comment.
 
-use thiserror::Error;
+mod backend;
+#[cfg(unix)]
+mod coordinator;
+mod error;
+mod log_parser;
+pub mod protocol;
+pub mod retention;
+mod synctex;
+#[cfg(unix)]
+pub mod unix_ipc;
+mod xdv;
 
-/// Error type for checkpointed TeX bridge operations.
-#[derive(Debug, Error)]
-#[non_exhaustive]
-pub enum TexBridgeError {
-    /// Returned on non-Unix platforms where POSIX `fork()` checkpointing is unavailable.
-    #[error("checkpointed TeX bridge is not supported on this platform")]
-    UnsupportedPlatform,
-    /// Placeholder variant returned while crate functionality is not yet implemented.
-    #[error("hlx-backend-tex operation is not yet implemented")]
-    NotImplemented,
-}
+pub use crate::backend::{CheckpointedTexBackend, TexBridgeConfig, TexCompileStats};
+pub use crate::error::TexBridgeError;
+pub use crate::log_parser::parse_tex_log;
+pub use crate::protocol::{
+    ClientMessage, HLX_TEX_MAGIC, HandshakeMode, OpenMode, ServerMessage, TEXPRESSO_CLIENT_MAGIC,
+    TEXPRESSO_SERVER_MAGIC,
+};
+pub use crate::synctex::{
+    SourceSpanStore, SyncTexNode, SyncTexNodeKind, SyncTexSheet, SyncTexStream,
+    correlate_page_with_synctex,
+};
+pub use crate::xdv::{
+    XDV_FLAG_COLORED, XDV_FLAG_EMBOLDEN, XDV_FLAG_EXTEND, XDV_FLAG_SLANT, XdvBuilder,
+    XdvTranslator, pt_to_sp,
+};
 
 /// Returns whether the current target supports POSIX checkpointed TeX execution.
 #[cfg(unix)]
+#[must_use]
 pub const fn is_platform_supported() -> bool {
     true
 }
 
 /// Returns whether the current target supports POSIX checkpointed TeX execution.
 #[cfg(not(unix))]
+#[must_use]
 pub const fn is_platform_supported() -> bool {
     false
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{TexBridgeError, is_platform_supported};
-
-    #[test]
-    fn error_display_is_non_empty() {
-        assert!(!TexBridgeError::NotImplemented.to_string().is_empty());
-        assert!(!TexBridgeError::UnsupportedPlatform.to_string().is_empty());
-    }
-
-    #[test]
-    fn platform_support_matches_cfg_unix() {
-        assert_eq!(is_platform_supported(), cfg!(unix));
-    }
 }
