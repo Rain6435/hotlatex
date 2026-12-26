@@ -1,0 +1,30 @@
+[package]
+name = "hlx-wasm"
+description = "WebAssembly (wasm-bindgen) bindings for the hotlatex incremental LaTeX-to-PDF engine."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+hlx-engine = { workspace = true, default-features = false }
+hlx-pdf-inc.workspace = true
+hlx-render.workspace = true
+hlx-scene.workspace = true
+hlx-spatial.workspace = true
+hlx-vfs.workspace = true
+js-sys.workspace = true
+serde.workspace = true
+serde-wasm-bindgen.workspace = true
+thiserror.workspace = true
+wasm-bindgen.workspace = true
+
+[dev-dependencies]
+hayro-syntax.workspace = true
+
+[lints]
+workspace = true

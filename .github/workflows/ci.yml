@@ -73,6 +73,7 @@ jobs:
             -p hlx-vfs -p hlx-span -p hlx-scene -p hlx-spatial -p hlx-pdf-inc -p hlx-render
           cargo check --target wasm32-unknown-unknown --no-default-features \
             -p hlx-backend -p hlx-engine
+          cargo check --target wasm32-unknown-unknown -p hlx-wasm
 
   c_sdk:
     name: C ABI SDK, harness & benchmarks
