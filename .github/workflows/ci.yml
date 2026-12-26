@@ -64,4 +64,48 @@ jobs:
         with:
           key: wasm
       - name: Check core crates for wasm32-unknown-unknown
-        run: cargo check -p hlx-vfs -p hlx-span -p hlx-scene -p hlx-spatial -p hlx-pdf-inc --target wasm32-unknown-unknown
+        run: cargo check -p hlx-vfs -p hlx-span -p hlx-scene -p hlx-spatial -p hlx-pdf-inc -p hlx-render --target wasm32-unknown-unknown
+
+  c_sdk:
+    name: C ABI SDK, harness & benchmarks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        run: (rustup install || true) && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+      - name: Install qpdf
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qpdf
+          qpdf --version
+      - name: Build hlx-ffi and check cbindgen header drift
+        run: |
+          HLX_GENERATE_HEADER=1 cargo build -p hlx-ffi
+          git diff --exit-code include/hotlatex.h
+      - name: Compile and run C11 embedder harness
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror examples/c_embed/main.c -I include -L target/debug -Wl,-rpath,target/debug -lhlx_ffi -o target/debug/c_embed
+          ./target/debug/c_embed
+      - name: Verify C-appended incremental and compliant export PDFs
+        run: |
+          set -euo pipefail
+          test -z "$(qpdf --check out.pdf 2>&1 >/tmp/qpdf_out.txt)"
+          cat /tmp/qpdf_out.txt
+          ! grep -q "WARNING" /tmp/qpdf_out.txt
+          test "$(grep -ac '%%EOF' out.pdf)" -eq 4
+          test -z "$(qpdf --check export.pdf 2>&1 >/tmp/qpdf_exp.txt)"
+          cat /tmp/qpdf_exp.txt
+          ! grep -q "WARNING" /tmp/qpdf_exp.txt
+          test "$(grep -ac '%%EOF' export.pdf)" -eq 1
+          qpdf --qdf --object-streams=disable export.pdf /tmp/export_qdf.pdf
+          grep -aq "pdfaid:part" /tmp/export_qdf.pdf
+          grep -aq "/OutputIntents" /tmp/export_qdf.pdf
+          grep -aq "/MarkInfo" /tmp/export_qdf.pdf
+          grep -aq "/Marked true" /tmp/export_qdf.pdf
+          grep -aq "/Lang" /tmp/export_qdf.pdf
+          grep -aq "/DisplayDocTitle true" /tmp/export_qdf.pdf
+          grep -aq "/StructTreeRoot" /tmp/export_qdf.pdf
+          grep -aq "/ParentTree" /tmp/export_qdf.pdf
+      - name: Compile Criterion benchmarks
+        run: cargo bench --no-run
