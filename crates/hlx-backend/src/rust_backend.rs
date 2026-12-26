@@ -4,18 +4,23 @@ use std::sync::Arc;
 use comemo::Track;
 use hlx_scene::{DocumentScene, ResourceRegistry};
 use hlx_span::{LineIndex, SpanId, SpanTable};
-use hlx_vfs::{EditSummary, FileId, Vfs};
+use hlx_vfs::{DependencyRecorder, EditSummary, FileId, Vfs, VfsSnapshot};
 
 use crate::backend::{CancelToken, CompileMetrics, CompileOutput, CompilerBackend};
+use crate::bibtex::{
+    BibDatabase, BibStyle, ParsedBibFile, build_bibliography, parse_bib_file_memo, suggest_bib_key,
+};
 use crate::clock::Clock;
 use crate::diagnostics::{Diagnostic, DiagnosticCode, Severity};
 use crate::error::BackendError;
-use crate::eval::{EvalCache, evaluate_document, find_included_files};
+use crate::eval::{
+    BibEntryBlock, DocBlock, EvalCache, HashedParagraph, evaluate_document, find_included_files,
+};
 use crate::font::{FontSlot, FontStore};
 use crate::layout::{ParagraphStyleKey, PtQuant, StructKindKey};
 use crate::paginate::{CachedPage, layout_and_paginate};
 use crate::parser::{LatexParser, ParsedFile, create_latex_parser};
-use crate::world::{AuxState, BackendWorld, EvalWorld};
+use crate::world::{AuxState, BackendWorld, CitationTarget, EvalWorld};
 
 /// Configuration for [`RustIncrementalBackend`].
 #[derive(Debug, Clone)]
@@ -35,12 +40,29 @@ impl Default for RustBackendConfig {
     }
 }
 
+#[derive(Debug)]
+struct CachedBibState {
+    recorder: DependencyRecorder<VfsSnapshot>,
+    file_ids: Vec<FileId>,
+    style: BibStyle,
+    cited_keys: Vec<String>,
+    cite_all: bool,
+    base_size_dp: u32,
+    bib_span: SpanId,
+    db: BibDatabase,
+    entries: Arc<Vec<BibEntryBlock>>,
+    citations: BTreeMap<String, (String, String)>,
+    diagnostics: Vec<Diagnostic>,
+}
+
 /// Pure-Rust incremental LaTeX backend powered by `tree-sitter-latex`, `comemo`, and `rustybuzz`.
 pub struct RustIncrementalBackend {
     config: RustBackendConfig,
     root_file: Option<FileId>,
     parser: LatexParser,
     parsed_files: BTreeMap<FileId, ParsedFile>,
+    bib_file_ids: BTreeSet<FileId>,
+    bib_cache: Option<CachedBibState>,
     dirty_files: BTreeSet<FileId>,
     pending_edits: BTreeMap<FileId, Vec<EditSummary>>,
     fonts: Arc<FontStore>,
@@ -78,6 +100,8 @@ impl RustIncrementalBackend {
             root_file: None,
             parser,
             parsed_files: BTreeMap::new(),
+            bib_file_ids: BTreeSet::new(),
+            bib_cache: None,
             dirty_files: BTreeSet::new(),
             pending_edits: BTreeMap::new(),
             fonts: Arc::new(fonts),
@@ -122,6 +146,13 @@ impl RustIncrementalBackend {
         let mut seen = BTreeSet::new();
         while let Some(file_id) = queue.pop() {
             if !seen.insert(file_id) {
+                continue;
+            }
+            if file_id != root
+                && (self.bib_file_ids.contains(&file_id)
+                    || vfs.path(file_id).is_ok_and(|p| p.ends_with(".bib")))
+            {
+                let _ = self.pending_edits.remove(&file_id);
                 continue;
             }
             let edits = self.pending_edits.remove(&file_id).unwrap_or_default();
@@ -210,6 +241,7 @@ impl RustIncrementalBackend {
             base_size_dp: (base_font_size_pt * 10.0).round().max(40.0) as u32,
             line_height: PtQuant::from_pt(line_h),
             indent: PtQuant::from_pt(0.0),
+            hanging_indent: PtQuant::from_pt(0.0),
             centered: false,
             struct_kind: StructKindKey::Paragraph,
         }
@@ -232,7 +264,7 @@ impl RustIncrementalBackend {
         cancel.check()?;
         let layout_start = Clock::now();
 
-        let eval = evaluate_document(
+        let mut eval = evaluate_document(
             root,
             &self.parsed_files,
             vfs,
@@ -243,6 +275,173 @@ impl RustIncrementalBackend {
 
         let base_style = self.base_style(eval.config.base_font_size_pt);
         let snapshot = vfs.snapshot();
+
+        // Resolve and memoize BibTeX files + formatted bibliography entries.
+        let mut resolved_bib_ids: Vec<FileId> = Vec::new();
+        for req in &eval.bib_resources {
+            if let Some(fid) = req.resolved_file {
+                self.bib_file_ids.insert(fid);
+                if !resolved_bib_ids.contains(&fid) {
+                    resolved_bib_ids.push(fid);
+                }
+            } else {
+                diagnostics.push(Diagnostic::new(
+                    Severity::Error,
+                    DiagnosticCode::MissingFile,
+                    req.span,
+                    req.location,
+                    format!("bibliography file `{}` not found in VFS", req.raw_path),
+                    None,
+                ));
+            }
+        }
+
+        let mut cited_keys_dedup: Vec<String> = Vec::new();
+        let mut seen_cited = BTreeSet::new();
+        for use_site in &eval.cited_uses {
+            if seen_cited.insert(use_site.key_lower.clone()) {
+                cited_keys_dedup.push(use_site.key_lower.clone());
+            }
+        }
+
+        let bib_span = eval
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                DocBlock::Bibliography { span_id, .. } => Some(*span_id),
+                _ => None,
+            })
+            .unwrap_or(SpanId::DETACHED);
+
+        let has_bib_activity =
+            !resolved_bib_ids.is_empty() || eval.has_bibliography || !cited_keys_dedup.is_empty();
+        if has_bib_activity {
+            let cache_valid = self.bib_cache.as_ref().is_some_and(|c| {
+                !c.recorder.has_changed(&snapshot)
+                    && c.file_ids == resolved_bib_ids
+                    && c.style == eval.bib_style
+                    && c.cited_keys == cited_keys_dedup
+                    && c.cite_all == eval.cite_all
+                    && c.base_size_dp == base_style.base_size_dp
+                    && c.bib_span == bib_span
+            });
+
+            if !cache_valid {
+                let recorder = DependencyRecorder::new(snapshot.clone());
+                for &fid in &resolved_bib_ids {
+                    let _ = recorder.read(fid);
+                }
+                let bib_world = BackendWorld::new(
+                    snapshot.clone(),
+                    Arc::clone(&self.fonts),
+                    Arc::new(AuxState::default()),
+                );
+                let bib_trait: &dyn EvalWorld = &bib_world;
+                let tracked_bib = bib_trait.track();
+                let parsed_bibs: Vec<Arc<ParsedBibFile>> = resolved_bib_ids
+                    .iter()
+                    .map(|&fid| parse_bib_file_memo(fid, tracked_bib))
+                    .collect();
+                let db = BibDatabase::from_parsed_files(&parsed_bibs);
+                let built = build_bibliography(
+                    &db,
+                    &cited_keys_dedup,
+                    eval.cite_all,
+                    eval.bib_style,
+                    eval.config.base_font_size_pt,
+                    bib_span,
+                );
+                let entry_blocks: Vec<BibEntryBlock> = built
+                    .entries
+                    .into_iter()
+                    .map(|e| BibEntryBlock {
+                        key_lower: e.key_lower,
+                        label: e.label,
+                        para: HashedParagraph {
+                            span_id: bib_span,
+                            content_hash: e.content_hash,
+                            atoms: Arc::new(e.atoms),
+                            labels: Arc::new(Vec::new()),
+                        },
+                    })
+                    .collect();
+
+                self.bib_cache = Some(CachedBibState {
+                    recorder,
+                    file_ids: resolved_bib_ids,
+                    style: eval.bib_style,
+                    cited_keys: cited_keys_dedup,
+                    cite_all: eval.cite_all,
+                    base_size_dp: base_style.base_size_dp,
+                    bib_span,
+                    db: db.clone(),
+                    entries: Arc::new(entry_blocks),
+                    citations: built.citations,
+                    diagnostics: db.diagnostics,
+                });
+            }
+
+            if let Some(bib_state) = &self.bib_cache {
+                diagnostics.extend(bib_state.diagnostics.iter().cloned());
+                for block in &mut eval.blocks {
+                    if let DocBlock::Bibliography { entries, .. } = block {
+                        *entries = Arc::clone(&bib_state.entries);
+                    }
+                }
+                // Emit fuzzy warnings for undefined citation keys.
+                let mut warned_missing = BTreeSet::new();
+                for use_site in &eval.cited_uses {
+                    if !bib_state.db.by_key.contains_key(&use_site.key_lower)
+                        && warned_missing.insert(use_site.key_lower.clone())
+                    {
+                        let suggestion = suggest_bib_key(&use_site.raw_key, &bib_state.db);
+                        diagnostics.push(Diagnostic::new(
+                            Severity::Warning,
+                            DiagnosticCode::UndefinedReference,
+                            use_site.span,
+                            use_site.location,
+                            format!("undefined citation `{}`", use_site.raw_key),
+                            suggestion,
+                        ));
+                    }
+                }
+
+                // Update `aux_state.citations` labels immediately so pass 1 renders `[1]`/`[Knu84]`.
+                let mut next_citations = BTreeMap::new();
+                for (k, (label, author_short)) in &bib_state.citations {
+                    let prev = self.aux_state.citations.get(k);
+                    next_citations.insert(
+                        k.clone(),
+                        CitationTarget {
+                            label: label.clone(),
+                            author_short: author_short.clone(),
+                            target_page: if eval.has_bibliography {
+                                prev.and_then(|p| p.target_page)
+                            } else {
+                                None
+                            },
+                            target_y_qpt: if eval.has_bibliography {
+                                prev.and_then(|p| p.target_y_qpt)
+                            } else {
+                                None
+                            },
+                        },
+                    );
+                }
+                if next_citations != self.aux_state.citations {
+                    let mut next_aux = (*self.aux_state).clone();
+                    next_aux.citations = next_citations;
+                    self.aux_state = Arc::new(next_aux);
+                }
+            }
+        } else {
+            self.bib_cache = None;
+            if !self.aux_state.citations.is_empty() {
+                let mut next_aux = (*self.aux_state).clone();
+                next_aux.citations.clear();
+                self.aux_state = Arc::new(next_aux);
+            }
+        }
 
         let mut total_hits = 0u64;
         let mut total_misses = 0u64;
@@ -366,6 +565,8 @@ impl CompilerBackend for RustIncrementalBackend {
     fn open_root(&mut self, root_file: FileId, vfs: &Vfs) -> Result<(), BackendError> {
         self.root_file = Some(root_file);
         self.parsed_files.clear();
+        self.bib_file_ids.clear();
+        self.bib_cache = None;
         self.dirty_files.clear();
         self.pending_edits.clear();
         self.eval_cache.clear();

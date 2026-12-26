@@ -9,8 +9,8 @@ use hlx_scene::{
 use hlx_span::SpanId;
 
 use crate::eval::{
-    ColAlign, DisplayMathKind, DisplayMathRow, DocBlock, HashedParagraph, InlineAtom,
-    ResolvedFigureImage, TableRow,
+    CiteKind, ColAlign, DisplayMathKind, DisplayMathRow, DocBlock, HashedParagraph, InlineAtom,
+    ResolvedFigureImage, TableRow, TextStyle,
 };
 use crate::font::{FontSlot, shape_text_run};
 use crate::math::{
@@ -36,6 +36,10 @@ impl PtQuant {
     pub(crate) fn to_pt(self) -> f64 {
         (self.0 as f64) / 10_000.0
     }
+
+    pub(crate) fn into_raw(self) -> i64 {
+        self.0
+    }
 }
 
 /// Stable `O(1)`-hashable style key passed to `#[comemo::memoize]` layout functions.
@@ -50,6 +54,7 @@ pub(crate) struct ParagraphStyleKey {
     pub(crate) base_size_dp: u32,
     pub(crate) line_height: PtQuant,
     pub(crate) indent: PtQuant,
+    pub(crate) hanging_indent: PtQuant,
     pub(crate) centered: bool,
     pub(crate) struct_kind: StructKindKey,
 }
@@ -215,6 +220,7 @@ pub(crate) struct LaidOutBlock {
     pub(crate) keep_with_next: bool,
     pub(crate) footnotes: Vec<LaidOutFootnote>,
     pub(crate) unresolved_refs: Vec<(String, SpanId)>,
+    pub(crate) is_bib_list_item: bool,
 }
 
 /// Lays out a single paragraph (or heading/list item/caption) using `comemo` constrained
@@ -287,12 +293,23 @@ pub(crate) fn layout_paragraph_memo(
                 ascent: f64::from(size_pt) * 0.78,
                 descent: f64::from(size_pt) * 0.22,
             });
-            let sp_w = get_space_w(slot, font_id, size_pt);
-            tokens.push(KpToken::Glue {
-                width: sp_w,
-                stretch: sp_w * 0.5,
-                shrink: sp_w * 0.2,
-            });
+            let hang = style.hanging_indent.to_pt();
+            if hang > 0.0 {
+                let gap = (hang - adv).max(4.0);
+                tokens.push(KpToken::InlineBox {
+                    width: gap,
+                    items: Vec::new(),
+                    ascent: f64::from(size_pt) * 0.78,
+                    descent: f64::from(size_pt) * 0.22,
+                });
+            } else {
+                let sp_w = get_space_w(slot, font_id, size_pt);
+                tokens.push(KpToken::Glue {
+                    width: sp_w,
+                    stretch: sp_w * 0.5,
+                    shrink: sp_w * 0.2,
+                });
+            }
         }
     }
 
@@ -397,6 +414,311 @@ pub(crate) fn layout_paragraph_memo(
                     &mut occ,
                     &mut tokens,
                 );
+            }
+            InlineAtom::Cite {
+                keys,
+                pre_note,
+                post_note,
+                kind,
+                style: ts,
+                span,
+            } => {
+                let slot = ts.font_slot();
+                let font_id = style.font_for_slot(slot);
+                let bytes = get_bytes(slot, font_id);
+                let font_slice = bytes.as_ref().map(|b| b.as_slice());
+                let size_pt = ts.size_pt();
+                let sp_w = get_space_w(slot, font_id, size_pt);
+                let struct_tag = style.struct_kind.to_struct_tag();
+
+                let resolved: Vec<Option<crate::world::CitationTarget>> =
+                    keys.iter().map(|k| world.resolve_citation(k)).collect();
+
+                if *kind == CiteKind::Citet && !keys.is_empty() {
+                    for (idx, cit_opt) in resolved.iter().enumerate() {
+                        if idx > 0 {
+                            let sep = if resolved.len() == 2 { " and " } else { ", " };
+                            push_text_tokens(
+                                sep,
+                                font_id,
+                                font_slice,
+                                size_pt,
+                                ts.scene_color(),
+                                ts.underline,
+                                *span,
+                                struct_tag.clone(),
+                                sp_w,
+                                &mut occ,
+                                &mut tokens,
+                            );
+                        }
+                        if let Some(cit) = cit_opt {
+                            push_text_tokens(
+                                &cit.author_short,
+                                font_id,
+                                font_slice,
+                                size_pt,
+                                ts.scene_color(),
+                                ts.underline,
+                                *span,
+                                struct_tag.clone(),
+                                sp_w,
+                                &mut occ,
+                                &mut tokens,
+                            );
+                            tokens.push(KpToken::Glue {
+                                width: sp_w,
+                                stretch: sp_w * 0.5,
+                                shrink: sp_w * 0.25,
+                            });
+                            let note_for_last = if idx + 1 == resolved.len() {
+                                post_note.as_deref()
+                            } else {
+                                None
+                            };
+                            if note_for_last.is_none() {
+                                let bracketed = format!("[{}]", cit.label);
+                                push_citation_box(
+                                    &bracketed,
+                                    cit,
+                                    font_id,
+                                    font_slice,
+                                    size_pt,
+                                    ts.scene_color(),
+                                    *span,
+                                    struct_tag.clone(),
+                                    &mut occ,
+                                    &mut tokens,
+                                );
+                            } else {
+                                push_plain_inline_box(
+                                    "[",
+                                    font_id,
+                                    font_slice,
+                                    size_pt,
+                                    ts.scene_color(),
+                                    *span,
+                                    struct_tag.clone(),
+                                    &mut occ,
+                                    &mut tokens,
+                                );
+                                push_citation_box(
+                                    &cit.label,
+                                    cit,
+                                    font_id,
+                                    font_slice,
+                                    size_pt,
+                                    ts.scene_color(),
+                                    *span,
+                                    struct_tag.clone(),
+                                    &mut occ,
+                                    &mut tokens,
+                                );
+                                if let Some(note) = note_for_last {
+                                    push_text_tokens(
+                                        &format!(", {note}"),
+                                        font_id,
+                                        font_slice,
+                                        size_pt,
+                                        ts.scene_color(),
+                                        ts.underline,
+                                        *span,
+                                        struct_tag.clone(),
+                                        sp_w,
+                                        &mut occ,
+                                        &mut tokens,
+                                    );
+                                }
+                                push_plain_inline_box(
+                                    "]",
+                                    font_id,
+                                    font_slice,
+                                    size_pt,
+                                    ts.scene_color(),
+                                    *span,
+                                    struct_tag.clone(),
+                                    &mut occ,
+                                    &mut tokens,
+                                );
+                            }
+                        } else {
+                            push_plain_inline_box(
+                                "[?]",
+                                font_id,
+                                font_slice,
+                                size_pt,
+                                ts.scene_color(),
+                                *span,
+                                struct_tag.clone(),
+                                &mut occ,
+                                &mut tokens,
+                            );
+                        }
+                    }
+                } else if keys.len() == 1 && pre_note.is_none() && post_note.is_none() {
+                    match &resolved[0] {
+                        Some(cit) => {
+                            let bracketed = format!("[{}]", cit.label);
+                            push_citation_box(
+                                &bracketed,
+                                cit,
+                                font_id,
+                                font_slice,
+                                size_pt,
+                                ts.scene_color(),
+                                *span,
+                                struct_tag,
+                                &mut occ,
+                                &mut tokens,
+                            );
+                        }
+                        None => {
+                            push_plain_inline_box(
+                                "[?]",
+                                font_id,
+                                font_slice,
+                                size_pt,
+                                ts.scene_color(),
+                                *span,
+                                struct_tag,
+                                &mut occ,
+                                &mut tokens,
+                            );
+                        }
+                    }
+                } else {
+                    push_plain_inline_box(
+                        "[",
+                        font_id,
+                        font_slice,
+                        size_pt,
+                        ts.scene_color(),
+                        *span,
+                        struct_tag.clone(),
+                        &mut occ,
+                        &mut tokens,
+                    );
+                    if let Some(pre) = pre_note {
+                        push_text_tokens(
+                            &format!("{pre} "),
+                            font_id,
+                            font_slice,
+                            size_pt,
+                            ts.scene_color(),
+                            ts.underline,
+                            *span,
+                            struct_tag.clone(),
+                            sp_w,
+                            &mut occ,
+                            &mut tokens,
+                        );
+                    }
+                    if keys.is_empty() {
+                        push_plain_inline_box(
+                            "?",
+                            font_id,
+                            font_slice,
+                            size_pt,
+                            ts.scene_color(),
+                            *span,
+                            struct_tag.clone(),
+                            &mut occ,
+                            &mut tokens,
+                        );
+                    } else {
+                        for (idx, cit_opt) in resolved.iter().enumerate() {
+                            if idx > 0 {
+                                push_plain_inline_box(
+                                    ",",
+                                    font_id,
+                                    font_slice,
+                                    size_pt,
+                                    ts.scene_color(),
+                                    *span,
+                                    struct_tag.clone(),
+                                    &mut occ,
+                                    &mut tokens,
+                                );
+                                tokens.push(KpToken::Glue {
+                                    width: sp_w,
+                                    stretch: sp_w * 0.4,
+                                    shrink: sp_w * 0.2,
+                                });
+                            }
+                            match cit_opt {
+                                Some(cit) => {
+                                    push_citation_box(
+                                        &cit.label,
+                                        cit,
+                                        font_id,
+                                        font_slice,
+                                        size_pt,
+                                        ts.scene_color(),
+                                        *span,
+                                        struct_tag.clone(),
+                                        &mut occ,
+                                        &mut tokens,
+                                    );
+                                }
+                                None => {
+                                    push_plain_inline_box(
+                                        "?",
+                                        font_id,
+                                        font_slice,
+                                        size_pt,
+                                        ts.scene_color(),
+                                        *span,
+                                        struct_tag.clone(),
+                                        &mut occ,
+                                        &mut tokens,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    if let Some(post) = post_note {
+                        push_plain_inline_box(
+                            ",",
+                            font_id,
+                            font_slice,
+                            size_pt,
+                            ts.scene_color(),
+                            *span,
+                            struct_tag.clone(),
+                            &mut occ,
+                            &mut tokens,
+                        );
+                        tokens.push(KpToken::Glue {
+                            width: sp_w,
+                            stretch: sp_w * 0.4,
+                            shrink: sp_w * 0.2,
+                        });
+                        push_text_tokens(
+                            post,
+                            font_id,
+                            font_slice,
+                            size_pt,
+                            ts.scene_color(),
+                            ts.underline,
+                            *span,
+                            struct_tag.clone(),
+                            sp_w,
+                            &mut occ,
+                            &mut tokens,
+                        );
+                    }
+                    push_plain_inline_box(
+                        "]",
+                        font_id,
+                        font_slice,
+                        size_pt,
+                        ts.scene_color(),
+                        *span,
+                        struct_tag,
+                        &mut occ,
+                        &mut tokens,
+                    );
+                }
             }
             InlineAtom::Link {
                 uri,
@@ -555,7 +877,8 @@ pub(crate) fn layout_paragraph_memo(
 
     let line_h = style.line_height.to_pt();
     let indent = style.indent.to_pt();
-    let lines = break_into_lines(&tokens, max_w, indent, line_h, style.centered);
+    let hang = style.hanging_indent.to_pt();
+    let lines = break_into_lines(&tokens, max_w, indent, hang, line_h, style.centered);
 
     let (space_before, space_after, keep_together, keep_with_next) = match style.struct_kind {
         StructKindKey::Heading(1) => (14.0, 6.0, true, true),
@@ -574,6 +897,7 @@ pub(crate) fn layout_paragraph_memo(
         keep_with_next,
         footnotes,
         unresolved_refs,
+        is_bib_list_item: hang > 0.0,
     })
 }
 
@@ -918,6 +1242,7 @@ pub(crate) fn layout_math_block_memo(
         keep_with_next: false,
         footnotes: Vec::new(),
         unresolved_refs: Vec::new(),
+        is_bib_list_item: false,
     })
 }
 
@@ -972,6 +1297,7 @@ pub(crate) fn layout_verbatim_memo(
         keep_with_next: false,
         footnotes: Vec::new(),
         unresolved_refs: Vec::new(),
+        is_bib_list_item: false,
     })
 }
 
@@ -1123,6 +1449,7 @@ pub(crate) fn layout_table_memo(
         keep_with_next: false,
         footnotes: Vec::new(),
         unresolved_refs: Vec::new(),
+        is_bib_list_item: false,
     })
 }
 
@@ -1235,6 +1562,7 @@ pub(crate) fn layout_title_block(
         keep_with_next: false,
         footnotes: Vec::new(),
         unresolved_refs: Vec::new(),
+        is_bib_list_item: false,
     })
 }
 
@@ -1378,6 +1706,7 @@ fn layout_toc_memo(
         keep_with_next: false,
         footnotes: Vec::new(),
         unresolved_refs: Vec::new(),
+        is_bib_list_item: false,
     })
 }
 
@@ -1454,6 +1783,7 @@ pub(crate) fn layout_figure_image(
         keep_with_next: true,
         footnotes: Vec::new(),
         unresolved_refs: Vec::new(),
+        is_bib_list_item: false,
     })
 }
 
@@ -1690,6 +2020,81 @@ pub(crate) fn layout_doc_block(
             }
             (out, hits, misses)
         }
+        DocBlock::Bibliography {
+            title,
+            span_id,
+            entries,
+        } => {
+            let mut out = Vec::new();
+            let pt = (base_style.base_size_dp as f32 / 10.0) * 1.45;
+            let heading_st = ParagraphStyleKey {
+                base_size_dp: (pt * 10.0).round() as u32,
+                line_height: PtQuant::from_pt(f64::from(pt) * 1.25),
+                indent: PtQuant::from_pt(0.0),
+                hanging_indent: PtQuant::from_pt(0.0),
+                struct_kind: StructKindKey::Heading(1),
+                ..base_style
+            };
+            let mut h_style = TextStyle::body(pt);
+            h_style.bold = true;
+            let h_atoms = vec![InlineAtom::Text {
+                text: title.clone(),
+                style: h_style,
+                span: *span_id,
+            }];
+            let h_hash = *blake3::hash(title.as_bytes()).as_bytes();
+            let h_para = HashedParagraph {
+                span_id: *span_id,
+                content_hash: h_hash,
+                atoms: Arc::new(h_atoms),
+                labels: Arc::new(Vec::new()),
+            };
+            let (h_block, did_miss) = crate::world::measure_memo_call(|| {
+                layout_paragraph_memo(h_para, mw, heading_st, None, tracked_world)
+            });
+            if did_miss {
+                misses += 1;
+            } else {
+                hits += 1;
+            }
+            out.push(h_block);
+
+            if !entries.is_empty() {
+                let base_pt = (base_style.base_size_dp as f32) / 10.0;
+                let reg_bytes = raw_world.font_bytes(base_style.regular_font);
+                let reg_slice = reg_bytes.as_ref().map(|b| b.as_slice());
+                let max_label_w = entries
+                    .iter()
+                    .map(|e| shape_advance(reg_slice, base_pt, &format!("[{}]", e.label)))
+                    .fold(0.0f64, f64::max);
+                let hang = PtQuant::from_pt((max_label_w + 8.0).max(26.0));
+                let entry_st = ParagraphStyleKey {
+                    indent: PtQuant::from_pt(0.0),
+                    hanging_indent: hang,
+                    struct_kind: StructKindKey::ListItem,
+                    ..base_style
+                };
+                for entry in entries.iter() {
+                    let prefix = format!("[{}]", entry.label);
+                    let (b, did_miss) = crate::world::measure_memo_call(|| {
+                        layout_paragraph_memo(
+                            entry.para.clone(),
+                            mw,
+                            entry_st,
+                            Some(prefix),
+                            tracked_world,
+                        )
+                    });
+                    if did_miss {
+                        misses += 1;
+                    } else {
+                        hits += 1;
+                    }
+                    out.push(b);
+                }
+            }
+            (out, hits, misses)
+        }
         DocBlock::PageBreak => (Vec::new(), hits, misses),
     }
 }
@@ -1717,6 +2122,7 @@ fn break_into_lines(
     tokens: &[KpToken],
     max_width: f64,
     first_indent: f64,
+    hanging_indent: f64,
     default_line_h: f64,
     centered: bool,
 ) -> Vec<LaidOutLine> {
@@ -1740,14 +2146,19 @@ fn break_into_lines(
         if seg.is_empty() {
             continue;
         }
-        let indent = if seg_idx == 0 { first_indent } else { 0.0 };
-        let breaks = knuth_plass_breaks(seg, max_width, indent)
-            .unwrap_or_else(|| greedy_breaks(seg, max_width, indent));
+        let indent = if seg_idx == 0 {
+            first_indent
+        } else {
+            hanging_indent
+        };
+        let breaks = knuth_plass_breaks(seg, max_width, indent, hanging_indent)
+            .unwrap_or_else(|| greedy_breaks(seg, max_width, indent, hanging_indent));
         emit_lines_from_breaks(
             seg,
             &breaks,
             max_width,
             indent,
+            hanging_indent,
             default_line_h,
             centered,
             &mut out,
@@ -1758,7 +2169,12 @@ fn break_into_lines(
 }
 
 /// Optimal Knuth–Plass dynamic-programming line breaker returning end token indices for each line.
-fn knuth_plass_breaks(tokens: &[KpToken], max_width: f64, first_indent: f64) -> Option<Vec<usize>> {
+fn knuth_plass_breaks(
+    tokens: &[KpToken],
+    max_width: f64,
+    first_indent: f64,
+    hanging_indent: f64,
+) -> Option<Vec<usize>> {
     let n = tokens.len();
     // Candidate breakpoints: indices of `Glue` tokens plus end-of-paragraph `n`.
     let mut bp_indices: Vec<usize> = Vec::with_capacity(n / 2 + 2);
@@ -1809,7 +2225,7 @@ fn knuth_plass_breaks(tokens: &[KpToken], max_width: f64, first_indent: f64) -> 
             let line_target = if i == 0 {
                 (max_width - first_indent).max(18.0)
             } else {
-                max_width
+                (max_width - hanging_indent).max(18.0)
             };
 
             let w = pref_w[end] - pref_w[start];
@@ -1868,10 +2284,16 @@ fn knuth_plass_breaks(tokens: &[KpToken], max_width: f64, first_indent: f64) -> 
 }
 
 /// Greedy fallback used when Knuth–Plass cannot find a feasible break (e.g., giant unbreakable token).
-fn greedy_breaks(tokens: &[KpToken], max_width: f64, first_indent: f64) -> Vec<usize> {
+fn greedy_breaks(
+    tokens: &[KpToken],
+    max_width: f64,
+    first_indent: f64,
+    hanging_indent: f64,
+) -> Vec<usize> {
     let mut breaks = Vec::new();
     let mut line_w = 0.0f64;
     let mut line_target = (max_width - first_indent).max(18.0);
+    let cont_target = (max_width - hanging_indent).max(18.0);
     let mut last_glue: Option<usize> = None;
 
     for (i, tok) in tokens.iter().enumerate() {
@@ -1881,11 +2303,11 @@ fn greedy_breaks(tokens: &[KpToken], max_width: f64, first_indent: f64) -> Vec<u
                     if let Some(g) = last_glue.take() {
                         breaks.push(g);
                         line_w = 0.0;
-                        line_target = max_width;
+                        line_target = cont_target;
                     } else {
                         breaks.push(i);
                         line_w = 0.0;
-                        line_target = max_width;
+                        line_target = cont_target;
                     }
                 }
                 line_w += width;
@@ -1897,7 +2319,7 @@ fn greedy_breaks(tokens: &[KpToken], max_width: f64, first_indent: f64) -> Vec<u
             KpToken::ForcedBreak => {
                 breaks.push(i);
                 line_w = 0.0;
-                line_target = max_width;
+                line_target = cont_target;
                 last_glue = None;
             }
         }
@@ -1906,11 +2328,13 @@ fn greedy_breaks(tokens: &[KpToken], max_width: f64, first_indent: f64) -> Vec<u
     breaks
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_lines_from_breaks(
     tokens: &[KpToken],
     breaks: &[usize],
     max_width: f64,
     first_indent: f64,
+    hanging_indent: f64,
     default_line_h: f64,
     centered: bool,
     out: &mut Vec<LaidOutLine>,
@@ -1921,7 +2345,11 @@ fn emit_lines_from_breaks(
             start = (end + 1).min(tokens.len());
             continue;
         }
-        let indent = if line_idx == 0 { first_indent } else { 0.0 };
+        let indent = if line_idx == 0 {
+            first_indent
+        } else {
+            hanging_indent
+        };
         let slice = &tokens[start..end.min(tokens.len())];
 
         // Compute natural width and max ascent/descent for the line.
@@ -1967,10 +2395,33 @@ fn emit_lines_from_breaks(
                     for it in box_items {
                         let mut cloned = it.clone();
                         shift_items(std::slice::from_mut(&mut cloned), x, baseline_y);
-                        if let SceneKind::GlyphRun(ref run) = cloned.kind {
-                            for g in &run.glyphs {
-                                lh.update(g.unicode_cluster.as_bytes());
+                        match &cloned.kind {
+                            SceneKind::GlyphRun(run) => {
+                                lh.update(&[u8::from(matches!(
+                                    cloned.struct_tag,
+                                    Some(StructTag::ListItem)
+                                ))]);
+                                for g in &run.glyphs {
+                                    lh.update(g.unicode_cluster.as_bytes());
+                                }
                             }
+                            SceneKind::LinkAnnotation(link) => {
+                                lh.update(b"LNK");
+                                match &link.target {
+                                    LinkTarget::InternalPage { page, y_pt } => {
+                                        lh.update(&page.to_le_bytes());
+                                        let yq = (*y_pt * 10_000.0).round() as i64;
+                                        lh.update(&yq.to_le_bytes());
+                                    }
+                                    LinkTarget::NamedDest(name) => {
+                                        lh.update(name.as_bytes());
+                                    }
+                                    LinkTarget::ExternalUri(uri) => {
+                                        lh.update(uri.as_bytes());
+                                    }
+                                }
+                            }
+                            _ => {}
                         }
                         if !try_merge_glyph_run(&mut items, &cloned) {
                             items.push(cloned);
@@ -2051,6 +2502,99 @@ fn try_merge_glyph_run(items: &mut [SceneItem], next: &SceneItem) -> bool {
 // ---------------------------------------------------------------------------
 // Text shaping & item builders
 // ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+fn push_plain_inline_box(
+    text: &str,
+    font_id: FontId,
+    font_bytes: Option<&[u8]>,
+    font_size_pt: f32,
+    color: Color,
+    span: SpanId,
+    struct_tag: StructTag,
+    occ: &mut u32,
+    tokens: &mut Vec<KpToken>,
+) {
+    let adv = shape_advance(font_bytes, font_size_pt, text);
+    let mut items = Vec::new();
+    if let Some(it) = make_glyph_run_item(
+        font_id,
+        font_bytes,
+        font_size_pt,
+        color,
+        text,
+        span,
+        struct_tag,
+        occ,
+    ) {
+        items.push(it);
+    }
+    let ascent = f64::from(font_size_pt) * 0.78;
+    let descent = f64::from(font_size_pt) * 0.22;
+    tokens.push(KpToken::InlineBox {
+        width: adv,
+        items,
+        ascent,
+        descent,
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_citation_box(
+    text: &str,
+    cit: &crate::world::CitationTarget,
+    font_id: FontId,
+    font_bytes: Option<&[u8]>,
+    font_size_pt: f32,
+    color: Color,
+    span: SpanId,
+    struct_tag: StructTag,
+    occ: &mut u32,
+    tokens: &mut Vec<KpToken>,
+) {
+    let adv = shape_advance(font_bytes, font_size_pt, text);
+    let mut items = Vec::new();
+    if let Some(it) = make_glyph_run_item(
+        font_id,
+        font_bytes,
+        font_size_pt,
+        color,
+        text,
+        span,
+        struct_tag,
+        occ,
+    ) {
+        items.push(it);
+    }
+    let ascent = f64::from(font_size_pt) * 0.78;
+    let descent = f64::from(font_size_pt) * 0.22;
+    if let (Some(page), Some(y_qpt)) = (cit.target_page, cit.target_y_qpt) {
+        let y_pt = ((y_qpt as f64) / 10_000.0).max(0.0);
+        let rect = Rect {
+            x: 0.0,
+            y: -ascent,
+            width: adv.max(0.0),
+            height: ascent + descent,
+        };
+        items.push(SceneItem {
+            id: ItemId::from_span(span, *occ),
+            bbox: rect,
+            span,
+            struct_tag: None,
+            kind: SceneKind::LinkAnnotation(LinkAnnotation {
+                rect,
+                target: LinkTarget::InternalPage { page, y_pt },
+            }),
+        });
+        *occ = occ.saturating_add(1);
+    }
+    tokens.push(KpToken::InlineBox {
+        width: adv,
+        items,
+        ascent,
+        descent,
+    });
+}
 
 #[allow(clippy::too_many_arguments)]
 fn push_text_tokens(
@@ -2225,6 +2769,11 @@ fn collect_simple_text(atoms: &[InlineAtom]) -> String {
             InlineAtom::Text { text, .. } => out.push_str(text),
             InlineAtom::Link { label, .. } => out.push_str(label),
             InlineAtom::InlineMath { latex, .. } => out.push_str(latex),
+            InlineAtom::Cite { keys, .. } => {
+                out.push('[');
+                out.push_str(&keys.join(", "));
+                out.push(']');
+            }
             _ => {}
         }
     }

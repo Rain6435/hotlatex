@@ -3,9 +3,10 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use hlx_scene::{Color, ImageFormat, ImageId, ResourceRegistry, Size};
-use hlx_span::SpanId;
+use hlx_span::{SourceLocation, SpanId};
 use hlx_vfs::{FileId, VfsRead};
 
+use crate::bibtex::{BibStyle, decode_latex_accents};
 use crate::diagnostics::{Diagnostic, DiagnosticCode, Severity, suggest_command};
 use crate::font::FontSlot;
 use crate::image::{register_resolved_image, resolve_image_in_vfs};
@@ -211,10 +212,19 @@ impl TextStyle {
     }
 }
 
+/// Citation formatting variant (`\cite`, `\citep`, `\citet`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum CiteKind {
+    Cite,
+    Citep,
+    Citet,
+}
+
 /// Inline atom inside a paragraph, list item, heading, or caption.
 ///
-/// Cross-references (`Ref`, `PageRef`) stay unresolved here so `#[comemo::memoize]` layout
-/// queries `world.resolve_label(key)` directly for exact dependency tracking.
+/// Cross-references (`Ref`, `PageRef`, `Cite`) stay unresolved here so `#[comemo::memoize]`
+/// layout queries `world.resolve_label(key)` / `world.resolve_citation(key)` directly for
+/// exact dependency tracking.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum InlineAtom {
     /// Text run carrying its exact style and line-level `SpanId`.
@@ -240,6 +250,15 @@ pub(crate) enum InlineAtom {
     /// Unresolved `\pageref{key}`.
     PageRef {
         key: String,
+        style: TextStyle,
+        span: SpanId,
+    },
+    /// Unresolved `\cite`, `\citep`, or `\citet` citation(s).
+    Cite {
+        keys: Vec<String>,
+        pre_note: Option<String>,
+        post_note: Option<String>,
+        kind: CiteKind,
         style: TextStyle,
         span: SpanId,
     },
@@ -395,7 +414,20 @@ pub(crate) enum DocBlock {
         content_hash: [u8; 32],
         labels: Vec<LabelDef>,
     },
+    Bibliography {
+        title: String,
+        span_id: SpanId,
+        entries: Arc<Vec<BibEntryBlock>>,
+    },
     PageBreak,
+}
+
+/// Single formatted bibliography entry ready for memoized layout and page tracking.
+#[derive(Debug, Clone)]
+pub(crate) struct BibEntryBlock {
+    pub(crate) key_lower: String,
+    pub(crate) label: String,
+    pub(crate) para: HashedParagraph,
 }
 
 impl DocBlock {
@@ -410,8 +442,32 @@ impl DocBlock {
     }
 }
 
+/// Requested `.bib` resource resolved (or missing) from `\bibliography` / `\addbibresource`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BibResourceRequest {
+    pub(crate) raw_path: String,
+    pub(crate) resolved_file: Option<FileId>,
+    pub(crate) span: SpanId,
+    pub(crate) location: Option<SourceLocation>,
+}
+
+/// Citation key usage recorded in first-appearance document order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CitedKeyUse {
+    pub(crate) key_lower: String,
+    pub(crate) raw_key: String,
+    pub(crate) span: SpanId,
+    pub(crate) location: Option<SourceLocation>,
+}
+
 type EvalCacheKey = (SpanId, [u8; 32], u64);
-type EvalCacheValue = (Arc<Vec<InlineAtom>>, Arc<Vec<LabelDef>>);
+#[derive(Debug, Clone)]
+struct EvalCacheValue {
+    atoms: Arc<Vec<InlineAtom>>,
+    labels: Arc<Vec<LabelDef>>,
+    cited_uses: Arc<Vec<CitedKeyUse>>,
+    cite_all: bool,
+}
 
 /// Persistent cache of lowered inline paragraphs keyed by `(SpanId, content_hash, macro_fp)`.
 #[derive(Debug, Default)]
@@ -430,6 +486,11 @@ pub(crate) struct EvalResult {
     pub(crate) config: DocumentConfig,
     pub(crate) blocks: Vec<DocBlock>,
     pub(crate) diagnostics: Vec<Diagnostic>,
+    pub(crate) bib_style: BibStyle,
+    pub(crate) bib_resources: Vec<BibResourceRequest>,
+    pub(crate) cited_uses: Vec<CitedKeyUse>,
+    pub(crate) cite_all: bool,
+    pub(crate) has_bibliography: bool,
 }
 
 struct Counters {
@@ -474,6 +535,11 @@ pub(crate) fn evaluate_document(
         counters: Counters::default(),
         blocks: Vec::new(),
         diagnostics: Vec::new(),
+        bib_style: BibStyle::default(),
+        bib_resources: Vec::new(),
+        cited_uses: Vec::new(),
+        cite_all: false,
+        has_bibliography: false,
     };
 
     ctx.eval_file(root_file, 0);
@@ -482,6 +548,11 @@ pub(crate) fn evaluate_document(
         config: ctx.config,
         blocks: ctx.blocks,
         diagnostics: ctx.diagnostics,
+        bib_style: ctx.bib_style,
+        bib_resources: ctx.bib_resources,
+        cited_uses: ctx.cited_uses,
+        cite_all: ctx.cite_all,
+        has_bibliography: ctx.has_bibliography,
     }
 }
 
@@ -495,6 +566,11 @@ struct EvalCtx<'a, V: VfsRead> {
     counters: Counters,
     blocks: Vec<DocBlock>,
     diagnostics: Vec<Diagnostic>,
+    bib_style: BibStyle,
+    bib_resources: Vec<BibResourceRequest>,
+    cited_uses: Vec<CitedKeyUse>,
+    cite_all: bool,
+    has_bibliography: bool,
 }
 
 impl<V: VfsRead> EvalCtx<'_, V> {
@@ -537,13 +613,18 @@ impl<V: VfsRead> EvalCtx<'_, V> {
             RawBlockKind::Environment => self.eval_environment_block(parsed, block, slice),
             RawBlockKind::Paragraph => {
                 if !block.in_document_body {
+                    let tr = slice.trim_start();
                     // Check for stray preamble commands inside text before \begin{document}.
-                    if slice.trim_start().starts_with("\\newcommand")
-                        || slice.trim_start().starts_with("\\renewcommand")
-                        || slice.trim_start().starts_with("\\providecommand")
-                        || slice.trim_start().starts_with("\\date")
-                        || slice.trim_start().starts_with("\\geometry")
-                        || slice.trim_start().starts_with("\\usepackage")
+                    if tr.starts_with("\\newcommand")
+                        || tr.starts_with("\\renewcommand")
+                        || tr.starts_with("\\providecommand")
+                        || tr.starts_with("\\date")
+                        || tr.starts_with("\\geometry")
+                        || tr.starts_with("\\usepackage")
+                        || tr.starts_with("\\bibliographystyle")
+                        || tr.starts_with("\\addbibresource")
+                        || tr.starts_with("\\bibliography")
+                        || tr.starts_with("\\nocite")
                     {
                         self.eval_preamble_block(parsed, block, slice);
                         return;
@@ -552,6 +633,77 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                     return;
                 }
                 self.eval_paragraph_block(parsed, block, slice);
+            }
+        }
+    }
+
+    fn register_bib_files(&mut self, parsed: &ParsedFile, block: &RawBlock, raw_arg: &str) {
+        let loc = parsed
+            .line_index
+            .source_location(parsed.file_id, block.range.start)
+            .ok();
+        for part in raw_arg.split(',') {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let resolved = resolve_bib_file_in_vfs(self.vfs, parsed.file_id, trimmed);
+            if !self
+                .bib_resources
+                .iter()
+                .any(|r| r.raw_path == trimmed && r.resolved_file == resolved)
+            {
+                self.bib_resources.push(BibResourceRequest {
+                    raw_path: trimmed.to_owned(),
+                    resolved_file: resolved,
+                    span: block.span_id,
+                    location: loc,
+                });
+            }
+        }
+    }
+
+    fn apply_bib_style(&mut self, parsed: &ParsedFile, block: &RawBlock, raw_style: &str) {
+        if let Some(st) = BibStyle::from_name(raw_style) {
+            self.bib_style = st;
+        } else {
+            let loc = parsed
+                .line_index
+                .source_location(parsed.file_id, block.range.start)
+                .ok();
+            self.diagnostics.push(Diagnostic::new(
+                Severity::Warning,
+                DiagnosticCode::LayoutWarning,
+                block.span_id,
+                loc,
+                format!(
+                    "unknown bibliography style `{}` (using `plain`)",
+                    raw_style.trim()
+                ),
+                None,
+            ));
+        }
+    }
+
+    fn record_nocite_keys(&mut self, parsed: &ParsedFile, block: &RawBlock, raw_keys: &str) {
+        let loc = parsed
+            .line_index
+            .source_location(parsed.file_id, block.range.start)
+            .ok();
+        for k in raw_keys.split(',') {
+            let key = k.trim();
+            if key.is_empty() {
+                continue;
+            }
+            if key == "*" {
+                self.cite_all = true;
+            } else {
+                self.cited_uses.push(CitedKeyUse {
+                    key_lower: key.to_ascii_lowercase(),
+                    raw_key: key.to_owned(),
+                    span: block.span_id,
+                    location: loc,
+                });
             }
         }
     }
@@ -613,6 +765,26 @@ impl<V: VfsRead> EvalCtx<'_, V> {
             if let Some(o) = arg {
                 apply_geometry_options(&mut self.config, &o);
             }
+        } else if let Some(rest) = trimmed.strip_prefix("\\bibliographystyle") {
+            let (_, arg) = parse_opt_and_braced(rest);
+            if let Some(s) = arg {
+                self.apply_bib_style(parsed, block, &s);
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("\\addbibresource") {
+            let (_, arg) = parse_opt_and_braced(rest);
+            if let Some(path) = arg {
+                self.register_bib_files(parsed, block, &path);
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("\\bibliography") {
+            let (_, arg) = parse_opt_and_braced(rest);
+            if let Some(paths) = arg {
+                self.register_bib_files(parsed, block, &paths);
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("\\nocite") {
+            let (_, arg) = parse_opt_and_braced(rest);
+            if let Some(keys) = arg {
+                self.record_nocite_keys(parsed, block, &keys);
+            }
         } else if let Some(rest) = trimmed.strip_prefix("\\title") {
             let (_, arg) = parse_opt_and_braced(rest);
             if let Some(t) = arg {
@@ -666,6 +838,39 @@ impl<V: VfsRead> EvalCtx<'_, V> {
         } else if trimmed.starts_with("\\tableofcontents") {
             self.blocks.push(DocBlock::Toc {
                 span_id: block.span_id,
+            });
+        } else if let Some(rest) = trimmed.strip_prefix("\\bibliographystyle") {
+            let (_, arg) = parse_opt_and_braced(rest);
+            if let Some(s) = arg {
+                self.apply_bib_style(parsed, block, &s);
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("\\addbibresource") {
+            let (_, arg) = parse_opt_and_braced(rest);
+            if let Some(path) = arg {
+                self.register_bib_files(parsed, block, &path);
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("\\bibliography") {
+            let (_, arg) = parse_opt_and_braced(rest);
+            if let Some(paths) = arg {
+                self.register_bib_files(parsed, block, &paths);
+            }
+            self.has_bibliography = true;
+            self.blocks.push(DocBlock::Bibliography {
+                title: "References".to_owned(),
+                span_id: block.span_id,
+                entries: Arc::new(Vec::new()),
+            });
+        } else if let Some(rest) = trimmed.strip_prefix("\\printbibliography") {
+            let (opts, _) = parse_opt_and_braced(rest);
+            let title = opts
+                .as_deref()
+                .and_then(extract_bib_title_option)
+                .unwrap_or_else(|| "References".to_owned());
+            self.has_bibliography = true;
+            self.blocks.push(DocBlock::Bibliography {
+                title,
+                span_id: block.span_id,
+                entries: Arc::new(Vec::new()),
             });
         } else if trimmed.starts_with("\\newpage")
             || trimmed.starts_with("\\clearpage")
@@ -1266,14 +1471,16 @@ impl<V: VfsRead> EvalCtx<'_, V> {
             && !slice.contains("\\newcommand")
             && !slice.contains("\\renewcommand")
             && !slice.contains("\\providecommand")
-            && let Some((cached_atoms, cached_labels)) = self.cache.entries.get(&cache_key)
+            && let Some(cached) = self.cache.entries.get(&cache_key)
         {
+            self.cited_uses.extend(cached.cited_uses.iter().cloned());
+            self.cite_all |= cached.cite_all;
             self.blocks.push(DocBlock::Paragraph {
                 para: HashedParagraph {
                     span_id: block.span_id,
                     content_hash: block.content_hash,
-                    atoms: Arc::clone(cached_atoms),
-                    labels: Arc::clone(cached_labels),
+                    atoms: Arc::clone(&cached.atoms),
+                    labels: Arc::clone(&cached.labels),
                 },
             });
             return;
@@ -1282,6 +1489,9 @@ impl<V: VfsRead> EvalCtx<'_, V> {
         let mut atoms = Vec::new();
         let mut labels = Vec::new();
         let diag_before = self.diagnostics.len();
+        let cited_before = self.cited_uses.len();
+        let prev_cite_all = self.cite_all;
+        self.cite_all = false;
         self.lower_inline_text(
             parsed,
             block,
@@ -1292,14 +1502,23 @@ impl<V: VfsRead> EvalCtx<'_, V> {
             &mut labels,
             0,
         );
+        let para_cite_all = self.cite_all;
+        self.cite_all = prev_cite_all || para_cite_all;
         let emitted_diags = self.diagnostics.len() > diag_before;
 
         let atoms_arc = Arc::new(atoms);
         let labels_arc = Arc::new(labels);
+        let cited_arc = Arc::new(self.cited_uses[cited_before..].to_vec());
         if !slice.contains("\\footnote") && !emitted_diags {
-            self.cache
-                .entries
-                .insert(cache_key, (Arc::clone(&atoms_arc), Arc::clone(&labels_arc)));
+            self.cache.entries.insert(
+                cache_key,
+                EvalCacheValue {
+                    atoms: Arc::clone(&atoms_arc),
+                    labels: Arc::clone(&labels_arc),
+                    cited_uses: cited_arc,
+                    cite_all: para_cite_all,
+                },
+            );
         }
 
         self.blocks.push(DocBlock::Paragraph {
@@ -1676,6 +1895,76 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                             });
                             pos = next_pos + consumed;
                         }
+                        "cite" | "citep" | "citet" => {
+                            let (pre_note, post_note, keys_raw, consumed) =
+                                take_cite_args(cmd_rest);
+                            let kind = match cmd {
+                                "citep" => CiteKind::Citep,
+                                "citet" => CiteKind::Citet,
+                                _ => CiteKind::Cite,
+                            };
+                            let loc = parsed
+                                .line_index
+                                .source_location(parsed.file_id, abs_off)
+                                .ok();
+                            let keys: Vec<String> = keys_raw
+                                .split(',')
+                                .map(str::trim)
+                                .filter(|k| !k.is_empty())
+                                .map(str::to_owned)
+                                .collect();
+                            for k in &keys {
+                                self.cited_uses.push(CitedKeyUse {
+                                    key_lower: k.to_ascii_lowercase(),
+                                    raw_key: k.clone(),
+                                    span: cmd_span,
+                                    location: loc,
+                                });
+                            }
+                            atoms.push(InlineAtom::Cite {
+                                keys,
+                                pre_note,
+                                post_note,
+                                kind,
+                                style: cur_style,
+                                span: cmd_span,
+                            });
+                            pos = next_pos + consumed;
+                        }
+                        "nocite" => {
+                            let (keys_raw, consumed) = take_braced_or_recover(cmd_rest);
+                            let loc = parsed
+                                .line_index
+                                .source_location(parsed.file_id, abs_off)
+                                .ok();
+                            for k in keys_raw.split(',') {
+                                let key = k.trim();
+                                if key.is_empty() {
+                                    continue;
+                                }
+                                if key == "*" {
+                                    self.cite_all = true;
+                                } else {
+                                    self.cited_uses.push(CitedKeyUse {
+                                        key_lower: key.to_ascii_lowercase(),
+                                        raw_key: key.to_owned(),
+                                        span: cmd_span,
+                                        location: loc,
+                                    });
+                                }
+                            }
+                            pos = next_pos + consumed;
+                        }
+                        "bibliographystyle" => {
+                            let (st, consumed) = take_braced_or_recover(cmd_rest);
+                            self.apply_bib_style(parsed, block, &st);
+                            pos = next_pos + consumed;
+                        }
+                        "addbibresource" => {
+                            let (opt_len, path) = take_optional_and_braced(cmd_rest);
+                            self.register_bib_files(parsed, block, &path);
+                            pos = next_pos + opt_len;
+                        }
                         "href" => {
                             let (uri, c1) = take_braced_or_recover(cmd_rest);
                             let after_uri = cmd_rest.get(c1..).unwrap_or("");
@@ -1825,6 +2114,124 @@ impl<V: VfsRead> EvalCtx<'_, V> {
 // ---------------------------------------------------------------------------
 // Parsing helpers
 // ---------------------------------------------------------------------------
+
+pub(crate) fn resolve_bib_file_in_vfs(
+    vfs: &impl VfsRead,
+    base_file: FileId,
+    raw_path: &str,
+) -> Option<FileId> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let base_dir = vfs
+        .path(base_file)
+        .ok()
+        .and_then(|p| p.rsplit_once('/').map(|(d, _)| d))
+        .unwrap_or("");
+    let with_ext = if trimmed.ends_with(".bib") {
+        trimmed.to_owned()
+    } else {
+        format!("{trimmed}.bib")
+    };
+    let candidates = if trimmed.starts_with('/') || base_dir.is_empty() {
+        vec![with_ext, trimmed.to_owned()]
+    } else {
+        vec![
+            format!("{base_dir}/{with_ext}"),
+            format!("{base_dir}/{trimmed}"),
+            with_ext,
+            trimmed.to_owned(),
+        ]
+    };
+    for c in candidates {
+        if let Ok(Some(fid)) = vfs.file_id(&c) {
+            return Some(fid);
+        }
+    }
+    None
+}
+
+fn take_cite_args(src: &str) -> (Option<String>, Option<String>, String, usize) {
+    let mut consumed = 0usize;
+    let mut opts: Vec<String> = Vec::new();
+    for _ in 0..2 {
+        let rem = src.get(consumed..).unwrap_or("");
+        let lead = rem.len() - rem.trim_start().len();
+        let trimmed = &rem[lead..];
+        if let Some(after_open) = trimmed.strip_prefix('[')
+            && let Some(end) = after_open.find(']')
+        {
+            opts.push(decode_latex_accents(&after_open[..end]).trim().to_owned());
+            consumed += lead + 1 + end + 1;
+        } else {
+            break;
+        }
+    }
+    let rem = src.get(consumed..).unwrap_or("");
+    let (keys, braced_len) = take_braced_or_recover(rem);
+    consumed += braced_len;
+
+    let (pre_note, post_note) = match opts.len() {
+        0 => (None, None),
+        1 => (
+            None,
+            if opts[0].is_empty() {
+                None
+            } else {
+                Some(opts.remove(0))
+            },
+        ),
+        _ => {
+            let pre = if opts[0].is_empty() {
+                None
+            } else {
+                Some(opts[0].clone())
+            };
+            let post = if opts[1].is_empty() {
+                None
+            } else {
+                Some(opts[1].clone())
+            };
+            (pre, post)
+        }
+    };
+    (pre_note, post_note, keys, consumed)
+}
+
+fn take_optional_and_braced(src: &str) -> (usize, String) {
+    let mut consumed = 0usize;
+    let rem = src.get(consumed..).unwrap_or("");
+    let lead = rem.len() - rem.trim_start().len();
+    let trimmed = &rem[lead..];
+    if let Some(after_open) = trimmed.strip_prefix('[')
+        && let Some(end) = after_open.find(']')
+    {
+        consumed += lead + 1 + end + 1;
+    }
+    let rem2 = src.get(consumed..).unwrap_or("");
+    let (arg, braced_len) = take_braced_or_recover(rem2);
+    (consumed + braced_len, arg)
+}
+
+fn extract_bib_title_option(opts: &str) -> Option<String> {
+    for part in opts.split(',') {
+        if let Some((k, v)) = part.split_once('=')
+            && k.trim() == "title"
+        {
+            let val = v.trim();
+            let stripped = val
+                .strip_prefix('{')
+                .and_then(|s| s.strip_suffix('}'))
+                .unwrap_or(val)
+                .trim();
+            if !stripped.is_empty() {
+                return Some(stripped.to_owned());
+            }
+        }
+    }
+    None
+}
 
 fn resolve_tex_file_in_vfs(
     vfs: &impl VfsRead,
