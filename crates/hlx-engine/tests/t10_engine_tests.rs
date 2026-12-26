@@ -476,10 +476,12 @@ fn auto_compaction_by_max_revisions_and_dead_byte_ratio() {
     assert_qpdf_check(engine.current_pdf_bytes(), "post_compaction_rev1");
 
     // 2. Trigger by max_dead_byte_ratio even when max_revisions is very large.
+    // With real bundled DejaVu font outlines embedded in Rev 0, 12 single-token edits
+    // accumulate ~1.3% dead bytes relative to live bytes, so use a 0.01 threshold.
     let ratio_cfg = EngineConfig {
         compaction_policy: CompactionPolicy {
             max_revisions: 1000,
-            max_dead_byte_ratio: 0.05,
+            max_dead_byte_ratio: 0.01,
         },
         ..EngineConfig::default()
     };
@@ -503,8 +505,8 @@ fn auto_compaction_by_max_revisions_and_dead_byte_ratio() {
         r_prev = next;
     }
     assert!(
-        r_engine.dead_byte_ratio() >= 0.05,
-        "expected dead_byte_ratio >= 0.05, got {}",
+        r_engine.dead_byte_ratio() >= 0.01,
+        "expected dead_byte_ratio >= 0.01, got {}",
         r_engine.dead_byte_ratio()
     );
     let _ = r_engine.drive_background_convergence().unwrap();
@@ -886,3 +888,134 @@ impl FailingMockBackend {
 
 #[allow(dead_code)]
 fn _assert_send_unused(_: &Mutex<()>, _: &AtomicBool) {}
+
+fn count_dark_text_pixels(rgba: &[u8]) -> usize {
+    rgba.as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[0] < 180 && px[1] < 180 && px[2] < 180 && px[3] == 255)
+        .count()
+}
+
+fn assert_no_paths_or_images(items: &[SceneItem]) {
+    for item in items {
+        match &item.kind {
+            SceneKind::Path(_) => panic!("expected text-only scene with no Path items: {item:?}"),
+            SceneKind::Image(_) => {
+                panic!("expected text-only scene with no Image items: {item:?}")
+            }
+            SceneKind::Group(g) => assert_no_paths_or_images(&g.children),
+            SceneKind::GlyphRun(_) | SceneKind::LinkAnnotation(_) => {}
+        }
+    }
+}
+
+fn run_pdftotext_if_available(pdf_bytes: &[u8], label: &str) -> Option<String> {
+    let path = write_temp_pdf(pdf_bytes, label);
+    let output = Command::new("pdftotext").arg(&path).arg("-").output();
+    let _ = std::fs::remove_file(&path);
+    match output {
+        Ok(out) => {
+            assert!(
+                out.status.success(),
+                "pdftotext failed for `{label}` (status={}): {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            Some(String::from_utf8_lossy(&out.stdout).into_owned())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => panic!("failed to run pdftotext for `{label}`: {err}"),
+    }
+}
+
+#[test]
+fn text_only_document_renders_visible_dark_text_pixels_live_and_compacted() {
+    let source = "\
+\\documentclass[11pt]{article}
+\\begin{document}
+\\section{Typography Check}
+This paragraph contains only text with \\textbf{bold}, \\textit{italic}, and \\texttt{monospace} runs.
+
+Standard ligatures appear in office, waffle, and flying while accents appear in café and résumé.
+
+Inline math symbols render cleanly too: $\\alpha + \\beta = \\gamma$.
+\\end{document}
+";
+
+    let mut engine = HotLatexEngine::new(EngineConfig::default()).unwrap();
+    engine
+        .mount_file("main.tex", source.as_bytes().to_vec())
+        .unwrap();
+    let initial = engine.open_root("main.tex").unwrap();
+    assert_eq!(initial.page_count, 1);
+
+    let doc = engine.current_document().expect("document must exist");
+    assert_no_paths_or_images(&doc.pages[0].items);
+
+    assert_qpdf_check(&initial.pdf_bytes, "text_only_live");
+
+    let mut renderer =
+        hlx_render::IncrementalPdfRenderer::new(hlx_render::RenderConfig::default()).unwrap();
+    renderer
+        .load_pdf(Arc::from(initial.pdf_bytes.as_slice()))
+        .unwrap();
+    let live_pixmap = renderer.render_page(0, 144.0).unwrap();
+    let live_total = (live_pixmap.width as usize) * (live_pixmap.height as usize);
+    let live_dark = count_dark_text_pixels(&live_pixmap.pixels);
+    assert!(
+        live_dark >= 1_000,
+        "expected >= 1000 dark text pixels in live render, got {live_dark}"
+    );
+    assert!(
+        live_dark < live_total / 2,
+        "unexpectedly dark live page: {live_dark}/{live_total}"
+    );
+
+    let compacted = engine.export_pdf(ExportConfig::default()).unwrap();
+    assert_eq!(count_eof_markers(&compacted), 1);
+    assert_qpdf_check(&compacted, "text_only_compacted");
+
+    renderer.load_pdf(Arc::from(compacted.as_slice())).unwrap();
+    let compact_pixmap = renderer.render_page(0, 144.0).unwrap();
+    let compact_total = (compact_pixmap.width as usize) * (compact_pixmap.height as usize);
+    let compact_dark = count_dark_text_pixels(&compact_pixmap.pixels);
+    assert!(
+        compact_dark >= 1_000,
+        "expected >= 1000 dark text pixels in compacted render, got {compact_dark}"
+    );
+    assert!(
+        compact_dark < compact_total / 2,
+        "unexpectedly dark compacted page: {compact_dark}/{compact_total}"
+    );
+
+    for (pdf, label) in [
+        (&initial.pdf_bytes, "text_only_live_txt"),
+        (&compacted, "text_only_compacted_txt"),
+    ] {
+        if let Some(extracted) = run_pdftotext_if_available(pdf, label) {
+            for needle in [
+                "bold",
+                "italic",
+                "monospace",
+                "café",
+                "résumé",
+                "α",
+                "β",
+                "γ",
+            ] {
+                assert!(
+                    extracted.contains(needle),
+                    "expected `{needle}` in pdftotext output for `{label}`, got:\n{extracted}"
+                );
+            }
+            assert!(
+                extracted.contains("office")
+                    || extracted.contains("o\u{FB00}ice")
+                    || extracted.contains("of\u{FB01}ce")
+                    || extracted.contains("o\u{FB03}ce"),
+                "expected ligature word `office` in pdftotext output for `{label}`, got:\n{extracted}"
+            );
+        }
+    }
+}

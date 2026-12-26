@@ -26,6 +26,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 hayro-syntax.workspace = true
+hlx-render.workspace = true
 
 [lints]
 workspace = true

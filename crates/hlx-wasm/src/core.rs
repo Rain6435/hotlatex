@@ -39,6 +39,9 @@ impl WasmCore {
         if let Some(max_revisions) = config.max_revisions {
             compaction_policy.max_revisions = max_revisions;
         }
+        if let Some(max_dead_byte_ratio) = config.max_dead_byte_ratio {
+            compaction_policy.max_dead_byte_ratio = max_dead_byte_ratio;
+        }
 
         let engine_config = EngineConfig {
             backend_kind: BackendKind::RustIncremental,

@@ -55,6 +55,7 @@ interface RawBitmap {
 const DEFAULT_CONFIG: WasmEngineConfig = {
   pdfVersion: '2.0',
   maxRevisions: 64,
+  maxDeadByteRatio: 8.0,
 };
 
 let wasmReady: Promise<InitOutput> | null = null;

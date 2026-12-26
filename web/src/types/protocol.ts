@@ -1,6 +1,7 @@
 export interface WasmEngineConfig {
   pdfVersion?: '1.7' | '2.0';
   maxRevisions?: number;
+  maxDeadByteRatio?: number;
   tileSizePx?: number;
   tileCacheBudgetMiB?: number;
 }
