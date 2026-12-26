@@ -1,8 +1,8 @@
-# Sequential Agent Task Backlog (`T01` – `T12`)
+# Sequential Agent Task Backlog (`T01` – `T16`)
 
-This directory contains the authoritative, sequential engineering specifications for building **`hotlatex` (`hlx`)** from scratch to a complete, embeddable hot-reloading LaTeX-to-PDF engine.
+This directory contains the authoritative, sequential engineering specifications for building **`hotlatex` (`hlx`)** from scratch to a complete, embeddable hot-reloading LaTeX-to-PDF engine, browser WASM editor, and CLI/SDK release.
 
-Every task file is mirrored 1:1 as a **GitHub Issue** grouped under **4 Milestones**.
+Every task file is mirrored 1:1 as a **GitHub Issue** grouped under **5 Milestones**.
 
 ## Execution Order & Dependency Graph
 
@@ -24,11 +24,17 @@ flowchart TD
     T10 --> T12["T12: hlx-ffi C SDK & E2E Benchmarks"]
     T11 --> T12
     T07 --> T12
+    T10 --> T13["T13: WASM Portability (backend + engine)"]
+    T11 --> T13
+    T13 --> T14["T14: hlx-wasm Bindings"]
+    T14 --> T15["T15: Interactive Web Editor & Canvas Viewer"]
+    T12 --> T16["T16: hlx CLI & v0.1.0 Release Workflow"]
+    T14 --> T16
 ```
 
 ## Task Index
 
-### Milestone 1: Core Infrastructure, Scene IR & Spatial Index
+### Milestone 1: Core Infrastructure, Scene IR & Spatial Index *(Complete)*
 | ID | File | Crate(s) | Depends On |
 | :--- | :--- | :--- | :--- |
 | **T01** | [T01-workspace-and-ci-setup.md](T01-workspace-and-ci-setup.md) | Workspace root | None |
@@ -36,25 +42,34 @@ flowchart TD
 | **T03** | [T03-hlx-scene-ir-and-page-diffing.md](T03-hlx-scene-ir-and-page-diffing.md) | `hlx-scene` | T02 |
 | **T04** | [T04-hlx-spatial-index-and-dirty-rects.md](T04-hlx-spatial-index-and-dirty-rects.md) | `hlx-spatial` | T03 |
 
-### Milestone 2: ISO 32000-2 Incremental PDF Engine & Standards Compliance
+### Milestone 2: ISO 32000-2 Incremental PDF Engine & Standards Compliance *(Complete)*
 | ID | File | Crate(s) | Depends On |
 | :--- | :--- | :--- | :--- |
 | **T05** | [T05-hlx-pdf-balanced-page-tree-and-fonts.md](T05-hlx-pdf-balanced-page-tree-and-fonts.md) | `hlx-pdf-inc` | T03 |
 | **T06** | [T06-hlx-pdf-incremental-updater.md](T06-hlx-pdf-incremental-updater.md) | `hlx-pdf-inc` | T05 |
 | **T07** | [T07-hlx-pdf-compactor-and-compliance.md](T07-hlx-pdf-compactor-and-compliance.md) | `hlx-pdf-inc` | T06 |
 
-### Milestone 3: Pluggable Compiler Backends (Dual-Track)
+### Milestone 3: Pluggable Compiler Backends (Dual-Track) *(Complete)*
 | ID | File | Crate(s) | Depends On |
 | :--- | :--- | :--- | :--- |
 | **T08** | [T08-hlx-backend-trait-and-rust-latex-frontend.md](T08-hlx-backend-trait-and-rust-latex-frontend.md) | `hlx-backend` | T03 |
 | **T09** | [T09-hlx-backend-checkpointed-tex-bridge.md](T09-hlx-backend-checkpointed-tex-bridge.md) | `hlx-backend-tex` | T08 |
 
-### Milestone 4: Orchestrator, Incremental Renderer & Embeddable C FFI SDK
+### Milestone 4: Orchestrator, Incremental Renderer & Embeddable C FFI SDK *(Complete)*
 | ID | File | Crate(s) | Depends On |
 | :--- | :--- | :--- | :--- |
 | **T10** | [T10-hlx-engine-two-speed-orchestrator.md](T10-hlx-engine-two-speed-orchestrator.md) | `hlx-engine` | T04, T06, T08 |
 | **T11** | [T11-hlx-render-incremental-rasterizer.md](T11-hlx-render-incremental-rasterizer.md) | `hlx-render` | T04, T06 |
 | **T12** | [T12-hlx-ffi-c-sdk-and-e2e-benchmarks.md](T12-hlx-ffi-c-sdk-and-e2e-benchmarks.md) | `hlx-ffi`, `examples/c_embed` | T07, T10, T11 |
+
+### Milestone 5: Interactive Web/WASM Hot-Reload Editor & SDK Packaging
+| ID | File | Crate(s) / Dir | Depends On |
+| :--- | :--- | :--- | :--- |
+| **T13** | [T13-wasm-portability-backend-and-engine.md](T13-wasm-portability-backend-and-engine.md) | `hlx-backend`, `hlx-engine` | T08, T10, T11 |
+| **T14** | [T14-hlx-wasm-bindings.md](T14-hlx-wasm-bindings.md) | `hlx-wasm` | T13 |
+| **T15** | [T15-interactive-web-editor-and-viewer.md](T15-interactive-web-editor-and-viewer.md) | `web/` | T14 |
+| **T16** | [T16-hlx-cli-and-release-workflow.md](T16-hlx-cli-and-release-workflow.md) | `hlx-cli`, `.github/workflows/release.yml` | T10, T12, T14 |
+
 
 ## Agent Execution Protocol
 
