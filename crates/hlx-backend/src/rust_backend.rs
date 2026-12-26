@@ -450,6 +450,7 @@ impl RustIncrementalBackend {
         let mut final_pages = Vec::new();
         let mut final_updated = BTreeSet::new();
         let mut final_unresolved = Vec::new();
+        let mut final_pag_diags = Vec::new();
 
         let pass_limit = max_passes.max(1);
         for _ in 0..pass_limit {
@@ -482,6 +483,7 @@ impl RustIncrementalBackend {
             final_updated.extend(pag.updated_pages);
             final_pages = pag.pages;
             final_unresolved = pag.unresolved_refs;
+            final_pag_diags = pag.diagnostics;
 
             if stop_after_page.is_some() {
                 // Viewport fast path: update aux state if we happened to cover the whole document,
@@ -496,6 +498,8 @@ impl RustIncrementalBackend {
             }
             self.aux_state = Arc::new(pag.aux_state);
         }
+
+        diagnostics.extend(final_pag_diags);
 
         // Emit undefined reference diagnostics on the final pass.
         if stop_after_page.is_none() {

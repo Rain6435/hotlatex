@@ -1270,6 +1270,7 @@ mod ts {
                         | b'd'
                         | b'a'
                         | b'g'
+                        | b'o'
                 )
             ) && (after.starts_with("section")
                 || after.starts_with("subsection")
@@ -1296,7 +1297,11 @@ mod ts {
                 || after.starts_with("title")
                 || after.starts_with("author")
                 || after.starts_with("date")
-                || after.starts_with("geometry"));
+                || after.starts_with("geometry")
+                || after.starts_with("twocolumn")
+                || after.starts_with("onecolumn")
+                || after.starts_with("balance")
+                || after.starts_with("setlength"));
             if hit {
                 return true;
             }
@@ -1370,7 +1375,11 @@ mod ts {
                     .map_or("", |n| node_text(text, n));
                 matches!(
                     cmd,
-                    "\\date" | "\\geometry" | "\\bibliographystyle" | "\\addbibresource"
+                    "\\date"
+                        | "\\geometry"
+                        | "\\bibliographystyle"
+                        | "\\addbibresource"
+                        | "\\setlength"
                 )
             }
             _ => false,
@@ -1503,6 +1512,9 @@ mod ts {
                         | "\\pagebreak"
                         | "\\bibliography"
                         | "\\printbibliography"
+                        | "\\twocolumn"
+                        | "\\onecolumn"
+                        | "\\balance"
                 )
             }
             _ => false,
