@@ -1,8 +1,8 @@
-# Sequential Agent Task Backlog (`T01` – `T16`)
+# Sequential Agent Task Backlog (`T01` – `T22`)
 
-This directory contains the authoritative, sequential engineering specifications for building **`hotlatex` (`hlx`)** from scratch to a complete, embeddable hot-reloading LaTeX-to-PDF engine, browser WASM editor, and CLI/SDK release.
+This directory contains the authoritative, sequential engineering specifications for building **`hotlatex` (`hlx`)** from scratch to a production-grade hot-reloading LaTeX-to-PDF engine, browser WASM editor, and CLI/SDK release.
 
-Every task file is mirrored 1:1 as a **GitHub Issue** grouped under **5 Milestones**.
+Every task file is mirrored 1:1 as a **GitHub Issue** grouped under **6 Milestones**.
 
 ## Execution Order & Dependency Graph
 
@@ -30,6 +30,16 @@ flowchart TD
     T14 --> T15["T15: Interactive Web Editor & Canvas Viewer"]
     T12 --> T16["T16: hlx CLI & v0.1.0 Release Workflow"]
     T14 --> T16
+    T13 --> T17["T17: Advanced Math Layout (6B)"]
+    T13 --> T18["T18: Native BibTeX & Citations (6B)"]
+    T13 --> T19["T19: Two-Column, Floats & Rich Tables (6B)"]
+    T09 --> T20["T20: Real XeTeX/Tectonic Worker & Bundles (6A)"]
+    T16 --> T20
+    T20 --> T21["T21: Full XDV & TikZ/PDF Specials (6A)"]
+    T17 --> T22["T22: Academic Corpus & Parity Suite"]
+    T18 --> T22
+    T19 --> T22
+    T21 --> T22
 ```
 
 ## Task Index
@@ -62,13 +72,23 @@ flowchart TD
 | **T11** | [T11-hlx-render-incremental-rasterizer.md](T11-hlx-render-incremental-rasterizer.md) | `hlx-render` | T04, T06 |
 | **T12** | [T12-hlx-ffi-c-sdk-and-e2e-benchmarks.md](T12-hlx-ffi-c-sdk-and-e2e-benchmarks.md) | `hlx-ffi`, `examples/c_embed` | T07, T10, T11 |
 
-### Milestone 5: Interactive Web/WASM Hot-Reload Editor & SDK Packaging
+### Milestone 5: Interactive Web/WASM Hot-Reload Editor & SDK Packaging *(Complete)*
 | ID | File | Crate(s) / Dir | Depends On |
 | :--- | :--- | :--- | :--- |
 | **T13** | [T13-wasm-portability-backend-and-engine.md](T13-wasm-portability-backend-and-engine.md) | `hlx-backend`, `hlx-engine` | T08, T10, T11 |
 | **T14** | [T14-hlx-wasm-bindings.md](T14-hlx-wasm-bindings.md) | `hlx-wasm` | T13 |
 | **T15** | [T15-interactive-web-editor-and-viewer.md](T15-interactive-web-editor-and-viewer.md) | `web/` | T14 |
 | **T16** | [T16-hlx-cli-and-release-workflow.md](T16-hlx-cli-and-release-workflow.md) | `hlx-cli`, `.github/workflows/release.yml` | T10, T12, T14 |
+
+### Milestone 6: Production LaTeX Parity — Deep Pure-Rust Engine (6B) & Real XeTeX/Tectonic Worker (6A)
+| ID | File | Track | Crate(s) / Dir | Depends On |
+| :--- | :--- | :---: | :--- | :--- |
+| **T17** | [T17-advanced-math-layout.md](T17-advanced-math-layout.md) | 6B | `hlx-backend` | T08, T13 |
+| **T18** | [T18-native-bibtex-and-citations.md](T18-native-bibtex-and-citations.md) | 6B | `hlx-backend` | T08, T13 |
+| **T19** | [T19-twocolumn-floats-and-tables.md](T19-twocolumn-floats-and-tables.md) | 6B | `hlx-backend` | T08, T13 |
+| **T20** | [T20-real-xetex-worker-and-bundle-loader.md](T20-real-xetex-worker-and-bundle-loader.md) | 6A | `hlx-backend-tex` | T09, T16 |
+| **T21** | [T21-xdv-tikz-and-pdf-specials.md](T21-xdv-tikz-and-pdf-specials.md) | 6A | `hlx-backend-tex` | T20 |
+| **T22** | [T22-academic-corpus-and-parity-suite.md](T22-academic-corpus-and-parity-suite.md) | 6A+6B | `tests/corpus/`, `web/` | T17, T18, T19, T21 |
 
 
 ## Agent Execution Protocol
