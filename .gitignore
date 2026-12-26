@@ -23,3 +23,8 @@ Desktop.ini
 *.swo
 .idea/
 .vscode/
+
+# Web / WASM interactive editor artifacts
+web/src/wasm-pkg/
+web/node_modules/
+web/dist/

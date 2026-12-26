@@ -1,0 +1,419 @@
+import './styles.css';
+
+import { getSampleTemplates, type SampleTemplate } from './templates/samples.ts';
+import type { ExportPdfMode, Utf8EditDelta } from './types/protocol.ts';
+import { DiagnosticsPanel } from './ui/diagnosticsPanel.ts';
+import { LatexEditor } from './ui/editor.ts';
+import { attachSplitPane } from './ui/splitPane.ts';
+import { AppToolbar, formatBytes } from './ui/toolbar.ts';
+import { PdfCanvasViewer } from './ui/viewer.ts';
+import { extractDocumentMetadata } from './utils/metadata.ts';
+import { HlxWorkerClient, HlxWorkerError } from './worker/workerClient.ts';
+
+const BG_DEBOUNCE_MS = 150;
+const MAX_BG_PASSES = 6;
+
+const templates = getSampleTemplates();
+let activeTemplate: SampleTemplate = templates[0]!;
+let activeFileId: number | null = null;
+let currentTheme: 'dark' | 'light' = 'dark';
+let revision = 0;
+let eofCount = 0;
+let pageCount = 0;
+let lastLatencyMs: number | null = null;
+let lastPatchSizeBytes: number | null = null;
+let bgTimer: number | null = null;
+let editQueue: Promise<void> = Promise.resolve();
+let openGeneration = 0;
+
+const appRoot = document.getElementById('app');
+if (!appRoot) {
+  throw new Error('Missing #app root element');
+}
+
+const shell = document.createElement('div');
+shell.className = 'app-shell';
+
+const toolbarHost = document.createElement('header');
+const workspace = document.createElement('main');
+workspace.className = 'workspace';
+
+const editorPane = document.createElement('section');
+editorPane.className = 'editor-pane';
+const editorSubheader = document.createElement('div');
+editorSubheader.className = 'pane-subheader';
+const editorFileLabel = document.createElement('span');
+editorFileLabel.textContent = activeTemplate.rootPath;
+const editorHint = document.createElement('span');
+editorHint.className = 'pane-hint';
+editorHint.textContent = 'UTF-8 delta sync · Move cursor for forward sync';
+editorSubheader.append(editorFileLabel, editorHint);
+
+const editorHost = document.createElement('div');
+editorHost.className = 'editor-host';
+const diagnosticsHost = document.createElement('div');
+editorPane.append(editorSubheader, editorHost, diagnosticsHost);
+
+const divider = document.createElement('div');
+divider.className = 'split-divider';
+divider.role = 'separator';
+divider.ariaOrientation = 'vertical';
+divider.title = 'Drag to resize (double-click to reset)';
+
+const viewerPane = document.createElement('section');
+viewerPane.className = 'viewer-pane';
+const viewerSubheader = document.createElement('div');
+viewerSubheader.className = 'pane-subheader';
+const viewerTitle = document.createElement('span');
+viewerTitle.textContent = 'Incremental Canvas2D Viewer';
+const viewerHint = document.createElement('span');
+viewerHint.className = 'pane-hint';
+viewerHint.textContent = 'Click page to jump to source';
+viewerSubheader.append(viewerTitle, viewerHint);
+
+const viewerScroll = document.createElement('div');
+viewerScroll.className = 'viewer-scroll';
+viewerPane.append(viewerSubheader, viewerScroll);
+
+workspace.append(editorPane, divider, viewerPane);
+
+const toastContainer = document.createElement('div');
+toastContainer.className = 'toast-container';
+
+shell.append(toolbarHost, workspace, toastContainer);
+appRoot.appendChild(shell);
+
+const worker = new HlxWorkerClient();
+
+function showToast(
+  message: string,
+  kind: 'success' | 'error' = 'success',
+  durationMs = 4500,
+): void {
+  const el = document.createElement('div');
+  el.className = `toast toast-${kind}`;
+  el.textContent = message;
+  toastContainer.appendChild(el);
+  window.setTimeout(() => {
+    el.remove();
+  }, durationMs);
+}
+
+function updateHud(): void {
+  toolbar.updateTelemetry({
+    latencyMs: lastLatencyMs,
+    patchSizeBytes: lastPatchSizeBytes,
+    revision,
+    eofCount,
+    pageCount,
+  });
+}
+
+function formatError(err: unknown): string {
+  if (err instanceof HlxWorkerError) {
+    const issueSummary = err.details?.issues
+      ?.map((i) => i.message)
+      .filter(Boolean)
+      .join('; ');
+    return issueSummary
+      ? `${err.code}: ${err.message} (${issueSummary})`
+      : `${err.code}: ${err.message}`;
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+
+function scheduleBackgroundPass(): void {
+  if (bgTimer !== null) {
+    window.clearTimeout(bgTimer);
+  }
+  const gen = openGeneration;
+  bgTimer = window.setTimeout(() => {
+    bgTimer = null;
+    editQueue = editQueue.then(async () => {
+      if (gen !== openGeneration || activeFileId === null) {
+        return;
+      }
+      for (let pass = 0; pass < MAX_BG_PASSES; pass += 1) {
+        if (gen !== openGeneration) {
+          return;
+        }
+        const bg = await worker.driveBackground(viewer.currentDpi);
+        if (gen !== openGeneration) {
+          return;
+        }
+        diagnosticsPanel.update(bg.diagnostics);
+        editor.setDiagnostics(bg.diagnostics);
+
+        if (bg.changed || bg.compacted) {
+          revision = bg.revision;
+          eofCount = bg.eofCount;
+          pageCount = bg.pageCount;
+          if (!bg.compacted && bg.changed && bg.patchSizeBytes > 0) {
+            lastPatchSizeBytes = bg.patchSizeBytes;
+          }
+          viewer.syncPageCount(bg.pageCount);
+          if (bg.compacted) {
+            viewer.invalidateAllPages();
+            showToast(
+              `Auto-compacted session PDF (${formatBytes(bg.totalPdfBytes)}, 1 %%EOF)`,
+              'success',
+            );
+          } else if (bg.dirtyRegions.length > 0) {
+            viewer.applyDirtyRegions(bg.dirtyRegions);
+          }
+          updateHud();
+        }
+        if (bg.converged) {
+          break;
+        }
+      }
+    }).catch((err: unknown) => {
+      showToast(`Background sync failed: ${formatError(err)}`, 'error', 6000);
+    });
+  }, BG_DEBOUNCE_MS);
+}
+
+function handleEdits(edits: Utf8EditDelta[]): void {
+  const gen = openGeneration;
+  if (activeFileId === null) {
+    return;
+  }
+  const fileId = activeFileId;
+
+  editQueue = editQueue
+    .then(async () => {
+      if (gen !== openGeneration || activeFileId !== fileId) {
+        return;
+      }
+      const res = await worker.applyEdit(fileId, edits, viewer.currentDpi);
+      if (gen !== openGeneration) {
+        return;
+      }
+      lastLatencyMs = res.latencyMs;
+      revision = res.revision;
+      eofCount = res.eofCount;
+      pageCount = res.pageCount;
+      if (res.changed) {
+        lastPatchSizeBytes = res.patchSizeBytes;
+      }
+
+      viewer.syncPageCount(res.pageCount);
+      if (res.compacted) {
+        viewer.invalidateAllPages();
+      } else if (res.dirtyRegions.length > 0) {
+        viewer.applyDirtyRegions(res.dirtyRegions);
+      }
+
+      diagnosticsPanel.update(res.diagnostics);
+      editor.setDiagnostics(res.diagnostics);
+      updateHud();
+      scheduleBackgroundPass();
+    })
+    .catch((err: unknown) => {
+      showToast(`Edit failed: ${formatError(err)}`, 'error', 6000);
+    });
+}
+
+async function openTemplate(template: SampleTemplate): Promise<void> {
+  openGeneration += 1;
+  const gen = openGeneration;
+  if (bgTimer !== null) {
+    window.clearTimeout(bgTimer);
+    bgTimer = null;
+  }
+
+  activeTemplate = template;
+  activeFileId = null;
+  editorFileLabel.textContent = template.rootPath;
+  editor.setDocument(template.source);
+
+  try {
+    const res = await worker.openRoot(
+      template.rootPath,
+      template.source,
+      template.assets,
+    );
+    if (gen !== openGeneration) {
+      return;
+    }
+    activeFileId = res.fileId;
+    revision = res.revision;
+    eofCount = res.eofCount;
+    pageCount = res.pageCount;
+    lastLatencyMs = res.latencyMs;
+    lastPatchSizeBytes = res.totalPdfBytes;
+
+    diagnosticsPanel.update(res.diagnostics);
+    editor.setDiagnostics(res.diagnostics);
+    viewer.setDocument(res.pageSizes);
+    updateHud();
+  } catch (err) {
+    if (gen === openGeneration) {
+      showToast(`Failed to open template: ${formatError(err)}`, 'error', 8000);
+    }
+  }
+}
+
+async function handleExport(mode: ExportPdfMode): Promise<void> {
+  if (activeFileId === null) {
+    return;
+  }
+  try {
+    const metadata = extractDocumentMetadata(
+      editor.getValue(),
+      activeTemplate.name,
+      'HotLaTeX Web User',
+    );
+    const res = await worker.exportPdf(mode, metadata);
+    const bufferCopy = res.pdfBytes.slice();
+    const blob = new Blob([bufferCopy], { type: 'application/pdf' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `hotlatex-${activeTemplate.id}-${mode}.pdf`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+
+    showToast(
+      `Exported ${anchor.download} (${formatBytes(res.pdfBytes.byteLength)}, ${res.eofCount} %%EOF)`,
+      'success',
+    );
+  } catch (err) {
+    showToast(`Export failed: ${formatError(err)}`, 'error', 8000);
+  }
+}
+
+const toolbar = new AppToolbar({
+  container: toolbarHost,
+  templates,
+  initialTemplateId: activeTemplate.id,
+  initialTheme: currentTheme,
+  initialFlashDirty: true,
+  onTemplateChange: (id) => {
+    const found = templates.find((t) => t.id === id);
+    if (found) {
+      void openTemplate(found);
+    }
+  },
+  onZoomChange: (zoom) => {
+    viewer.setZoom(zoom);
+  },
+  onToggleFlashDirty: (enabled) => {
+    viewer.setFlashDirtyRects(enabled);
+  },
+  onToggleTheme: (theme) => {
+    currentTheme = theme;
+    document.documentElement.dataset.theme = theme;
+    editor.setTheme(theme);
+  },
+  onExport: (mode) => {
+    void handleExport(mode);
+  },
+});
+
+const diagnosticsPanel = new DiagnosticsPanel({
+  container: diagnosticsHost,
+  onJump: (line0, colUtf16) => {
+    editor.jumpTo(line0, colUtf16);
+  },
+});
+
+const editor = new LatexEditor({
+  parent: editorHost,
+  initialDoc: activeTemplate.source,
+  theme: currentTheme,
+  onEdit: (edits) => {
+    handleEdits(edits);
+  },
+  onCursorMove: (line0, colUtf8) => {
+    if (activeFileId === null) {
+      return;
+    }
+    const gen = openGeneration;
+    void worker
+      .forwardSync(activeFileId, line0, colUtf8)
+      .then((hits) => {
+        if (gen !== openGeneration) {
+          return;
+        }
+        viewer.highlightForwardSync(hits, true);
+      })
+      .catch(() => {
+        // Ignore transient forward-sync lookup errors during rapid edits.
+      });
+  },
+});
+
+const viewer = new PdfCanvasViewer({
+  container: viewerScroll,
+  onViewportChange: (startPage, endPage) => {
+    if (activeFileId === null) {
+      return;
+    }
+    void worker.setViewport(startPage, endPage).catch(() => {
+      // Viewport hint is best-effort.
+    });
+  },
+  onRequestPage: (pageIndex, dpi) => {
+    const gen = openGeneration;
+    void worker
+      .renderPage(pageIndex, dpi)
+      .then((bitmap) => {
+        if (gen !== openGeneration) {
+          return;
+        }
+        viewer.paintFullPage(bitmap);
+      })
+      .catch((err: unknown) => {
+        if (gen === openGeneration) {
+          showToast(
+            `Render page ${pageIndex + 1} failed: ${formatError(err)}`,
+            'error',
+          );
+        }
+      });
+  },
+  onCanvasClick: (pageIndex, xPt, yPt) => {
+    if (activeFileId === null) {
+      return;
+    }
+    const gen = openGeneration;
+    void worker
+      .backwardSync(pageIndex, xPt, yPt, 24)
+      .then((hit) => {
+        if (gen !== openGeneration || !hit) {
+          return;
+        }
+        viewer.highlightBackwardSync(pageIndex, hit.pdfRect);
+        editor.jumpTo(hit.line, hit.colUtf16);
+      })
+      .catch((err: unknown) => {
+        showToast(`Backward sync failed: ${formatError(err)}`, 'error');
+      });
+  },
+});
+
+attachSplitPane(workspace, editorPane, divider);
+
+// Boot WASM worker and load initial template.
+void worker
+  .init()
+  .then(() => openTemplate(activeTemplate))
+  .catch((err: unknown) => {
+    showToast(
+      `Failed to initialize WebAssembly engine: ${formatError(err)}`,
+      'error',
+      10000,
+    );
+  });
+
+window.addEventListener('beforeunload', () => {
+  if (bgTimer !== null) {
+    window.clearTimeout(bgTimer);
+  }
+  editor.dispose();
+  viewer.dispose();
+  worker.dispose();
+});
