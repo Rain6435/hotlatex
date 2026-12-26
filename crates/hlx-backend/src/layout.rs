@@ -8,9 +8,15 @@ use hlx_scene::{
 };
 use hlx_span::SpanId;
 
-use crate::eval::{ColAlign, DocBlock, HashedParagraph, InlineAtom, ResolvedFigureImage, TableRow};
+use crate::eval::{
+    ColAlign, DisplayMathKind, DisplayMathRow, DocBlock, HashedParagraph, InlineAtom,
+    ResolvedFigureImage, TableRow,
+};
 use crate::font::{FontSlot, shape_text_run};
-use crate::math::{layout_math_node, parse_math, shift_items};
+use crate::math::{
+    LaidOutMath, MathFontData, MathFontIds, SpanResolver, layout_math_node, parse_math,
+    shift_items, split_top_level_cols,
+};
 use crate::world::{EvalWorld, TocEntry, record_memo_miss};
 
 /// Quantized floating-point length in `1e-4 pt` units (`-0.0` canonicalized to `0`).
@@ -78,6 +84,43 @@ impl ParagraphStyleKey {
             FontSlot::MathRegular => self.math_font,
         }
     }
+
+    pub(crate) fn math_font_ids(self) -> MathFontIds {
+        MathFontIds {
+            math: self.math_font,
+            regular: self.regular_font,
+            bold: self.bold_font,
+            italic: self.italic_font,
+        }
+    }
+}
+
+/// Cheap `O(1)`-hashable wrapper around an inline math atom.
+#[derive(Debug, Clone)]
+pub(crate) struct HashedInlineMath {
+    pub(crate) span_id: SpanId,
+    pub(crate) content_hash: [u8; 32],
+    pub(crate) latex: String,
+    pub(crate) size_dp: u32,
+    pub(crate) color: [u8; 4],
+}
+
+impl PartialEq for HashedInlineMath {
+    fn eq(&self, other: &Self) -> bool {
+        self.span_id == other.span_id
+            && self.content_hash == other.content_hash
+            && self.size_dp == other.size_dp
+            && self.color == other.color
+    }
+}
+impl Eq for HashedInlineMath {}
+impl Hash for HashedInlineMath {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.span_id.hash(state);
+        self.content_hash.hash(state);
+        self.size_dp.hash(state);
+        self.color.hash(state);
+    }
 }
 
 /// Cheap `O(1)`-hashable wrapper around a display math block.
@@ -85,9 +128,9 @@ impl ParagraphStyleKey {
 pub(crate) struct HashedMath {
     pub(crate) span_id: SpanId,
     pub(crate) content_hash: [u8; 32],
-    pub(crate) latex: String,
-    pub(crate) eq_num: String,
-    pub(crate) numbered: bool,
+    pub(crate) kind: DisplayMathKind,
+    pub(crate) alt_latex: String,
+    pub(crate) rows: Arc<Vec<DisplayMathRow>>,
 }
 
 impl PartialEq for HashedMath {
@@ -426,24 +469,22 @@ pub(crate) fn layout_paragraph_memo(
                 color,
                 span,
             } => {
-                let size_pt = (*size_dp as f32) / 10.0;
-                let col = Color::rgba8(color[0], color[1], color[2], color[3]);
-                let ast = parse_math(latex);
-                let bytes = get_bytes(FontSlot::MathRegular, style.math_font);
-                let laid = layout_math_node(
-                    &ast,
-                    style.math_font,
-                    bytes.as_ref().map(|b| b.as_slice()).unwrap_or(&[]),
-                    size_pt,
-                    col,
-                    *span,
-                    latex,
-                    false,
-                    &mut occ,
-                );
+                let hm = HashedInlineMath {
+                    span_id: *span,
+                    content_hash: *blake3::hash(latex.as_bytes()).as_bytes(),
+                    latex: latex.clone(),
+                    size_dp: *size_dp,
+                    color: *color,
+                };
+                let laid = layout_inline_math_memo(hm, style.math_font_ids(), world);
+                let mut items = laid.items.clone();
+                for item in &mut items {
+                    item.id = ItemId::from_span(*span, occ);
+                    occ = occ.saturating_add(1);
+                }
                 tokens.push(KpToken::InlineBox {
                     width: laid.width,
-                    items: laid.items,
+                    items,
                     ascent: laid.ascent,
                     descent: laid.descent,
                 });
@@ -536,13 +577,51 @@ pub(crate) fn layout_paragraph_memo(
     })
 }
 
-/// Memoized display math layout (`$$...$$`, `\[...\]`, `equation`, `align`).
+/// Memoized inline math layout (`$...$`, `\(...\)`) keyed on `SpanId`, content hash, and math style.
+#[comemo::memoize]
+pub(crate) fn layout_inline_math_memo(
+    math: HashedInlineMath,
+    font_ids: MathFontIds,
+    world: Tracked<dyn EvalWorld + '_>,
+) -> Arc<LaidOutMath> {
+    record_memo_miss();
+
+    let size_pt = (math.size_dp as f32) / 10.0;
+    let col = Color::rgba8(math.color[0], math.color[1], math.color[2], math.color[3]);
+    let ast = parse_math(&math.latex);
+
+    let math_bytes = world.font_bytes(font_ids.math);
+    let reg_bytes = world.font_bytes(font_ids.regular);
+    let bold_bytes = world.font_bytes(font_ids.bold);
+    let italic_bytes = world.font_bytes(font_ids.italic);
+    let fonts = MathFontData {
+        ids: font_ids,
+        math_bytes: math_bytes.as_ref().map_or(&[], |b| b.as_slice()),
+        regular_bytes: reg_bytes.as_ref().map_or(&[], |b| b.as_slice()),
+        bold_bytes: bold_bytes.as_ref().map_or(&[], |b| b.as_slice()),
+        italic_bytes: italic_bytes.as_ref().map_or(&[], |b| b.as_slice()),
+    };
+
+    let mut occ = 0u32;
+    let laid = layout_math_node(
+        &ast,
+        &fonts,
+        size_pt,
+        col,
+        SpanResolver::single(math.span_id),
+        &math.latex,
+        false,
+        &mut occ,
+    );
+    Arc::new(laid)
+}
+
+/// Memoized display math layout (`$$...$$`, `\[...\]`, `equation`, `align`, `gather`).
 #[comemo::memoize]
 pub(crate) fn layout_math_block_memo(
     block: HashedMath,
     max_width: PtQuant,
-    math_font: FontId,
-    regular_font: FontId,
+    font_ids: MathFontIds,
     base_size_dp: u32,
     world: Tracked<dyn EvalWorld + '_>,
 ) -> Arc<LaidOutBlock> {
@@ -550,63 +629,292 @@ pub(crate) fn layout_math_block_memo(
 
     let max_w = max_width.to_pt();
     let size_pt = (base_size_dp as f32) / 10.0;
-    let ast = parse_math(&block.latex);
-    let math_bytes = world.font_bytes(math_font);
+    let math_bytes = world.font_bytes(font_ids.math);
+    let reg_bytes = world.font_bytes(font_ids.regular);
+    let bold_bytes = world.font_bytes(font_ids.bold);
+    let italic_bytes = world.font_bytes(font_ids.italic);
+    let reg_slice = reg_bytes.as_ref().map_or(&[][..], |b| b.as_slice());
+    let fonts = MathFontData {
+        ids: font_ids,
+        math_bytes: math_bytes.as_ref().map_or(&[], |b| b.as_slice()),
+        regular_bytes: reg_slice,
+        bold_bytes: bold_bytes.as_ref().map_or(&[], |b| b.as_slice()),
+        italic_bytes: italic_bytes.as_ref().map_or(&[], |b| b.as_slice()),
+    };
     let mut occ = 0u32;
 
-    let mut laid = layout_math_node(
-        &ast,
-        math_font,
-        math_bytes.as_ref().map(|b| b.as_slice()).unwrap_or(&[]),
-        size_pt,
-        Color::BLACK,
-        block.span_id,
-        &block.latex,
-        true,
-        &mut occ,
-    );
-
-    let x_shift = ((max_w - laid.width) * 0.5).max(0.0);
-    let baseline_y = laid.ascent + 2.0;
-    shift_items(&mut laid.items, x_shift, baseline_y);
-
-    if block.numbered && !block.eq_num.is_empty() {
-        let reg_bytes = world.font_bytes(regular_font);
-        let label = format!("({})", block.eq_num);
-        let lw = shape_advance(reg_bytes.as_ref().map(|b| b.as_slice()), size_pt, &label);
-        if let Some(mut it) = make_glyph_run_item(
-            regular_font,
-            reg_bytes.as_ref().map(|b| b.as_slice()),
-            size_pt,
-            Color::BLACK,
-            &label,
-            block.span_id,
-            StructTag::Formula {
-                alt_latex: block.latex.clone(),
-            },
-            &mut occ,
-        ) {
-            shift_items(
-                std::slice::from_mut(&mut it),
-                (max_w - lw).max(0.0),
-                baseline_y,
+    let lines = match block.kind {
+        DisplayMathKind::Equation => {
+            let empty_row = DisplayMathRow {
+                latex: String::new(),
+                eq_num: None,
+                span_id: block.span_id,
+                line_spans: Vec::new(),
+            };
+            let row = block.rows.first().unwrap_or(&empty_row);
+            let ast = parse_math(&row.latex);
+            let spans = SpanResolver {
+                default_span: row.span_id,
+                line_spans: &row.line_spans,
+            };
+            let mut laid = layout_math_node(
+                &ast,
+                &fonts,
+                size_pt,
+                Color::BLACK,
+                spans,
+                &block.alt_latex,
+                true,
+                &mut occ,
             );
-            laid.items.push(it);
-        }
-    }
 
-    let height = laid.total_height() + 4.0;
-    let line = LaidOutLine {
-        items: laid.items,
-        height,
-        content_hash: block.content_hash,
+            let label_info = row.eq_num.as_ref().map(|num| {
+                let lbl = format!("({num})");
+                let lw = shape_advance(Some(reg_slice), size_pt, &lbl);
+                (lbl, lw)
+            });
+
+            let max_math_x = label_info
+                .as_ref()
+                .map_or(max_w, |(_, lw)| (max_w - lw - 8.0 - laid.width).max(0.0));
+            let x_shift = ((max_w - laid.width) * 0.5).max(0.0).min(max_math_x);
+            let baseline_y = laid.ascent + 2.0;
+            shift_items(&mut laid.items, x_shift, baseline_y);
+
+            if let Some((lbl, lw)) = label_info
+                && let Some(mut it) = make_glyph_run_item(
+                    font_ids.regular,
+                    Some(reg_slice),
+                    size_pt,
+                    Color::BLACK,
+                    &lbl,
+                    row.span_id,
+                    StructTag::Formula {
+                        alt_latex: block.alt_latex.clone(),
+                    },
+                    &mut occ,
+                )
+            {
+                shift_items(
+                    std::slice::from_mut(&mut it),
+                    (max_w - lw).max(0.0),
+                    baseline_y,
+                );
+                laid.items.push(it);
+            }
+
+            let height = laid.total_height() + 4.0;
+            vec![LaidOutLine {
+                items: laid.items,
+                height,
+                content_hash: block.content_hash,
+            }]
+        }
+        DisplayMathKind::Align => {
+            let mut laid_rows: Vec<Vec<LaidOutMath>> = Vec::with_capacity(block.rows.len());
+            let mut num_cols = 0usize;
+
+            for row in block.rows.iter() {
+                let cols = split_top_level_cols(&row.latex);
+                num_cols = num_cols.max(cols.len());
+                let mut row_cells = Vec::with_capacity(cols.len());
+                for (col_off, col_src) in cols {
+                    let ast = parse_math(col_src);
+                    let col_span = SpanResolver {
+                        default_span: row.span_id,
+                        line_spans: &row.line_spans,
+                    }
+                    .resolve(col_off);
+                    let shifted_spans: Vec<(usize, SpanId)> = row
+                        .line_spans
+                        .iter()
+                        .filter(|&&(off, _)| off >= col_off)
+                        .map(|&(off, sid)| (off - col_off, sid))
+                        .collect();
+                    let cell_spans = SpanResolver {
+                        default_span: col_span,
+                        line_spans: &shifted_spans,
+                    };
+                    row_cells.push(layout_math_node(
+                        &ast,
+                        &fonts,
+                        size_pt,
+                        Color::BLACK,
+                        cell_spans,
+                        &block.alt_latex,
+                        true,
+                        &mut occ,
+                    ));
+                }
+                laid_rows.push(row_cells);
+            }
+
+            let mut col_widths = vec![0.0f64; num_cols];
+            for row_cells in &laid_rows {
+                for (c_idx, cell) in row_cells.iter().enumerate() {
+                    col_widths[c_idx] = col_widths[c_idx].max(cell.width);
+                }
+            }
+
+            let mut col_x = Vec::with_capacity(num_cols);
+            let mut cx = 0.0f64;
+            for (c_idx, &cw) in col_widths.iter().enumerate() {
+                col_x.push(cx);
+                let gap = if c_idx + 1 < num_cols {
+                    if c_idx % 2 == 0 {
+                        0.0
+                    } else {
+                        f64::from(size_pt) * 2.0
+                    }
+                } else {
+                    0.0
+                };
+                cx += cw + gap;
+            }
+            let total_w = cx;
+
+            let max_eq_w = block
+                .rows
+                .iter()
+                .filter_map(|r| r.eq_num.as_ref())
+                .map(|n| shape_advance(Some(reg_slice), size_pt, &format!("({n})")))
+                .fold(0.0f64, f64::max);
+            let max_origin = if max_eq_w > 0.0 {
+                (max_w - max_eq_w - 8.0 - total_w).max(0.0)
+            } else {
+                max_w
+            };
+            let x_origin = ((max_w - total_w) * 0.5).max(0.0).min(max_origin);
+
+            let mut out_lines = Vec::with_capacity(laid_rows.len());
+            for (r_idx, row_cells) in laid_rows.into_iter().enumerate() {
+                let row_meta = &block.rows[r_idx];
+                let mut row_asc = f64::from(size_pt) * 0.75;
+                let mut row_desc = f64::from(size_pt) * 0.22;
+                for cell in &row_cells {
+                    row_asc = row_asc.max(cell.ascent);
+                    row_desc = row_desc.max(cell.descent);
+                }
+                let baseline_y = row_asc + 2.0;
+                let mut row_items = Vec::new();
+
+                for (c_idx, mut cell) in row_cells.into_iter().enumerate() {
+                    let cw = col_widths[c_idx];
+                    let cell_x = if num_cols > 1 && c_idx % 2 == 0 {
+                        x_origin + col_x[c_idx] + (cw - cell.width)
+                    } else {
+                        x_origin + col_x[c_idx]
+                    };
+                    shift_items(&mut cell.items, cell_x, baseline_y);
+                    row_items.extend(cell.items);
+                }
+
+                if let Some(num) = &row_meta.eq_num {
+                    let lbl = format!("({num})");
+                    let lw = shape_advance(Some(reg_slice), size_pt, &lbl);
+                    if let Some(mut it) = make_glyph_run_item(
+                        font_ids.regular,
+                        Some(reg_slice),
+                        size_pt,
+                        Color::BLACK,
+                        &lbl,
+                        row_meta.span_id,
+                        StructTag::Formula {
+                            alt_latex: block.alt_latex.clone(),
+                        },
+                        &mut occ,
+                    ) {
+                        shift_items(
+                            std::slice::from_mut(&mut it),
+                            (max_w - lw).max(0.0),
+                            baseline_y,
+                        );
+                        row_items.push(it);
+                    }
+                }
+
+                let mut rh = blake3::Hasher::new();
+                rh.update(&block.content_hash);
+                rh.update(&(r_idx as u32).to_le_bytes());
+                out_lines.push(LaidOutLine {
+                    items: row_items,
+                    height: row_asc + row_desc + 6.0,
+                    content_hash: *rh.finalize().as_bytes(),
+                });
+            }
+            out_lines
+        }
+        DisplayMathKind::Gather => {
+            let mut out_lines = Vec::with_capacity(block.rows.len());
+            for (r_idx, row_meta) in block.rows.iter().enumerate() {
+                let ast = parse_math(&row_meta.latex);
+                let spans = SpanResolver {
+                    default_span: row_meta.span_id,
+                    line_spans: &row_meta.line_spans,
+                };
+                let mut laid = layout_math_node(
+                    &ast,
+                    &fonts,
+                    size_pt,
+                    Color::BLACK,
+                    spans,
+                    &block.alt_latex,
+                    true,
+                    &mut occ,
+                );
+                let label_info = row_meta.eq_num.as_ref().map(|num| {
+                    let lbl = format!("({num})");
+                    let lw = shape_advance(Some(reg_slice), size_pt, &lbl);
+                    (lbl, lw)
+                });
+                let max_math_x = label_info
+                    .as_ref()
+                    .map_or(max_w, |(_, lw)| (max_w - lw - 8.0 - laid.width).max(0.0));
+                let x_shift = ((max_w - laid.width) * 0.5).max(0.0).min(max_math_x);
+                let baseline_y = laid.ascent + 2.0;
+                shift_items(&mut laid.items, x_shift, baseline_y);
+
+                if let Some((lbl, lw)) = label_info
+                    && let Some(mut it) = make_glyph_run_item(
+                        font_ids.regular,
+                        Some(reg_slice),
+                        size_pt,
+                        Color::BLACK,
+                        &lbl,
+                        row_meta.span_id,
+                        StructTag::Formula {
+                            alt_latex: block.alt_latex.clone(),
+                        },
+                        &mut occ,
+                    )
+                {
+                    shift_items(
+                        std::slice::from_mut(&mut it),
+                        (max_w - lw).max(0.0),
+                        baseline_y,
+                    );
+                    laid.items.push(it);
+                }
+
+                let line_height = laid.total_height() + 6.0;
+                let mut rh = blake3::Hasher::new();
+                rh.update(&block.content_hash);
+                rh.update(&(r_idx as u32).to_le_bytes());
+                out_lines.push(LaidOutLine {
+                    items: laid.items,
+                    height: line_height,
+                    content_hash: *rh.finalize().as_bytes(),
+                });
+            }
+            out_lines
+        }
     };
 
     Arc::new(LaidOutBlock {
-        lines: vec![line],
+        keep_together: block.rows.len() <= 6,
+        lines,
         space_before: 6.0,
         space_after: 6.0,
-        keep_together: true,
         keep_with_next: false,
         footnotes: Vec::new(),
         unresolved_refs: Vec::new(),
@@ -1276,9 +1584,9 @@ pub(crate) fn layout_doc_block(
             (out, hits, misses)
         }
         DocBlock::DisplayMath {
-            latex,
-            numbered,
-            eq_num,
+            kind,
+            alt_latex,
+            rows,
             span_id,
             content_hash,
             ..
@@ -1286,16 +1594,15 @@ pub(crate) fn layout_doc_block(
             let hm = HashedMath {
                 span_id: *span_id,
                 content_hash: *content_hash,
-                latex: latex.clone(),
-                eq_num: eq_num.clone(),
-                numbered: *numbered,
+                kind: *kind,
+                alt_latex: alt_latex.clone(),
+                rows: Arc::clone(rows),
             };
             let (b, did_miss) = crate::world::measure_memo_call(|| {
                 layout_math_block_memo(
                     hm,
                     mw,
-                    base_style.math_font,
-                    base_style.regular_font,
+                    base_style.math_font_ids(),
                     base_style.base_size_dp,
                     tracked_world,
                 )
