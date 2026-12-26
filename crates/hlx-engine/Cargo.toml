@@ -8,7 +8,19 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+blake3.workspace = true
+hlx-backend.workspace = true
+hlx-backend-tex.workspace = true
+hlx-pdf-inc.workspace = true
+hlx-scene.workspace = true
+hlx-span.workspace = true
+hlx-spatial.workspace = true
+hlx-vfs.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+hayro-syntax.workspace = true
 
 [lints]
 workspace = true
