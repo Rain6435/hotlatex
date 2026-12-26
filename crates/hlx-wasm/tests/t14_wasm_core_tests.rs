@@ -491,3 +491,86 @@ fn background_convergence_auto_compaction_and_error_guards() {
     assert!(rendered.width > 0 && rendered.height > 0);
     assert!(has_non_white_pixel(&rendered.rgba));
 }
+
+#[test]
+fn max_dead_byte_ratio_preserves_incremental_revisions_on_two_page_doc() {
+    for bad_ratio in [-1.0_f32, f32::NAN, f32::INFINITY] {
+        let err = WasmCore::new(WasmEngineConfig {
+            max_dead_byte_ratio: Some(bad_ratio),
+            ..WasmEngineConfig::default()
+        })
+        .expect_err("invalid maxDeadByteRatio must fail");
+        assert_eq!(err.code(), "INVALID_CONFIG");
+    }
+
+    let mut core = WasmCore::new(WasmEngineConfig {
+        pdf_version: Some("2.0".to_owned()),
+        max_revisions: Some(64),
+        max_dead_byte_ratio: Some(8.0),
+        ..WasmEngineConfig::default()
+    })
+    .unwrap();
+
+    let mut source = "\
+\\documentclass[10pt]{article}
+\\begin{document}
+\\section{First Page}
+Plain text body paragraph with EDIT_ONE_TOKEN and no rules or underlines.
+
+\\newpage
+\\section{Second Page}
+Second page body text to keep the live document realistic across edits.
+\\end{document}
+"
+    .to_owned();
+
+    let file_id = core.mount_text_file("main.tex", &source).unwrap();
+    let open = core.open_root("main.tex").unwrap();
+    assert_eq!(open.page_count, 2);
+    assert_eq!(count_eof_markers(&open.pdf_bytes), 1);
+
+    let full = core.render_page(0, 96.0).unwrap();
+    let dark_pixels = full
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[0] < 180 && px[1] < 180 && px[2] < 180 && px[3] == 255)
+        .count();
+    assert!(
+        dark_pixels >= 500,
+        "expected >= 500 dark text pixels on page 0, got {dark_pixels}"
+    );
+
+    // Edit 1 + background convergence should preserve revision 1 (no early compaction).
+    let start1 = source.find("EDIT_ONE_TOKEN").unwrap();
+    let end1 = start1 + "EDIT_ONE_TOKEN".len();
+    let p1 = core
+        .apply_edit(file_id, start1, end1, "EDIT_TWO_TOKEN")
+        .unwrap();
+    source.replace_range(start1..end1, "EDIT_TWO_TOKEN");
+    assert!(p1.changed);
+    assert_eq!(p1.revision, 1);
+    assert!(!p1.compacted);
+    let bg1 = core.drive_background().unwrap();
+    assert!(!bg1.compacted, "expected rev 1 not to compact at ratio 8.0");
+    assert_eq!(bg1.revision, 1);
+    assert_eq!(count_eof_markers(core.current_pdf_bytes()), 2);
+
+    // Edit 2 + background convergence should preserve revision 2.
+    let start2 = source.find("EDIT_TWO_TOKEN").unwrap();
+    let end2 = start2 + "EDIT_TWO_TOKEN".len();
+    let p2 = core
+        .apply_edit(file_id, start2, end2, "EDIT_THREE_TOKEN")
+        .unwrap();
+    source.replace_range(start2..end2, "EDIT_THREE_TOKEN");
+    assert!(p2.changed);
+    assert_eq!(p2.revision, 2);
+    assert!(!p2.compacted);
+    let bg2 = core.drive_background().unwrap();
+    assert!(!bg2.compacted, "expected rev 2 not to compact at ratio 8.0");
+    assert_eq!(bg2.revision, 2);
+    assert_eq!(count_eof_markers(core.current_pdf_bytes()), 3);
+
+    assert_qpdf_check(core.current_pdf_bytes(), "two_page_ratio_8");
+}

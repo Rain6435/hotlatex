@@ -36,7 +36,7 @@ impl WasmHotLatexEngine {
     /// Creates a new `WasmHotLatexEngine`.
     ///
     /// Accepts an optional configuration object:
-    /// `{ pdfVersion?: "1.7" | "2.0", maxRevisions?: number, tileSizePx?: number, tileCacheBudgetMiB?: number }`.
+    /// `{ pdfVersion?: "1.7" | "2.0", maxRevisions?: number, maxDeadByteRatio?: number, tileSizePx?: number, tileCacheBudgetMiB?: number }`.
     #[wasm_bindgen(constructor)]
     pub fn new(config_js: JsValue) -> Result<WasmHotLatexEngine, JsValue> {
         let config: WasmEngineConfig = js_convert::from_optional_js(config_js, "engine config")

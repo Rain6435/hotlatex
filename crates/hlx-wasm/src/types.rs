@@ -7,13 +7,15 @@ use hlx_spatial::MatchConfidence;
 use serde::{Deserialize, Serialize};
 
 /// Optional engine and renderer configuration passed to `new WasmHotLatexEngine(config)`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WasmEngineConfig {
     /// PDF header version: `"1.7"` or `"2.0"` (defaults to `"2.0"`).
     pub pdf_version: Option<String>,
     /// Maximum incremental revisions before automatic idle compaction triggers (`0` disables).
     pub max_revisions: Option<u64>,
+    /// Maximum `dead_bytes / live_bytes` ratio before automatic idle compaction triggers (`0.0` disables).
+    pub max_dead_byte_ratio: Option<f32>,
     /// Square tile edge length in pixels (defaults to `256`).
     pub tile_size_px: Option<u32>,
     /// LRU tile cache memory budget in MiB (defaults to `128`).

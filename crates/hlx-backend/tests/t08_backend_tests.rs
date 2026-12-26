@@ -161,7 +161,7 @@ fn warm_hot_reload_latency_and_cache_hit_rate_50_pages() {
         .document
         .pages
         .iter()
-        .position(|p| page_text(p).contains("section 40 discusses"))
+        .position(|p| page_text(p).contains("Paragraph 3 of section 40"))
         .unwrap_or(39) as u32;
     let start = src.find(target_needle).expect("needle exists");
     let end = start + target_needle.len();
@@ -634,4 +634,33 @@ fn rustybuzz_shaping_applies_ligatures_and_kerning() {
         "expected kerning on `AV`: av={av} should be < a+v={}",
         a + v
     );
+}
+
+#[test]
+fn builtin_fonts_have_real_glyph_outlines_and_unicode_coverage() {
+    for slot in FontSlot::ALL {
+        let bytes = builtin_font_bytes(slot);
+        let face = ttf_parser::Face::parse(&bytes, 0)
+            .unwrap_or_else(|e| panic!("failed to parse built-in font {slot:?}: {e}"));
+        assert!(
+            face.tables().glyf.is_some(),
+            "built-in font {slot:?} must contain a TrueType glyf table"
+        );
+
+        let mut required_chars = vec!['A', 'g', '0', 'é', 'ü', 'ñ'];
+        if matches!(slot, FontSlot::SerifRegular | FontSlot::MathRegular) {
+            required_chars.extend(['α', 'π', 'Σ', '∑', '∫', '∞', '≤', '≥']);
+        }
+
+        for ch in required_chars {
+            let gid = face
+                .glyph_index(ch)
+                .unwrap_or_else(|| panic!("missing glyph for {ch:?} in {slot:?}"));
+            assert!(
+                face.glyph_bounding_box(gid).is_some(),
+                "expected non-empty outline bounding box for {ch:?} (gid={}) in {slot:?}",
+                gid.0
+            );
+        }
+    }
 }

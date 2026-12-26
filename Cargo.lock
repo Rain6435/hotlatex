@@ -848,6 +848,7 @@ dependencies = [
  "hlx-backend",
  "hlx-backend-tex",
  "hlx-pdf-inc",
+ "hlx-render",
  "hlx-scene",
  "hlx-span",
  "hlx-spatial",
