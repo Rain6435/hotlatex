@@ -8,7 +8,20 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+hlx-backend.workspace = true
+hlx-scene.workspace = true
+hlx-span.workspace = true
+hlx-vfs.workspace = true
+serde.workspace = true
 thiserror.workspace = true
+ttf-parser.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.192"
+
+[[test]]
+name = "mock_tex_worker"
+harness = false
 
 [lints]
 workspace = true
