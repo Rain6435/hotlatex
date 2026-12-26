@@ -1,27 +1,32 @@
 #![forbid(unsafe_code)]
 //! Two-speed hot-reload orchestrator for `hotlatex`.
 //!
-//! Coordinates the virtual filesystem, span index, compiler backend, scene IR, spatial index,
-//! incremental PDF session, and renderer. All fallible operations return typed [`EngineError`]
-//! values rather than panicking.
+//! Coordinates the virtual filesystem (`hlx-vfs`), span index (`hlx-span`), pluggable
+//! [`CompilerBackend`], scene IR (`hlx-scene`), spatial index (`hlx-spatial`), and incremental
+//! PDF session (`hlx-pdf-inc`). All fallible operations return typed [`EngineError`] values
+//! rather than panicking.
 
-use thiserror::Error;
+mod config;
+mod engine;
+mod error;
+mod events;
+#[cfg(not(target_arch = "wasm32"))]
+mod worker;
 
-/// Error type for high-level engine orchestration operations.
-#[derive(Debug, Error)]
-#[non_exhaustive]
-pub enum EngineError {
-    /// Placeholder variant returned while crate functionality is not yet implemented.
-    #[error("hlx-engine operation is not yet implemented")]
-    NotImplemented,
-}
+pub use crate::config::{
+    BackendKind, CompactionPolicy, DEFAULT_DEBOUNCE_MS, DEFAULT_DIRTY_RECT_PADDING_PT,
+    DEFAULT_MAX_DEAD_BYTE_RATIO, DEFAULT_MAX_REVISIONS, EngineConfig, TexWorkerConfig,
+};
+pub use crate::engine::HotLatexEngine;
+pub use crate::error::EngineError;
+pub use crate::events::{EditTicket, EngineEvent, EngineMetrics, InitialBuild};
 
-#[cfg(test)]
-mod tests {
-    use super::EngineError;
-
-    #[test]
-    fn error_display_is_non_empty() {
-        assert!(!EngineError::NotImplemented.to_string().is_empty());
-    }
-}
+pub use hlx_backend::{
+    CancelToken, CompilerBackend, Diagnostic, DiagnosticCode, RustBackendConfig, Severity,
+};
+pub use hlx_pdf_inc::{
+    DocumentMetadata, ExportConfig, ExportProfile, PdfDate, PdfVersion, RevisionPatch,
+};
+pub use hlx_scene::{ContentHash, Rect};
+pub use hlx_spatial::{ForwardLookupOptions, PdfLocation, SourceHit};
+pub use hlx_vfs::{EditSummary, FileId, FileRevision};
