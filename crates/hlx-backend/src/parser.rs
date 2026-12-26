@@ -4,22 +4,50 @@ use std::sync::Arc;
 
 use hlx_span::{ByteRange, LineIndex, SourceLocation, SpanId, SpanNodeInput, SpanTable};
 use hlx_vfs::{ContentHash, EditSummary, FileId, FileRevision};
-use tree_sitter::{InputEdit, Node, Parser, Point as TsPoint, Tree};
 
 use crate::diagnostics::{Diagnostic, DiagnosticCode, Severity};
 use crate::error::BackendError;
 
-/// Creates and configures a `tree-sitter` parser loaded with `tree-sitter-latex`.
-pub(crate) fn create_latex_parser() -> Result<Parser, BackendError> {
-    let mut parser = Parser::new();
-    let language = tree_sitter_latex::LANGUAGE;
-    parser
-        .set_language(&language.into())
-        .map_err(|err| BackendError::ParserInit(format!("failed to load latex grammar: {err}")))?;
-    Ok(parser)
+#[cfg(all(feature = "tree-sitter-parser", not(target_arch = "wasm32")))]
+type ParsedTree = tree_sitter::Tree;
+#[cfg(not(all(feature = "tree-sitter-parser", not(target_arch = "wasm32"))))]
+type ParsedTree = crate::parser_pure::PureSyntaxTree;
+
+/// Wrapper around either the native `tree-sitter-latex` parser or the zero-dependency
+/// pure-Rust LaTeX parser.
+pub(crate) struct LatexParser {
+    #[cfg(all(feature = "tree-sitter-parser", not(target_arch = "wasm32")))]
+    inner: tree_sitter::Parser,
 }
 
-/// Logical top-level block category extracted from the `tree-sitter-latex` CST.
+impl std::fmt::Debug for LatexParser {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        #[cfg(all(feature = "tree-sitter-parser", not(target_arch = "wasm32")))]
+        let kind = "tree-sitter";
+        #[cfg(not(all(feature = "tree-sitter-parser", not(target_arch = "wasm32"))))]
+        let kind = "pure-rust";
+        f.debug_struct("LatexParser").field("kind", &kind).finish()
+    }
+}
+
+/// Creates and configures the active LaTeX parser for this build configuration.
+pub(crate) fn create_latex_parser() -> Result<LatexParser, BackendError> {
+    #[cfg(all(feature = "tree-sitter-parser", not(target_arch = "wasm32")))]
+    {
+        let mut inner = tree_sitter::Parser::new();
+        let language = tree_sitter_latex::LANGUAGE;
+        inner.set_language(&language.into()).map_err(|err| {
+            BackendError::ParserInit(format!("failed to load latex grammar: {err}"))
+        })?;
+        Ok(LatexParser { inner })
+    }
+    #[cfg(not(all(feature = "tree-sitter-parser", not(target_arch = "wasm32"))))]
+    {
+        Ok(LatexParser {})
+    }
+}
+
+/// Logical top-level block category extracted from the LaTeX CST.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RawBlockKind {
     /// Preamble directive (`\documentclass`, `\usepackage`, `\title`, `\newcommand`, etc.).
@@ -76,7 +104,7 @@ pub(crate) struct ParsedFile {
     pub(crate) revision: FileRevision,
     pub(crate) content_hash: ContentHash,
     pub(crate) text: Arc<str>,
-    pub(crate) tree: Tree,
+    pub(crate) tree: ParsedTree,
     pub(crate) line_index: LineIndex,
     pub(crate) span_table: SpanTable,
     pub(crate) blocks: Vec<RawBlock>,
@@ -84,28 +112,40 @@ pub(crate) struct ParsedFile {
 }
 
 #[derive(Debug, Clone)]
-struct ExtractedBlock {
-    kind: RawBlockKind,
-    in_document_body: bool,
-    range: ByteRange,
-    content_hash: [u8; 32],
+pub(crate) struct ExtractedBlock {
+    pub(crate) kind: RawBlockKind,
+    pub(crate) in_document_body: bool,
+    pub(crate) range: ByteRange,
+    pub(crate) content_hash: [u8; 32],
 }
 
 impl ParsedFile {
     /// Performs an initial full parse and constructs the initial [`SpanTable`].
     pub(crate) fn parse_initial(
-        parser: &mut Parser,
+        parser: &mut LatexParser,
         file_id: FileId,
         revision: FileRevision,
         content_hash: ContentHash,
         text: Arc<str>,
     ) -> Result<Self, BackendError> {
-        let tree = parser.parse(text.as_ref(), None).ok_or_else(|| {
-            BackendError::ParserInit("tree-sitter returned no syntax tree".into())
-        })?;
-        let line_index = LineIndex::new(text.as_ref());
-        let extracted = extract_blocks(text.as_ref(), tree.root_node());
+        #[cfg(all(feature = "tree-sitter-parser", not(target_arch = "wasm32")))]
+        let (tree, extracted) = {
+            let tree = parser.inner.parse(text.as_ref(), None).ok_or_else(|| {
+                BackendError::ParserInit("tree-sitter returned no syntax tree".into())
+            })?;
+            let extracted = ts::extract_blocks(text.as_ref(), tree.root_node());
+            (tree, extracted)
+        };
 
+        #[cfg(not(all(feature = "tree-sitter-parser", not(target_arch = "wasm32"))))]
+        let (tree, extracted) = {
+            let _ = parser;
+            let tree = crate::parser_pure::PureSyntaxTree::parse_document(text.as_ref());
+            let extracted = tree.extract_blocks(text.as_ref());
+            (tree, extracted)
+        };
+
+        let line_index = LineIndex::new(text.as_ref());
         let line_ranges_list: Vec<Vec<ByteRange>> = extracted
             .iter()
             .map(|ext| compute_line_ranges_for_block(text.as_ref(), ext.range))
@@ -129,14 +169,21 @@ impl ParsedFile {
             blocks,
             syntax_diagnostics: Vec::new(),
         };
-        parsed.syntax_diagnostics = collect_syntax_diagnostics(&parsed);
+        #[cfg(all(feature = "tree-sitter-parser", not(target_arch = "wasm32")))]
+        {
+            parsed.syntax_diagnostics = ts::collect_syntax_diagnostics(&parsed);
+        }
+        #[cfg(not(all(feature = "tree-sitter-parser", not(target_arch = "wasm32"))))]
+        {
+            parsed.syntax_diagnostics = parsed.tree.collect_diagnostics(&parsed);
+        }
         Ok(parsed)
     }
 
     /// Incrementally re-parses this file and updates only the affected window of [`SpanTable`].
     pub(crate) fn update_incremental(
         &mut self,
-        parser: &mut Parser,
+        parser: &mut LatexParser,
         revision: FileRevision,
         content_hash: ContentHash,
         new_text: Arc<str>,
@@ -149,45 +196,79 @@ impl ParsedFile {
 
         let (old_range, new_end_byte, replacement_str) =
             compute_edit_span(self.text.as_ref(), new_text.as_ref(), edit_hint);
-
-        let start_position = byte_to_ts_point(&self.line_index, old_range.start);
-        let old_end_position = byte_to_ts_point(&self.line_index, old_range.end);
         let byte_delta = (new_text.len() as isize) - (self.text.len() as isize);
 
-        // Patch line index incrementally.
-        let line_patch_ok = self
-            .line_index
-            .apply_edit(old_range.clone(), replacement_str)
-            .is_ok();
-        if !line_patch_ok {
-            self.line_index = LineIndex::new(new_text.as_ref());
-        }
-        let new_end_position = byte_to_ts_point(&self.line_index, new_end_byte);
+        #[cfg(all(feature = "tree-sitter-parser", not(target_arch = "wasm32")))]
+        let (new_tree, extracted) = {
+            let start_position = ts::byte_to_ts_point(&self.line_index, old_range.start);
+            let old_end_position = ts::byte_to_ts_point(&self.line_index, old_range.end);
 
-        // Notify tree-sitter of the exact byte/row/col delta before re-parsing.
-        self.tree.edit(&InputEdit {
-            start_byte: old_range.start,
-            old_end_byte: old_range.end,
-            new_end_byte,
-            start_position,
-            old_end_position,
-            new_end_position,
-        });
+            // Patch line index incrementally.
+            let line_patch_ok = self
+                .line_index
+                .apply_edit(old_range.clone(), replacement_str)
+                .is_ok();
+            if !line_patch_ok {
+                self.line_index = LineIndex::new(new_text.as_ref());
+            }
+            let new_end_position = ts::byte_to_ts_point(&self.line_index, new_end_byte);
 
-        let new_tree = parser
-            .parse(new_text.as_ref(), Some(&self.tree))
-            .ok_or_else(|| {
-                BackendError::ParserInit("incremental tree-sitter parse failed".into())
-            })?;
+            // Notify tree-sitter of the exact byte/row/col delta before re-parsing.
+            self.tree.edit(&tree_sitter::InputEdit {
+                start_byte: old_range.start,
+                old_end_byte: old_range.end,
+                new_end_byte,
+                start_position,
+                old_end_position,
+                new_end_position,
+            });
 
-        let extracted = extract_blocks(new_text.as_ref(), new_tree.root_node());
+            let new_tree = parser
+                .inner
+                .parse(new_text.as_ref(), Some(&self.tree))
+                .ok_or_else(|| {
+                    BackendError::ParserInit("incremental tree-sitter parse failed".into())
+                })?;
+            let extracted = ts::extract_blocks(new_text.as_ref(), new_tree.root_node());
+            (new_tree, extracted)
+        };
+
+        #[cfg(not(all(feature = "tree-sitter-parser", not(target_arch = "wasm32"))))]
+        let (new_tree, extracted) = {
+            let _ = (parser, new_end_byte);
+            // Patch line index incrementally.
+            let line_patch_ok = self
+                .line_index
+                .apply_edit(old_range.clone(), replacement_str)
+                .is_ok();
+            if !line_patch_ok {
+                self.line_index = LineIndex::new(new_text.as_ref());
+            }
+            let new_tree = self.tree.update_incremental(
+                self.text.as_ref(),
+                new_text.as_ref(),
+                &old_range,
+                byte_delta,
+                replacement_str,
+            );
+            let extracted = new_tree.extract_blocks(new_text.as_ref());
+            (new_tree, extracted)
+        };
+
         self.sync_span_table(new_text.as_ref(), &extracted, old_range, byte_delta)?;
 
         self.revision = revision;
         self.content_hash = content_hash;
         self.text = new_text;
         self.tree = new_tree;
-        self.syntax_diagnostics = collect_syntax_diagnostics(self);
+        #[cfg(all(feature = "tree-sitter-parser", not(target_arch = "wasm32")))]
+        {
+            self.syntax_diagnostics = ts::collect_syntax_diagnostics(self);
+        }
+        #[cfg(not(all(feature = "tree-sitter-parser", not(target_arch = "wasm32"))))]
+        {
+            self.syntax_diagnostics = self.tree.collect_diagnostics(self);
+        }
         Ok(())
     }
 
@@ -480,23 +561,12 @@ fn assign_spans_from_entries(
     out
 }
 
-fn shift_usize(value: usize, delta: isize) -> Option<usize> {
+pub(crate) fn shift_usize(value: usize, delta: isize) -> Option<usize> {
     let shifted = (value as i128) + (delta as i128);
     if shifted < 0 {
         None
     } else {
         usize::try_from(shifted).ok()
-    }
-}
-
-fn byte_to_ts_point(line_index: &LineIndex, byte_offset: usize) -> TsPoint {
-    let clamped = byte_offset.min(line_index.len());
-    match line_index.offset_to_line_col(clamped) {
-        Ok(lc) => TsPoint {
-            row: lc.line as usize,
-            column: lc.col_utf8 as usize,
-        },
-        Err(_) => TsPoint { row: 0, column: 0 },
     }
 }
 
@@ -565,352 +635,10 @@ fn compute_edit_span<'a>(
     (prefix..old_end, new_end, &new_text[prefix..new_end])
 }
 
-// ---------------------------------------------------------------------------
-// CST -> RawBlock extraction
-// ---------------------------------------------------------------------------
-
-fn extract_blocks(text: &str, root: Node<'_>) -> Vec<ExtractedBlock> {
-    let mut out = Vec::new();
-    let mut has_document_env = false;
-
-    // Detect whether a `\begin{document}` exists anywhere at top-level.
-    let mut cursor = root.walk();
-    for child in root.children(&mut cursor) {
-        if is_document_environment(text, child) {
-            has_document_env = true;
-            break;
-        }
-    }
-
-    let mut in_body = !has_document_env;
-    let mut para_start: Option<usize> = None;
-    let mut para_end: usize = 0;
-
-    let flush_para =
-        |start: &mut Option<usize>, end: usize, body: bool, out: &mut Vec<ExtractedBlock>| {
-            if let Some(s) = start.take() {
-                push_trimmed_block(text, s, end, RawBlockKind::Paragraph, body, out);
-            }
-        };
-
-    let mut walker = root.walk();
-    for child in root.children(&mut walker) {
-        let kind = child.kind();
-        if kind == "line_comment" || kind == "block_comment" {
-            continue;
-        }
-
-        if is_document_environment(text, child) {
-            flush_para(&mut para_start, para_end, in_body, &mut out);
-            in_body = true;
-            extract_document_body(text, child, &mut out);
-            continue;
-        }
-
-        if kind == "text" && text_contains_block_child(text, child) {
-            let mut tw = child.walk();
-            for sub in child.children(&mut tw) {
-                let sk = sub.kind();
-                if sk == "line_comment" || sk == "block_comment" {
-                    continue;
-                }
-                if is_preamble_node(text, sub) {
-                    flush_para(&mut para_start, para_end, in_body, &mut out);
-                    push_trimmed_block(
-                        text,
-                        sub.start_byte(),
-                        sub.end_byte(),
-                        RawBlockKind::Preamble,
-                        in_body,
-                        &mut out,
-                    );
-                } else if is_standalone_command(text, sub) {
-                    flush_para(&mut para_start, para_end, in_body, &mut out);
-                    push_trimmed_block(
-                        text,
-                        sub.start_byte(),
-                        sub.end_byte(),
-                        RawBlockKind::Command,
-                        in_body,
-                        &mut out,
-                    );
-                } else if is_block_env_or_math(text, sub) {
-                    flush_para(&mut para_start, para_end, in_body, &mut out);
-                    push_trimmed_block(
-                        text,
-                        sub.start_byte(),
-                        sub.end_byte(),
-                        classify_block_node(sk),
-                        in_body,
-                        &mut out,
-                    );
-                } else {
-                    if para_start.is_some()
-                        && has_blank_line_between(text, para_end, sub.start_byte())
-                    {
-                        flush_para(&mut para_start, para_end, in_body, &mut out);
-                    }
-                    if para_start.is_none() {
-                        para_start = Some(sub.start_byte());
-                    }
-                    para_end = sub.end_byte();
-                }
-            }
-            continue;
-        }
-
-        // Handle preamble & section containers.
-        if is_section_container(kind) {
-            flush_para(&mut para_start, para_end, in_body, &mut out);
-            in_body = true;
-            extract_section_container(text, child, &mut out);
-            continue;
-        }
-
-        if is_preamble_node(text, child) {
-            flush_para(&mut para_start, para_end, in_body, &mut out);
-            push_trimmed_block(
-                text,
-                child.start_byte(),
-                child.end_byte(),
-                RawBlockKind::Preamble,
-                in_body,
-                &mut out,
-            );
-            continue;
-        }
-
-        if is_block_env_or_math(text, child) {
-            flush_para(&mut para_start, para_end, in_body, &mut out);
-            let bkind = classify_block_node(kind);
-            push_trimmed_block(
-                text,
-                child.start_byte(),
-                child.end_byte(),
-                bkind,
-                in_body,
-                &mut out,
-            );
-            continue;
-        }
-
-        if is_standalone_command(text, child) {
-            flush_para(&mut para_start, para_end, in_body, &mut out);
-            push_trimmed_block(
-                text,
-                child.start_byte(),
-                child.end_byte(),
-                RawBlockKind::Command,
-                in_body,
-                &mut out,
-            );
-            continue;
-        }
-
-        // Inline / paragraph content.
-        if let Some(prev_end) = Some(para_end)
-            && para_start.is_some()
-            && has_blank_line_between(text, prev_end, child.start_byte())
-        {
-            flush_para(&mut para_start, prev_end, in_body, &mut out);
-        }
-        if para_start.is_none() {
-            para_start = Some(child.start_byte());
-        }
-        para_end = child.end_byte();
-    }
-
-    flush_para(&mut para_start, para_end, in_body, &mut out);
-
-    // Split any recovered paragraph block that contains internal blank lines (e.g., inside ERROR nodes).
-    split_paragraphs_on_blank_lines(text, out)
-}
-
-fn extract_document_body(text: &str, doc_env: Node<'_>, out: &mut Vec<ExtractedBlock>) {
-    let mut para_start: Option<usize> = None;
-    let mut para_end: usize = 0;
-
-    let flush_para = |start: &mut Option<usize>, end: usize, out: &mut Vec<ExtractedBlock>| {
-        if let Some(s) = start.take() {
-            push_trimmed_block(text, s, end, RawBlockKind::Paragraph, true, out);
-        }
-    };
-
-    let mut walker = doc_env.walk();
-    for child in doc_env.children(&mut walker) {
-        let kind = child.kind();
-        if kind == "begin" || kind == "end" || kind == "line_comment" || kind == "block_comment" {
-            continue;
-        }
-
-        extract_body_node(text, child, &mut para_start, &mut para_end, out);
-    }
-
-    flush_para(&mut para_start, para_end, out);
-}
-
-fn extract_section_container(text: &str, sec_node: Node<'_>, out: &mut Vec<ExtractedBlock>) {
-    let mut header_start: Option<usize> = None;
-    let mut header_end: usize = sec_node.start_byte();
-    let mut header_flushed = false;
-    let mut para_start: Option<usize> = None;
-    let mut para_end: usize = 0;
-
-    let mut walker = sec_node.walk();
-    for child in sec_node.children(&mut walker) {
-        let kind = child.kind();
-
-        if !header_flushed {
-            if matches!(kind, "curly_group" | "brack_group")
-                || is_section_command_token(kind, text, child)
-            {
-                if header_start.is_none() {
-                    header_start = Some(child.start_byte());
-                }
-                header_end = child.end_byte();
-                if kind == "curly_group" {
-                    if let Some(hs) = header_start.take() {
-                        push_trimmed_block(text, hs, header_end, RawBlockKind::Heading, true, out);
-                    }
-                    header_flushed = true;
-                }
-                continue;
-            }
-            if let Some(hs) = header_start.take() {
-                push_trimmed_block(text, hs, header_end, RawBlockKind::Heading, true, out);
-            }
-            header_flushed = true;
-        }
-
-        if kind == "line_comment" || kind == "block_comment" {
-            continue;
-        }
-        extract_body_node(text, child, &mut para_start, &mut para_end, out);
-    }
-
-    if !header_flushed && let Some(hs) = header_start.take() {
-        push_trimmed_block(text, hs, header_end, RawBlockKind::Heading, true, out);
-    }
-    if let Some(s) = para_start.take() {
-        push_trimmed_block(text, s, para_end, RawBlockKind::Paragraph, true, out);
-    }
-}
-
-fn is_section_command_token(kind: &str, text: &str, node: Node<'_>) -> bool {
-    if kind == "command_name" {
-        return true;
-    }
-    let slice = node_text(text, node);
-    matches!(
-        slice,
-        "\\part"
-            | "\\part*"
-            | "\\addpart"
-            | "\\addpart*"
-            | "\\chapter"
-            | "\\chapter*"
-            | "\\addchap"
-            | "\\addchap*"
-            | "\\section"
-            | "\\section*"
-            | "\\addsec"
-            | "\\addsec*"
-            | "\\subsection"
-            | "\\subsection*"
-            | "\\subsubsection"
-            | "\\subsubsection*"
-    )
-}
-
-fn extract_body_node(
+pub(crate) fn split_paragraphs_on_blank_lines(
     text: &str,
-    child: Node<'_>,
-    para_start: &mut Option<usize>,
-    para_end: &mut usize,
-    out: &mut Vec<ExtractedBlock>,
-) {
-    let kind = child.kind();
-
-    let flush = |ps: &mut Option<usize>, pe: usize, out: &mut Vec<ExtractedBlock>| {
-        if let Some(s) = ps.take() {
-            push_trimmed_block(text, s, pe, RawBlockKind::Paragraph, true, out);
-        }
-    };
-
-    if kind == "text" && text_contains_block_child(text, child) {
-        let mut tw = child.walk();
-        for sub in child.children(&mut tw) {
-            if sub.kind() == "line_comment" || sub.kind() == "block_comment" {
-                continue;
-            }
-            extract_body_node(text, sub, para_start, para_end, out);
-        }
-        return;
-    }
-
-    if is_section_container(kind) {
-        flush(para_start, *para_end, out);
-        extract_section_container(text, child, out);
-        return;
-    }
-
-    if is_preamble_node(text, child) {
-        flush(para_start, *para_end, out);
-        push_trimmed_block(
-            text,
-            child.start_byte(),
-            child.end_byte(),
-            RawBlockKind::Preamble,
-            true,
-            out,
-        );
-        return;
-    }
-
-    if is_block_env_or_math(text, child) {
-        flush(para_start, *para_end, out);
-        let bkind = classify_block_node(kind);
-        push_trimmed_block(text, child.start_byte(), child.end_byte(), bkind, true, out);
-        return;
-    }
-
-    if is_standalone_command(text, child) {
-        flush(para_start, *para_end, out);
-        push_trimmed_block(
-            text,
-            child.start_byte(),
-            child.end_byte(),
-            RawBlockKind::Command,
-            true,
-            out,
-        );
-        return;
-    }
-
-    // Recurse into ERROR nodes that swallowed multiple paragraphs/sections when possible.
-    if kind == "ERROR" && has_blank_line_inside(text, child.start_byte(), child.end_byte()) {
-        flush(para_start, *para_end, out);
-        push_trimmed_block(
-            text,
-            child.start_byte(),
-            child.end_byte(),
-            RawBlockKind::Paragraph,
-            true,
-            out,
-        );
-        return;
-    }
-
-    if para_start.is_some() && has_blank_line_between(text, *para_end, child.start_byte()) {
-        flush(para_start, *para_end, out);
-    }
-    if para_start.is_none() {
-        *para_start = Some(child.start_byte());
-    }
-    *para_end = child.end_byte();
-}
-
-fn split_paragraphs_on_blank_lines(text: &str, blocks: Vec<ExtractedBlock>) -> Vec<ExtractedBlock> {
+    blocks: Vec<ExtractedBlock>,
+) -> Vec<ExtractedBlock> {
     let mut result = Vec::with_capacity(blocks.len());
     for block in blocks {
         if block.kind != RawBlockKind::Paragraph {
@@ -965,160 +693,7 @@ fn split_paragraphs_on_blank_lines(text: &str, blocks: Vec<ExtractedBlock>) -> V
     result
 }
 
-fn might_contain_block_cmd(slice: &str) -> bool {
-    let mut rem = slice;
-    while let Some(pos) = rem.find('\\') {
-        let after = &rem[pos + 1..];
-        let hit = matches!(
-            after.as_bytes().first().copied(),
-            Some(
-                b's' | b'c'
-                    | b'p'
-                    | b'b'
-                    | b'n'
-                    | b'm'
-                    | b't'
-                    | b'i'
-                    | b'r'
-                    | b'u'
-                    | b'd'
-                    | b'a'
-                    | b'g'
-            )
-        ) && (after.starts_with("section")
-            || after.starts_with("subsection")
-            || after.starts_with("subsubsection")
-            || after.starts_with("chapter")
-            || after.starts_with("part")
-            || after.starts_with("begin")
-            || after.starts_with("newpage")
-            || after.starts_with("clearpage")
-            || after.starts_with("pagebreak")
-            || after.starts_with("maketitle")
-            || after.starts_with("tableofcontents")
-            || after.starts_with("input")
-            || after.starts_with("include")
-            || after.starts_with("newcommand")
-            || after.starts_with("renewcommand")
-            || after.starts_with("providecommand")
-            || after.starts_with("usepackage")
-            || after.starts_with("documentclass")
-            || after.starts_with("title")
-            || after.starts_with("author")
-            || after.starts_with("date")
-            || after.starts_with("geometry"));
-        if hit {
-            return true;
-        }
-        rem = after;
-    }
-    false
-}
-
-fn text_contains_block_child(text: &str, node: Node<'_>) -> bool {
-    if !might_contain_block_cmd(node_text(text, node)) {
-        return false;
-    }
-
-    let mut w = node.walk();
-    for sub in node.children(&mut w) {
-        let sk = sub.kind();
-        if is_section_container(sk)
-            || is_preamble_node(text, sub)
-            || is_block_env_or_math(text, sub)
-            || is_standalone_command(text, sub)
-            || (sk == "text" && text_contains_block_child(text, sub))
-        {
-            return true;
-        }
-    }
-    false
-}
-
-fn is_section_container(kind: &str) -> bool {
-    matches!(
-        kind,
-        "part" | "chapter" | "section" | "subsection" | "subsubsection"
-    )
-}
-
-fn is_document_environment(text: &str, node: Node<'_>) -> bool {
-    if node.kind() != "generic_environment" {
-        return false;
-    }
-    environment_name(text, node).as_deref() == Some("document")
-}
-
-pub(crate) fn environment_name(text: &str, node: Node<'_>) -> Option<String> {
-    let begin = node.child_by_field_name("begin")?;
-    let name_group = begin.child_by_field_name("name")?;
-    let raw = node_text(text, name_group);
-    let inner = raw.trim().strip_prefix('{')?.strip_suffix('}')?;
-    Some(inner.trim().to_owned())
-}
-
-fn is_preamble_node(text: &str, node: Node<'_>) -> bool {
-    match node.kind() {
-        "class_include"
-        | "package_include"
-        | "title_declaration"
-        | "author_declaration"
-        | "new_command_definition"
-        | "old_command_definition"
-        | "let_command_definition"
-        | "environment_definition"
-        | "color_definition" => true,
-        "generic_command" => {
-            let cmd = node
-                .child_by_field_name("command")
-                .map_or("", |n| node_text(text, n));
-            matches!(cmd, "\\date" | "\\geometry")
-        }
-        _ => false,
-    }
-}
-
-fn is_block_env_or_math(text: &str, node: Node<'_>) -> bool {
-    match node.kind() {
-        "generic_environment"
-        | "math_environment"
-        | "verbatim_environment"
-        | "listing_environment"
-        | "minted_environment"
-        | "comment_environment"
-        | "displayed_equation" => true,
-        "ERROR" => {
-            let t = node_text(text, node).trim_start();
-            t.starts_with("\\begin{")
-        }
-        _ => false,
-    }
-}
-
-fn classify_block_node(kind: &str) -> RawBlockKind {
-    match kind {
-        "math_environment" | "displayed_equation" => RawBlockKind::DisplayMath,
-        _ => RawBlockKind::Environment,
-    }
-}
-
-fn is_standalone_command(text: &str, node: Node<'_>) -> bool {
-    match node.kind() {
-        "latex_include" => true,
-        "generic_command" => {
-            let cmd = node
-                .child_by_field_name("command")
-                .map_or("", |n| node_text(text, n));
-            matches!(
-                cmd,
-                "\\maketitle" | "\\tableofcontents" | "\\newpage" | "\\clearpage" | "\\pagebreak"
-            )
-        }
-        _ => false,
-    }
-}
-
-fn push_trimmed_block(
+pub(crate) fn push_trimmed_block(
     text: &str,
     raw_start: usize,
     raw_end: usize,
@@ -1182,7 +757,7 @@ fn compute_line_ranges(base_offset: usize, slice: &str) -> Vec<ByteRange> {
     ranges
 }
 
-fn has_blank_line_between(text: &str, prev_end: usize, next_start: usize) -> bool {
+pub(crate) fn has_blank_line_between(text: &str, prev_end: usize, next_start: usize) -> bool {
     if next_start <= prev_end {
         return false;
     }
@@ -1222,11 +797,7 @@ fn has_blank_line_between(text: &str, prev_end: usize, next_start: usize) -> boo
     false
 }
 
-fn has_blank_line_inside(text: &str, start: usize, end: usize) -> bool {
-    text.get(start..end).is_some_and(contains_blank_line)
-}
-
-fn contains_blank_line(slice: &str) -> bool {
+pub(crate) fn contains_blank_line(slice: &str) -> bool {
     let mut newline_count = 0usize;
     for ch in slice.chars() {
         match ch {
@@ -1245,193 +816,7 @@ fn contains_blank_line(slice: &str) -> bool {
     false
 }
 
-fn node_text<'a>(text: &'a str, node: Node<'_>) -> &'a str {
-    text.get(node.start_byte()..node.end_byte()).unwrap_or("")
-}
-
-// ---------------------------------------------------------------------------
-// Error-resilient syntax diagnostic collection
-// ---------------------------------------------------------------------------
-
-fn collect_syntax_diagnostics(parsed: &ParsedFile) -> Vec<Diagnostic> {
-    let root = parsed.tree.root_node();
-    if !root.has_error() {
-        return Vec::new();
-    }
-
-    let mut diags = Vec::new();
-    let mut reported_offsets = Vec::new();
-    visit_errors(parsed, root, &mut diags, &mut reported_offsets);
-
-    // Also scan for clearly unclosed `{` braces if tree-sitter only marked MISSING `}`.
-    scan_unclosed_braces(parsed, &mut diags, &mut reported_offsets);
-
-    diags
-}
-
-fn visit_errors(
-    parsed: &ParsedFile,
-    node: Node<'_>,
-    diags: &mut Vec<Diagnostic>,
-    reported: &mut Vec<usize>,
-) {
-    if !node.has_error() {
-        return;
-    }
-
-    if node.is_missing() {
-        let offset = node.start_byte().min(parsed.text.len());
-        if !reported.contains(&offset) {
-            reported.push(offset);
-            let kind = node.kind();
-            let (code, msg) = if kind == "}" {
-                (
-                    DiagnosticCode::UnclosedGroup,
-                    "missing closing brace `}`".to_owned(),
-                )
-            } else if kind == "end" || kind.contains("end") {
-                (
-                    DiagnosticCode::UnclosedEnvironment,
-                    format!("missing closing `{kind}`"),
-                )
-            } else {
-                (
-                    DiagnosticCode::SyntaxError,
-                    format!("missing expected token `{kind}`"),
-                )
-            };
-            diags.push(make_syntax_diagnostic(parsed, offset, code, msg));
-        }
-        return;
-    }
-
-    if node.is_error() {
-        let offset = node.start_byte().min(parsed.text.len());
-        if !reported.contains(&offset) {
-            reported.push(offset);
-            let snippet = node_text(parsed.text.as_ref(), node);
-            let (code, msg, diag_offset) =
-                classify_error_snippet(parsed.text.as_ref(), offset, snippet);
-            if !reported.contains(&diag_offset) {
-                reported.push(diag_offset);
-            }
-            diags.push(make_syntax_diagnostic(parsed, diag_offset, code, msg));
-        }
-        return;
-    }
-
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        if child.has_error() {
-            visit_errors(parsed, child, diags, reported);
-        }
-    }
-}
-
-fn classify_error_snippet(
-    text: &str,
-    start_offset: usize,
-    snippet: &str,
-) -> (DiagnosticCode, String, usize) {
-    if let Some(brace_pos) = snippet.find('{')
-        && !snippet[brace_pos..].contains('}')
-    {
-        return (
-            DiagnosticCode::UnclosedGroup,
-            "unclosed `{` brace group".to_owned(),
-            start_offset + brace_pos,
-        );
-    }
-    if snippet.contains("\\begin{") && !snippet.contains("\\end{") {
-        return (
-            DiagnosticCode::UnclosedEnvironment,
-            "unclosed LaTeX environment".to_owned(),
-            start_offset,
-        );
-    }
-    let _ = text;
-    let preview: String = snippet.chars().take(32).collect();
-    let preview = preview.replace('\n', " ");
-    (
-        DiagnosticCode::SyntaxError,
-        format!("syntax error near `{preview}`"),
-        start_offset,
-    )
-}
-
-fn scan_unclosed_braces(
-    parsed: &ParsedFile,
-    diags: &mut Vec<Diagnostic>,
-    reported: &mut Vec<usize>,
-) {
-    let text = parsed.text.as_ref();
-    let mut stack: Vec<usize> = Vec::new();
-    let mut in_comment = false;
-    let mut escaped = false;
-    let mut in_verbatim = false;
-
-    for (idx, ch) in text.char_indices() {
-        if in_comment {
-            if ch == '\n' {
-                in_comment = false;
-            }
-            continue;
-        }
-        if in_verbatim {
-            if ch == '\\' && text[idx..].starts_with("\\end{verbatim}") {
-                in_verbatim = false;
-            }
-            continue;
-        }
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match ch {
-            '\\' => {
-                if text[idx..].starts_with("\\begin{verbatim}") {
-                    in_verbatim = true;
-                } else {
-                    escaped = true;
-                }
-            }
-            '%' => in_comment = true,
-            '{' => stack.push(idx),
-            '}' => {
-                let _ = stack.pop();
-            }
-            _ => {}
-        }
-    }
-
-    for open_offset in stack {
-        // Avoid duplicating a diagnostic already reported at the exact same location.
-        if reported.contains(&open_offset) {
-            continue;
-        }
-        // Replace generic syntax errors at the same line if we found the exact `{` offset.
-        if let Ok(loc) = parsed
-            .line_index
-            .source_location(parsed.file_id, open_offset)
-        {
-            let already_unclosed_on_line = diags.iter().any(|d| {
-                d.code == DiagnosticCode::UnclosedGroup
-                    && d.location.is_some_and(|l| l.line == loc.line)
-            });
-            if !already_unclosed_on_line {
-                reported.push(open_offset);
-                diags.push(make_syntax_diagnostic(
-                    parsed,
-                    open_offset,
-                    DiagnosticCode::UnclosedGroup,
-                    "unclosed `{` brace group".to_owned(),
-                ));
-            }
-        }
-    }
-}
-
-fn make_syntax_diagnostic(
+pub(crate) fn make_syntax_diagnostic(
     parsed: &ParsedFile,
     byte_offset: usize,
     code: DiagnosticCode,
@@ -1455,4 +840,727 @@ fn make_syntax_diagnostic(
             |b| b.span_for_offset(byte_offset),
         );
     Diagnostic::new(Severity::Error, code, span, location, message, None)
+}
+
+// ---------------------------------------------------------------------------
+// CST -> RawBlock extraction
+// ---------------------------------------------------------------------------
+
+#[cfg(all(feature = "tree-sitter-parser", not(target_arch = "wasm32")))]
+mod ts {
+    use hlx_span::LineIndex;
+    use tree_sitter::{Node, Point as TsPoint};
+
+    use super::{
+        Diagnostic, DiagnosticCode, ExtractedBlock, ParsedFile, RawBlockKind, contains_blank_line,
+        has_blank_line_between, make_syntax_diagnostic, push_trimmed_block,
+        split_paragraphs_on_blank_lines,
+    };
+
+    pub(super) fn byte_to_ts_point(line_index: &LineIndex, byte_offset: usize) -> TsPoint {
+        let clamped = byte_offset.min(line_index.len());
+        match line_index.offset_to_line_col(clamped) {
+            Ok(lc) => TsPoint {
+                row: lc.line as usize,
+                column: lc.col_utf8 as usize,
+            },
+            Err(_) => TsPoint { row: 0, column: 0 },
+        }
+    }
+
+    pub(super) fn extract_blocks(text: &str, root: Node<'_>) -> Vec<ExtractedBlock> {
+        let mut out = Vec::new();
+        let mut has_document_env = false;
+
+        // Detect whether a `\begin{document}` exists anywhere at top-level.
+        let mut cursor = root.walk();
+        for child in root.children(&mut cursor) {
+            if is_document_environment(text, child) {
+                has_document_env = true;
+                break;
+            }
+        }
+
+        let mut in_body = !has_document_env;
+        let mut para_start: Option<usize> = None;
+        let mut para_end: usize = 0;
+
+        let flush_para =
+            |start: &mut Option<usize>, end: usize, body: bool, out: &mut Vec<ExtractedBlock>| {
+                if let Some(s) = start.take() {
+                    push_trimmed_block(text, s, end, RawBlockKind::Paragraph, body, out);
+                }
+            };
+
+        let mut walker = root.walk();
+        for child in root.children(&mut walker) {
+            let kind = child.kind();
+            if kind == "line_comment" || kind == "block_comment" {
+                continue;
+            }
+
+            if is_document_environment(text, child) {
+                flush_para(&mut para_start, para_end, in_body, &mut out);
+                in_body = true;
+                extract_document_body(text, child, &mut out);
+                continue;
+            }
+
+            if kind == "text" && text_contains_block_child(text, child) {
+                let mut tw = child.walk();
+                for sub in child.children(&mut tw) {
+                    let sk = sub.kind();
+                    if sk == "line_comment" || sk == "block_comment" {
+                        continue;
+                    }
+                    if is_preamble_node(text, sub) {
+                        flush_para(&mut para_start, para_end, in_body, &mut out);
+                        push_trimmed_block(
+                            text,
+                            sub.start_byte(),
+                            sub.end_byte(),
+                            RawBlockKind::Preamble,
+                            in_body,
+                            &mut out,
+                        );
+                    } else if is_standalone_command(text, sub) {
+                        flush_para(&mut para_start, para_end, in_body, &mut out);
+                        push_trimmed_block(
+                            text,
+                            sub.start_byte(),
+                            sub.end_byte(),
+                            RawBlockKind::Command,
+                            in_body,
+                            &mut out,
+                        );
+                    } else if is_block_env_or_math(text, sub) {
+                        flush_para(&mut para_start, para_end, in_body, &mut out);
+                        push_trimmed_block(
+                            text,
+                            sub.start_byte(),
+                            sub.end_byte(),
+                            classify_block_node(sk),
+                            in_body,
+                            &mut out,
+                        );
+                    } else {
+                        if para_start.is_some()
+                            && has_blank_line_between(text, para_end, sub.start_byte())
+                        {
+                            flush_para(&mut para_start, para_end, in_body, &mut out);
+                        }
+                        if para_start.is_none() {
+                            para_start = Some(sub.start_byte());
+                        }
+                        para_end = sub.end_byte();
+                    }
+                }
+                continue;
+            }
+
+            // Handle preamble & section containers.
+            if is_section_container(kind) {
+                flush_para(&mut para_start, para_end, in_body, &mut out);
+                in_body = true;
+                extract_section_container(text, child, &mut out);
+                continue;
+            }
+
+            if is_preamble_node(text, child) {
+                flush_para(&mut para_start, para_end, in_body, &mut out);
+                push_trimmed_block(
+                    text,
+                    child.start_byte(),
+                    child.end_byte(),
+                    RawBlockKind::Preamble,
+                    in_body,
+                    &mut out,
+                );
+                continue;
+            }
+
+            if is_block_env_or_math(text, child) {
+                flush_para(&mut para_start, para_end, in_body, &mut out);
+                let bkind = classify_block_node(kind);
+                push_trimmed_block(
+                    text,
+                    child.start_byte(),
+                    child.end_byte(),
+                    bkind,
+                    in_body,
+                    &mut out,
+                );
+                continue;
+            }
+
+            if is_standalone_command(text, child) {
+                flush_para(&mut para_start, para_end, in_body, &mut out);
+                push_trimmed_block(
+                    text,
+                    child.start_byte(),
+                    child.end_byte(),
+                    RawBlockKind::Command,
+                    in_body,
+                    &mut out,
+                );
+                continue;
+            }
+
+            // Inline / paragraph content.
+            if let Some(prev_end) = Some(para_end)
+                && para_start.is_some()
+                && has_blank_line_between(text, prev_end, child.start_byte())
+            {
+                flush_para(&mut para_start, prev_end, in_body, &mut out);
+            }
+            if para_start.is_none() {
+                para_start = Some(child.start_byte());
+            }
+            para_end = child.end_byte();
+        }
+
+        flush_para(&mut para_start, para_end, in_body, &mut out);
+
+        // Split any recovered paragraph block that contains internal blank lines (e.g., inside ERROR nodes).
+        split_paragraphs_on_blank_lines(text, out)
+    }
+
+    fn extract_document_body(text: &str, doc_env: Node<'_>, out: &mut Vec<ExtractedBlock>) {
+        let mut para_start: Option<usize> = None;
+        let mut para_end: usize = 0;
+
+        let flush_para = |start: &mut Option<usize>, end: usize, out: &mut Vec<ExtractedBlock>| {
+            if let Some(s) = start.take() {
+                push_trimmed_block(text, s, end, RawBlockKind::Paragraph, true, out);
+            }
+        };
+
+        let mut walker = doc_env.walk();
+        for child in doc_env.children(&mut walker) {
+            let kind = child.kind();
+            if kind == "begin" || kind == "end" || kind == "line_comment" || kind == "block_comment"
+            {
+                continue;
+            }
+
+            extract_body_node(text, child, &mut para_start, &mut para_end, out);
+        }
+
+        flush_para(&mut para_start, para_end, out);
+    }
+
+    fn extract_section_container(text: &str, sec_node: Node<'_>, out: &mut Vec<ExtractedBlock>) {
+        let mut header_start: Option<usize> = None;
+        let mut header_end: usize = sec_node.start_byte();
+        let mut header_flushed = false;
+        let mut para_start: Option<usize> = None;
+        let mut para_end: usize = 0;
+
+        let mut walker = sec_node.walk();
+        for child in sec_node.children(&mut walker) {
+            let kind = child.kind();
+
+            if !header_flushed {
+                if matches!(kind, "curly_group" | "brack_group")
+                    || is_section_command_token(kind, text, child)
+                {
+                    if header_start.is_none() {
+                        header_start = Some(child.start_byte());
+                    }
+                    header_end = child.end_byte();
+                    if kind == "curly_group" {
+                        if let Some(hs) = header_start.take() {
+                            push_trimmed_block(
+                                text,
+                                hs,
+                                header_end,
+                                RawBlockKind::Heading,
+                                true,
+                                out,
+                            );
+                        }
+                        header_flushed = true;
+                    }
+                    continue;
+                }
+                if let Some(hs) = header_start.take() {
+                    push_trimmed_block(text, hs, header_end, RawBlockKind::Heading, true, out);
+                }
+                header_flushed = true;
+            }
+
+            if kind == "line_comment" || kind == "block_comment" {
+                continue;
+            }
+            extract_body_node(text, child, &mut para_start, &mut para_end, out);
+        }
+
+        if !header_flushed && let Some(hs) = header_start.take() {
+            push_trimmed_block(text, hs, header_end, RawBlockKind::Heading, true, out);
+        }
+        if let Some(s) = para_start.take() {
+            push_trimmed_block(text, s, para_end, RawBlockKind::Paragraph, true, out);
+        }
+    }
+
+    fn is_section_command_token(kind: &str, text: &str, node: Node<'_>) -> bool {
+        if kind == "command_name" {
+            return true;
+        }
+        let slice = node_text(text, node);
+        matches!(
+            slice,
+            "\\part"
+                | "\\part*"
+                | "\\addpart"
+                | "\\addpart*"
+                | "\\chapter"
+                | "\\chapter*"
+                | "\\addchap"
+                | "\\addchap*"
+                | "\\section"
+                | "\\section*"
+                | "\\addsec"
+                | "\\addsec*"
+                | "\\subsection"
+                | "\\subsection*"
+                | "\\subsubsection"
+                | "\\subsubsection*"
+        )
+    }
+
+    fn extract_body_node(
+        text: &str,
+        child: Node<'_>,
+        para_start: &mut Option<usize>,
+        para_end: &mut usize,
+        out: &mut Vec<ExtractedBlock>,
+    ) {
+        let kind = child.kind();
+
+        let flush = |ps: &mut Option<usize>, pe: usize, out: &mut Vec<ExtractedBlock>| {
+            if let Some(s) = ps.take() {
+                push_trimmed_block(text, s, pe, RawBlockKind::Paragraph, true, out);
+            }
+        };
+
+        if kind == "text" && text_contains_block_child(text, child) {
+            let mut tw = child.walk();
+            for sub in child.children(&mut tw) {
+                if sub.kind() == "line_comment" || sub.kind() == "block_comment" {
+                    continue;
+                }
+                extract_body_node(text, sub, para_start, para_end, out);
+            }
+            return;
+        }
+
+        if is_section_container(kind) {
+            flush(para_start, *para_end, out);
+            extract_section_container(text, child, out);
+            return;
+        }
+
+        if is_preamble_node(text, child) {
+            flush(para_start, *para_end, out);
+            push_trimmed_block(
+                text,
+                child.start_byte(),
+                child.end_byte(),
+                RawBlockKind::Preamble,
+                true,
+                out,
+            );
+            return;
+        }
+
+        if is_block_env_or_math(text, child) {
+            flush(para_start, *para_end, out);
+            let bkind = classify_block_node(kind);
+            push_trimmed_block(text, child.start_byte(), child.end_byte(), bkind, true, out);
+            return;
+        }
+
+        if is_standalone_command(text, child) {
+            flush(para_start, *para_end, out);
+            push_trimmed_block(
+                text,
+                child.start_byte(),
+                child.end_byte(),
+                RawBlockKind::Command,
+                true,
+                out,
+            );
+            return;
+        }
+
+        // Recurse into ERROR nodes that swallowed multiple paragraphs/sections when possible.
+        if kind == "ERROR" && has_blank_line_inside(text, child.start_byte(), child.end_byte()) {
+            flush(para_start, *para_end, out);
+            push_trimmed_block(
+                text,
+                child.start_byte(),
+                child.end_byte(),
+                RawBlockKind::Paragraph,
+                true,
+                out,
+            );
+            return;
+        }
+
+        if para_start.is_some() && has_blank_line_between(text, *para_end, child.start_byte()) {
+            flush(para_start, *para_end, out);
+        }
+        if para_start.is_none() {
+            *para_start = Some(child.start_byte());
+        }
+        *para_end = child.end_byte();
+    }
+
+    fn might_contain_block_cmd(slice: &str) -> bool {
+        let mut rem = slice;
+        while let Some(pos) = rem.find('\\') {
+            let after = &rem[pos + 1..];
+            let hit = matches!(
+                after.as_bytes().first().copied(),
+                Some(
+                    b's' | b'c'
+                        | b'p'
+                        | b'b'
+                        | b'n'
+                        | b'm'
+                        | b't'
+                        | b'i'
+                        | b'r'
+                        | b'u'
+                        | b'd'
+                        | b'a'
+                        | b'g'
+                )
+            ) && (after.starts_with("section")
+                || after.starts_with("subsection")
+                || after.starts_with("subsubsection")
+                || after.starts_with("chapter")
+                || after.starts_with("part")
+                || after.starts_with("begin")
+                || after.starts_with("newpage")
+                || after.starts_with("clearpage")
+                || after.starts_with("pagebreak")
+                || after.starts_with("maketitle")
+                || after.starts_with("tableofcontents")
+                || after.starts_with("input")
+                || after.starts_with("include")
+                || after.starts_with("newcommand")
+                || after.starts_with("renewcommand")
+                || after.starts_with("providecommand")
+                || after.starts_with("usepackage")
+                || after.starts_with("documentclass")
+                || after.starts_with("title")
+                || after.starts_with("author")
+                || after.starts_with("date")
+                || after.starts_with("geometry"));
+            if hit {
+                return true;
+            }
+            rem = after;
+        }
+        false
+    }
+
+    fn text_contains_block_child(text: &str, node: Node<'_>) -> bool {
+        if !might_contain_block_cmd(node_text(text, node)) {
+            return false;
+        }
+
+        let mut w = node.walk();
+        for sub in node.children(&mut w) {
+            let sk = sub.kind();
+            if is_section_container(sk)
+                || is_preamble_node(text, sub)
+                || is_block_env_or_math(text, sub)
+                || is_standalone_command(text, sub)
+                || (sk == "text" && text_contains_block_child(text, sub))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn is_section_container(kind: &str) -> bool {
+        matches!(
+            kind,
+            "part" | "chapter" | "section" | "subsection" | "subsubsection"
+        )
+    }
+
+    fn is_document_environment(text: &str, node: Node<'_>) -> bool {
+        if node.kind() != "generic_environment" {
+            return false;
+        }
+        environment_name(text, node).as_deref() == Some("document")
+    }
+
+    fn environment_name(text: &str, node: Node<'_>) -> Option<String> {
+        let begin = node.child_by_field_name("begin")?;
+        let name_group = begin.child_by_field_name("name")?;
+        let raw = node_text(text, name_group);
+        let inner = raw.trim().strip_prefix('{')?.strip_suffix('}')?;
+        Some(inner.trim().to_owned())
+    }
+
+    fn is_preamble_node(text: &str, node: Node<'_>) -> bool {
+        match node.kind() {
+            "class_include"
+            | "package_include"
+            | "title_declaration"
+            | "author_declaration"
+            | "new_command_definition"
+            | "old_command_definition"
+            | "let_command_definition"
+            | "environment_definition"
+            | "color_definition" => true,
+            "generic_command" => {
+                let cmd = node
+                    .child_by_field_name("command")
+                    .map_or("", |n| node_text(text, n));
+                matches!(cmd, "\\date" | "\\geometry")
+            }
+            _ => false,
+        }
+    }
+
+    fn is_block_env_or_math(text: &str, node: Node<'_>) -> bool {
+        match node.kind() {
+            "generic_environment"
+            | "math_environment"
+            | "verbatim_environment"
+            | "listing_environment"
+            | "minted_environment"
+            | "comment_environment"
+            | "displayed_equation" => true,
+            "ERROR" => {
+                let t = node_text(text, node).trim_start();
+                t.starts_with("\\begin{")
+            }
+            _ => false,
+        }
+    }
+
+    fn classify_block_node(kind: &str) -> RawBlockKind {
+        match kind {
+            "math_environment" | "displayed_equation" => RawBlockKind::DisplayMath,
+            _ => RawBlockKind::Environment,
+        }
+    }
+
+    fn is_standalone_command(text: &str, node: Node<'_>) -> bool {
+        match node.kind() {
+            "latex_include" => true,
+            "generic_command" => {
+                let cmd = node
+                    .child_by_field_name("command")
+                    .map_or("", |n| node_text(text, n));
+                matches!(
+                    cmd,
+                    "\\maketitle"
+                        | "\\tableofcontents"
+                        | "\\newpage"
+                        | "\\clearpage"
+                        | "\\pagebreak"
+                )
+            }
+            _ => false,
+        }
+    }
+
+    fn has_blank_line_inside(text: &str, start: usize, end: usize) -> bool {
+        text.get(start..end).is_some_and(contains_blank_line)
+    }
+
+    fn node_text<'a>(text: &'a str, node: Node<'_>) -> &'a str {
+        text.get(node.start_byte()..node.end_byte()).unwrap_or("")
+    }
+
+    // ---------------------------------------------------------------------------
+    // Error-resilient syntax diagnostic collection
+    // ---------------------------------------------------------------------------
+
+    pub(super) fn collect_syntax_diagnostics(parsed: &ParsedFile) -> Vec<Diagnostic> {
+        let root = parsed.tree.root_node();
+        if !root.has_error() {
+            return Vec::new();
+        }
+
+        let mut diags = Vec::new();
+        let mut reported_offsets = Vec::new();
+        visit_errors(parsed, root, &mut diags, &mut reported_offsets);
+
+        // Also scan for clearly unclosed `{` braces if tree-sitter only marked MISSING `}`.
+        scan_unclosed_braces(parsed, &mut diags, &mut reported_offsets);
+
+        diags
+    }
+
+    fn visit_errors(
+        parsed: &ParsedFile,
+        node: Node<'_>,
+        diags: &mut Vec<Diagnostic>,
+        reported: &mut Vec<usize>,
+    ) {
+        if !node.has_error() {
+            return;
+        }
+
+        if node.is_missing() {
+            let offset = node.start_byte().min(parsed.text.len());
+            if !reported.contains(&offset) {
+                reported.push(offset);
+                let kind = node.kind();
+                let (code, msg) = if kind == "}" {
+                    (
+                        DiagnosticCode::UnclosedGroup,
+                        "missing closing brace `}`".to_owned(),
+                    )
+                } else if kind == "end" || kind.contains("end") {
+                    (
+                        DiagnosticCode::UnclosedEnvironment,
+                        format!("missing closing `{kind}`"),
+                    )
+                } else {
+                    (
+                        DiagnosticCode::SyntaxError,
+                        format!("missing expected token `{kind}`"),
+                    )
+                };
+                diags.push(make_syntax_diagnostic(parsed, offset, code, msg));
+            }
+            return;
+        }
+
+        if node.is_error() {
+            let offset = node.start_byte().min(parsed.text.len());
+            if !reported.contains(&offset) {
+                reported.push(offset);
+                let snippet = node_text(parsed.text.as_ref(), node);
+                let (code, msg, diag_offset) =
+                    classify_error_snippet(parsed.text.as_ref(), offset, snippet);
+                if !reported.contains(&diag_offset) {
+                    reported.push(diag_offset);
+                }
+                diags.push(make_syntax_diagnostic(parsed, diag_offset, code, msg));
+            }
+            return;
+        }
+
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            if child.has_error() {
+                visit_errors(parsed, child, diags, reported);
+            }
+        }
+    }
+
+    fn classify_error_snippet(
+        text: &str,
+        start_offset: usize,
+        snippet: &str,
+    ) -> (DiagnosticCode, String, usize) {
+        if let Some(brace_pos) = snippet.find('{')
+            && !snippet[brace_pos..].contains('}')
+        {
+            return (
+                DiagnosticCode::UnclosedGroup,
+                "unclosed `{` brace group".to_owned(),
+                start_offset + brace_pos,
+            );
+        }
+        if snippet.contains("\\begin{") && !snippet.contains("\\end{") {
+            return (
+                DiagnosticCode::UnclosedEnvironment,
+                "unclosed LaTeX environment".to_owned(),
+                start_offset,
+            );
+        }
+        let _ = text;
+        let preview: String = snippet.chars().take(32).collect();
+        let preview = preview.replace('\n', " ");
+        (
+            DiagnosticCode::SyntaxError,
+            format!("syntax error near `{preview}`"),
+            start_offset,
+        )
+    }
+
+    fn scan_unclosed_braces(
+        parsed: &ParsedFile,
+        diags: &mut Vec<Diagnostic>,
+        reported: &mut Vec<usize>,
+    ) {
+        let text = parsed.text.as_ref();
+        let mut stack: Vec<usize> = Vec::new();
+        let mut in_comment = false;
+        let mut escaped = false;
+        let mut in_verbatim = false;
+
+        for (idx, ch) in text.char_indices() {
+            if in_comment {
+                if ch == '\n' {
+                    in_comment = false;
+                }
+                continue;
+            }
+            if in_verbatim {
+                if ch == '\\' && text[idx..].starts_with("\\end{verbatim}") {
+                    in_verbatim = false;
+                }
+                continue;
+            }
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            match ch {
+                '\\' => {
+                    if text[idx..].starts_with("\\begin{verbatim}") {
+                        in_verbatim = true;
+                    } else {
+                        escaped = true;
+                    }
+                }
+                '%' => in_comment = true,
+                '{' => stack.push(idx),
+                '}' => {
+                    let _ = stack.pop();
+                }
+                _ => {}
+            }
+        }
+
+        for open_offset in stack {
+            // Avoid duplicating a diagnostic already reported at the exact same location.
+            if reported.contains(&open_offset) {
+                continue;
+            }
+            // Replace generic syntax errors at the same line if we found the exact `{` offset.
+            if let Ok(loc) = parsed
+                .line_index
+                .source_location(parsed.file_id, open_offset)
+            {
+                let already_unclosed_on_line = diags.iter().any(|d| {
+                    d.code == DiagnosticCode::UnclosedGroup
+                        && d.location.is_some_and(|l| l.line == loc.line)
+                });
+                if !already_unclosed_on_line {
+                    reported.push(open_offset);
+                    diags.push(make_syntax_diagnostic(
+                        parsed,
+                        open_offset,
+                        DiagnosticCode::UnclosedGroup,
+                        "unclosed `{` brace group".to_owned(),
+                    ));
+                }
+            }
+        }
+    }
 }

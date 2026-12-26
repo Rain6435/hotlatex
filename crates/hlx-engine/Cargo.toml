@@ -7,10 +7,15 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+default = ["tree-sitter-parser", "tex-bridge"]
+tree-sitter-parser = ["hlx-backend/tree-sitter-parser"]
+tex-bridge = ["dep:hlx-backend-tex"]
+
 [dependencies]
 blake3.workspace = true
-hlx-backend.workspace = true
-hlx-backend-tex.workspace = true
+hlx-backend = { workspace = true, default-features = false }
+hlx-backend-tex = { workspace = true, optional = true }
 hlx-pdf-inc.workspace = true
 hlx-scene.workspace = true
 hlx-span.workspace = true

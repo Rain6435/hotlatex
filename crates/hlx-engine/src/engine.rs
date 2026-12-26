@@ -2,12 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::{Range, RangeInclusive};
 use std::sync::{Arc, RwLock};
-use std::time::Instant;
 
 use hlx_backend::{
     BackendError, CancelToken, CompileOutput, CompilerBackend, Diagnostic, DiagnosticCode,
     FontSlot, RustIncrementalBackend, Severity, builtin_font_bytes,
 };
+#[cfg(feature = "tex-bridge")]
 use hlx_backend_tex::CheckpointedTexBackend;
 use hlx_pdf_inc::{ExportConfig, IncrementalPdfSession, RevisionPatch};
 use hlx_scene::{
@@ -20,6 +20,7 @@ use hlx_spatial::{
 };
 use hlx_vfs::{EditSummary, FileId, Vfs};
 
+use crate::clock::Clock;
 use crate::config::{BackendKind, EngineConfig};
 use crate::error::EngineError;
 use crate::events::{EditTicket, EngineEvent, EngineMetrics, InitialBuild};
@@ -96,15 +97,7 @@ impl HotLatexEngine {
     /// Creates a new [`HotLatexEngine`] with the backend selected by `config.backend_kind`.
     pub fn new(config: EngineConfig) -> Result<Self, EngineError> {
         config.validate()?;
-        let backend: Box<dyn CompilerBackend> = match &config.backend_kind {
-            BackendKind::RustIncremental => Box::new(RustIncrementalBackend::new()?),
-            BackendKind::RustIncrementalWithConfig(cfg) => {
-                Box::new(RustIncrementalBackend::with_config(cfg.clone())?)
-            }
-            BackendKind::CheckpointedTex(tex_cfg) => {
-                Box::new(CheckpointedTexBackend::new(tex_cfg.clone())?)
-            }
-        };
+        let backend = Self::create_backend(&config.backend_kind)?;
         Self::with_backend(config, backend)
     }
 
@@ -419,7 +412,7 @@ impl HotLatexEngine {
         let vfs_changes = std::mem::take(&mut self.pending_vfs_changes);
         let coalesced_count = edits.len().saturating_sub(1) as u64;
 
-        let t0 = Instant::now();
+        let t0 = Clock::now();
         let (result, sources) = {
             let backend = self.backend.as_mut().ok_or(EngineError::WorkerTerminated)?;
             for summary in &edits {
@@ -436,7 +429,7 @@ impl HotLatexEngine {
             };
             (res, srcs)
         };
-        let latency_ms = t0.elapsed().as_secs_f32() * 1000.0;
+        let latency_ms = t0.elapsed_ms_f32();
 
         self.viewport_dirty = false;
         self.apply_viewport_result(result, sources, viewport_end, coalesced_count, latency_ms)
@@ -672,13 +665,13 @@ impl HotLatexEngine {
         guard.sources = sources;
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn create_backend(kind: &BackendKind) -> Result<Box<dyn CompilerBackend>, EngineError> {
         match kind {
             BackendKind::RustIncremental => Ok(Box::new(RustIncrementalBackend::new()?)),
             BackendKind::RustIncrementalWithConfig(cfg) => {
                 Ok(Box::new(RustIncrementalBackend::with_config(cfg.clone())?))
             }
+            #[cfg(feature = "tex-bridge")]
             BackendKind::CheckpointedTex(tex_cfg) => {
                 Ok(Box::new(CheckpointedTexBackend::new(tex_cfg.clone())?))
             }

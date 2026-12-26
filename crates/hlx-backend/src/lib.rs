@@ -9,6 +9,7 @@
 //! panicking on malformed LaTeX input or missing resources.
 
 mod backend;
+mod clock;
 mod diagnostics;
 mod error;
 mod eval;
@@ -18,6 +19,8 @@ mod layout;
 mod math;
 mod paginate;
 mod parser;
+#[cfg(not(all(feature = "tree-sitter-parser", not(target_arch = "wasm32"))))]
+mod parser_pure;
 mod rust_backend;
 mod world;
 
