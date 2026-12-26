@@ -1,4 +1,5 @@
 use hlx_backend::RustBackendConfig;
+#[cfg(feature = "tex-bridge")]
 use hlx_backend_tex::TexBridgeConfig;
 use hlx_pdf_inc::PdfVersion;
 use hlx_spatial::DEFAULT_DIRTY_PADDING_PT;
@@ -6,6 +7,7 @@ use hlx_spatial::DEFAULT_DIRTY_PADDING_PT;
 use crate::error::EngineError;
 
 /// Configuration type for the checkpointed TeX/XeTeX worker backend.
+#[cfg(feature = "tex-bridge")]
 pub type TexWorkerConfig = TexBridgeConfig;
 
 /// Default maximum number of incremental revisions before idle compaction triggers.
@@ -29,6 +31,7 @@ pub enum BackendKind {
     /// Pure-Rust incremental LaTeX backend with explicit configuration.
     RustIncrementalWithConfig(RustBackendConfig),
     /// Checkpointed XeTeX/Tectonic worker backend (supported on Unix targets).
+    #[cfg(feature = "tex-bridge")]
     CheckpointedTex(TexWorkerConfig),
 }
 

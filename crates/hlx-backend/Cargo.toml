@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+default = ["tree-sitter-parser"]
+tree-sitter-parser = ["dep:tree-sitter", "dep:tree-sitter-latex"]
+
 [dependencies]
 blake3.workspace = true
 comemo.workspace = true
@@ -16,8 +20,8 @@ hlx-vfs.workspace = true
 rustybuzz.workspace = true
 serde.workspace = true
 thiserror.workspace = true
-tree-sitter.workspace = true
-tree-sitter-latex.workspace = true
+tree-sitter = { workspace = true, optional = true }
+tree-sitter-latex = { workspace = true, optional = true }
 ttf-parser.workspace = true
 
 [lints]

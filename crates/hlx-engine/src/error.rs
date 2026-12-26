@@ -1,4 +1,5 @@
 use hlx_backend::BackendError;
+#[cfg(feature = "tex-bridge")]
 use hlx_backend_tex::TexBridgeError;
 use hlx_pdf_inc::PdfError;
 use hlx_scene::SceneError;
@@ -55,6 +56,7 @@ pub enum EngineError {
     Backend(#[from] BackendError),
 
     /// Error raised while initializing the checkpointed TeX bridge backend.
+    #[cfg(feature = "tex-bridge")]
     #[error("tex bridge error: {0}")]
     TexBridge(#[from] TexBridgeError),
 }

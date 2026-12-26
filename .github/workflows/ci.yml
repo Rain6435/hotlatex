@@ -52,9 +52,13 @@ jobs:
           qpdf --version
       - name: Run workspace tests
         run: cargo test --workspace
+      - name: Run pure-Rust backend & engine tests (--no-default-features)
+        run: |
+          cargo test -p hlx-backend --no-default-features
+          cargo test -p hlx-engine --no-default-features
 
   wasm:
-    name: WASM check (core crates)
+    name: WASM check (all pure-Rust crates)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -64,7 +68,11 @@ jobs:
         with:
           key: wasm
       - name: Check core crates for wasm32-unknown-unknown
-        run: cargo check -p hlx-vfs -p hlx-span -p hlx-scene -p hlx-spatial -p hlx-pdf-inc -p hlx-render --target wasm32-unknown-unknown
+        run: |
+          cargo check --target wasm32-unknown-unknown \
+            -p hlx-vfs -p hlx-span -p hlx-scene -p hlx-spatial -p hlx-pdf-inc -p hlx-render
+          cargo check --target wasm32-unknown-unknown --no-default-features \
+            -p hlx-backend -p hlx-engine
 
   c_sdk:
     name: C ABI SDK, harness & benchmarks

@@ -1,21 +1,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::Instant;
 
 use comemo::Track;
 use hlx_scene::{DocumentScene, ResourceRegistry};
 use hlx_span::{LineIndex, SpanId, SpanTable};
 use hlx_vfs::{EditSummary, FileId, Vfs};
-use tree_sitter::Parser;
 
 use crate::backend::{CancelToken, CompileMetrics, CompileOutput, CompilerBackend};
+use crate::clock::Clock;
 use crate::diagnostics::{Diagnostic, DiagnosticCode, Severity};
 use crate::error::BackendError;
 use crate::eval::{EvalCache, evaluate_document, find_included_files};
 use crate::font::{FontSlot, FontStore};
 use crate::layout::{ParagraphStyleKey, PtQuant, StructKindKey};
 use crate::paginate::{CachedPage, layout_and_paginate};
-use crate::parser::{ParsedFile, create_latex_parser};
+use crate::parser::{LatexParser, ParsedFile, create_latex_parser};
 use crate::world::{AuxState, BackendWorld, EvalWorld};
 
 /// Configuration for [`RustIncrementalBackend`].
@@ -40,7 +39,7 @@ impl Default for RustBackendConfig {
 pub struct RustIncrementalBackend {
     config: RustBackendConfig,
     root_file: Option<FileId>,
-    parser: Parser,
+    parser: LatexParser,
     parsed_files: BTreeMap<FileId, ParsedFile>,
     dirty_files: BTreeSet<FileId>,
     pending_edits: BTreeMap<FileId, Vec<EditSummary>>,
@@ -226,12 +225,12 @@ impl RustIncrementalBackend {
         cancel.check()?;
         let root = self.root_file.ok_or(BackendError::RootNotOpened)?;
 
-        let parse_start = Instant::now();
+        let parse_start = Clock::now();
         let mut diagnostics = self.sync_dirty_files(vfs)?;
-        let parse_us = parse_start.elapsed().as_micros() as u64;
+        let parse_us = parse_start.elapsed_us();
 
         cancel.check()?;
-        let layout_start = Instant::now();
+        let layout_start = Clock::now();
 
         let eval = evaluate_document(
             root,
@@ -321,7 +320,7 @@ impl RustIncrementalBackend {
         }
 
         let updated_pages: Vec<u32> = final_updated.into_iter().collect();
-        let layout_us = layout_start.elapsed().as_micros() as u64;
+        let layout_us = layout_start.elapsed_us();
         let pages_built = final_pages.len() as u32;
         let resources_arc = Arc::new(self.resources.clone());
         let doc_pages = if stop_after_page.is_none() {

@@ -6,6 +6,7 @@
 //! PDF session (`hlx-pdf-inc`). All fallible operations return typed [`EngineError`] values
 //! rather than panicking.
 
+mod clock;
 mod config;
 mod engine;
 mod error;
@@ -13,9 +14,11 @@ mod events;
 #[cfg(not(target_arch = "wasm32"))]
 mod worker;
 
+#[cfg(feature = "tex-bridge")]
+pub use crate::config::TexWorkerConfig;
 pub use crate::config::{
     BackendKind, CompactionPolicy, DEFAULT_DEBOUNCE_MS, DEFAULT_DIRTY_RECT_PADDING_PT,
-    DEFAULT_MAX_DEAD_BYTE_RATIO, DEFAULT_MAX_REVISIONS, EngineConfig, TexWorkerConfig,
+    DEFAULT_MAX_DEAD_BYTE_RATIO, DEFAULT_MAX_REVISIONS, EngineConfig,
 };
 pub use crate::engine::HotLatexEngine;
 pub use crate::error::EngineError;
