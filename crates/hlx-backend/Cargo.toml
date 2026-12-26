@@ -8,7 +8,17 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+blake3.workspace = true
+comemo.workspace = true
+hlx-scene.workspace = true
+hlx-span.workspace = true
+hlx-vfs.workspace = true
+rustybuzz.workspace = true
+serde.workspace = true
 thiserror.workspace = true
+tree-sitter.workspace = true
+tree-sitter-latex.workspace = true
+ttf-parser.workspace = true
 
 [lints]
 workspace = true

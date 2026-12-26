@@ -1,0 +1,2101 @@
+use std::collections::BTreeMap;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+use hlx_scene::{Color, ImageFormat, ImageId, ResourceRegistry, Size};
+use hlx_span::SpanId;
+use hlx_vfs::{FileId, VfsRead};
+
+use crate::diagnostics::{Diagnostic, DiagnosticCode, Severity, suggest_command};
+use crate::font::FontSlot;
+use crate::image::{register_resolved_image, resolve_image_in_vfs};
+use crate::parser::{ParsedFile, RawBlock, RawBlockKind};
+
+/// Maximum permitted recursive `\newcommand` expansion depth.
+pub(crate) const MAX_MACRO_DEPTH: usize = 64;
+
+/// Maximum permitted `\input` / `\include` nesting depth.
+pub(crate) const MAX_INCLUDE_DEPTH: usize = 16;
+
+/// Known LaTeX packages recognized without emitting a warning.
+const KNOWN_PACKAGES: &[&str] = &[
+    "amsmath",
+    "amssymb",
+    "amsfonts",
+    "amsthm",
+    "mathtools",
+    "graphicx",
+    "hyperref",
+    "geometry",
+    "xcolor",
+    "color",
+    "fontspec",
+    "inputenc",
+    "fontenc",
+    "babel",
+    "microtype",
+    "booktabs",
+    "array",
+    "tabularx",
+    "longtable",
+    "listings",
+    "verbatim",
+    "url",
+    "float",
+    "caption",
+    "subcaption",
+    "enumitem",
+    "fancyhdr",
+    "setspace",
+    "cite",
+    "natbib",
+    "biblatex",
+    "lipsum",
+    "blindtext",
+];
+
+/// Paper, margin, typography, and metadata configuration collected from the preamble.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DocumentConfig {
+    pub(crate) page_size: Size,
+    pub(crate) margin_left: f64,
+    pub(crate) margin_right: f64,
+    pub(crate) margin_top: f64,
+    pub(crate) margin_bottom: f64,
+    pub(crate) base_font_size_pt: f32,
+    pub(crate) is_report: bool,
+    pub(crate) title: String,
+    pub(crate) author: String,
+    pub(crate) date: String,
+}
+
+impl Default for DocumentConfig {
+    fn default() -> Self {
+        Self {
+            page_size: Size::US_LETTER,
+            margin_left: 72.0,
+            margin_right: 72.0,
+            margin_top: 72.0,
+            margin_bottom: 72.0,
+            base_font_size_pt: 10.0,
+            is_report: false,
+            title: String::new(),
+            author: String::new(),
+            date: String::new(),
+        }
+    }
+}
+
+impl DocumentConfig {
+    pub(crate) fn content_width(&self) -> f64 {
+        (self.page_size.width - self.margin_left - self.margin_right).max(72.0)
+    }
+
+    pub(crate) fn content_height(&self) -> f64 {
+        (self.page_size.height - self.margin_top - self.margin_bottom).max(72.0)
+    }
+}
+
+/// User-defined macro stored inside the scoped macro environment.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct MacroDef {
+    pub(crate) name: String,
+    pub(crate) argc: u8,
+    pub(crate) default_opt: Option<String>,
+    pub(crate) body: String,
+}
+
+/// Scoped stack of macro definitions supporting `\newcommand` / `\renewcommand` / `\providecommand`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct MacroEnv {
+    scopes: Vec<BTreeMap<String, MacroDef>>,
+    /// Cheap fingerprint updated whenever any macro is added or redefined.
+    pub(crate) fingerprint: u64,
+}
+
+impl MacroEnv {
+    pub(crate) fn new() -> Self {
+        Self {
+            scopes: vec![BTreeMap::new()],
+            fingerprint: 0,
+        }
+    }
+
+    pub(crate) fn define(&mut self, def: MacroDef, force: bool, only_if_missing: bool) {
+        if only_if_missing && self.get(&def.name).is_some() {
+            return;
+        }
+        let _ = force;
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.insert(def.name.clone(), def);
+            self.recompute_fingerprint();
+        }
+    }
+
+    pub(crate) fn get(&self, name: &str) -> Option<&MacroDef> {
+        for scope in self.scopes.iter().rev() {
+            if let Some(m) = scope.get(name) {
+                return Some(m);
+            }
+        }
+        None
+    }
+
+    fn recompute_fingerprint(&mut self) {
+        let mut h = blake3::Hasher::new();
+        for scope in &self.scopes {
+            h.update(&[0xFF]);
+            for (k, v) in scope {
+                h.update(k.as_bytes());
+                h.update(&[v.argc]);
+                if let Some(d) = &v.default_opt {
+                    h.update(&[1]);
+                    h.update(d.as_bytes());
+                } else {
+                    h.update(&[0]);
+                }
+                h.update(v.body.as_bytes());
+            }
+        }
+        let digest = h.finalize();
+        let b = digest.as_bytes();
+        self.fingerprint = u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+    }
+}
+
+/// Active text formatting state attached to inline atoms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct TextStyle {
+    pub(crate) bold: bool,
+    pub(crate) italic: bool,
+    pub(crate) mono: bool,
+    pub(crate) underline: bool,
+    /// Font size scaled to tenths of a point (`100` = `10.0 pt`).
+    pub(crate) size_dp: u32,
+    /// RGBA color packed as `[r, g, b, a]`.
+    pub(crate) color: [u8; 4],
+}
+
+impl TextStyle {
+    pub(crate) fn body(base_size_pt: f32) -> Self {
+        Self {
+            bold: false,
+            italic: false,
+            mono: false,
+            underline: false,
+            size_dp: (base_size_pt * 10.0).round().max(40.0) as u32,
+            color: [0, 0, 0, 255],
+        }
+    }
+
+    pub(crate) fn size_pt(self) -> f32 {
+        (self.size_dp as f32) / 10.0
+    }
+
+    pub(crate) fn font_slot(self) -> FontSlot {
+        if self.mono {
+            FontSlot::MonoRegular
+        } else if self.bold && self.italic {
+            FontSlot::SerifBoldItalic
+        } else if self.bold {
+            FontSlot::SerifBold
+        } else if self.italic {
+            FontSlot::SerifItalic
+        } else {
+            FontSlot::SerifRegular
+        }
+    }
+
+    pub(crate) fn scene_color(self) -> Color {
+        Color::rgba8(self.color[0], self.color[1], self.color[2], self.color[3])
+    }
+}
+
+/// Inline atom inside a paragraph, list item, heading, or caption.
+///
+/// Cross-references (`Ref`, `PageRef`) stay unresolved here so `#[comemo::memoize]` layout
+/// queries `world.resolve_label(key)` directly for exact dependency tracking.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum InlineAtom {
+    /// Text run carrying its exact style and line-level `SpanId`.
+    Text {
+        text: String,
+        style: TextStyle,
+        span: SpanId,
+    },
+    /// Inline math formula (`$...$`, `\(...\)`).
+    InlineMath {
+        latex: String,
+        size_dp: u32,
+        color: [u8; 4],
+        span: SpanId,
+    },
+    /// Unresolved `\ref{key}` or `\eqref{key}`.
+    Ref {
+        key: String,
+        eqref: bool,
+        style: TextStyle,
+        span: SpanId,
+    },
+    /// Unresolved `\pageref{key}`.
+    PageRef {
+        key: String,
+        style: TextStyle,
+        span: SpanId,
+    },
+    /// Hyperlink `\href{uri}{label}` or `\url{uri}`.
+    Link {
+        uri: String,
+        label: String,
+        style: TextStyle,
+        span: SpanId,
+    },
+    /// `\footnote{...}` extracted into page footer notes during layout/pagination.
+    Footnote {
+        number: u32,
+        atoms: Vec<InlineAtom>,
+        span: SpanId,
+    },
+    /// Explicit line break (`\\` inside text).
+    LineBreak,
+}
+
+/// Paragraph content paired with its stable `SpanId` and deterministic content hash for `O(1)`
+/// memoization key comparisons.
+#[derive(Debug, Clone)]
+pub(crate) struct HashedParagraph {
+    pub(crate) span_id: SpanId,
+    pub(crate) content_hash: [u8; 32],
+    pub(crate) atoms: Arc<Vec<InlineAtom>>,
+    pub(crate) labels: Arc<Vec<LabelDef>>,
+}
+
+impl PartialEq for HashedParagraph {
+    fn eq(&self, other: &Self) -> bool {
+        self.span_id == other.span_id && self.content_hash == other.content_hash
+    }
+}
+
+impl Eq for HashedParagraph {}
+
+impl Hash for HashedParagraph {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.span_id.hash(state);
+        self.content_hash.hash(state);
+    }
+}
+
+/// `\label{key}` definition bound to an enclosing section/equation/figure number.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct LabelDef {
+    pub(crate) key: String,
+    pub(crate) section_num: String,
+}
+
+/// Horizontal alignment specifier for `tabular` columns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ColAlign {
+    Left,
+    Center,
+    Right,
+}
+
+/// Row inside a `tabular` environment.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum TableRow {
+    HLine,
+    Cells(Vec<Vec<InlineAtom>>),
+}
+
+/// Image reference resolved from `\includegraphics`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ResolvedFigureImage {
+    pub(crate) image_id: ImageId,
+    pub(crate) format: ImageFormat,
+    pub(crate) intrinsic_w_px: u32,
+    pub(crate) intrinsic_h_px: u32,
+    pub(crate) width_frac_bp: Option<u32>,
+    pub(crate) explicit_width_dp: Option<u32>,
+    pub(crate) alt_text: String,
+}
+
+/// Lowered document-level block ready for memoized layout and pagination.
+#[derive(Debug, Clone)]
+pub(crate) enum DocBlock {
+    TitleBlock {
+        title: String,
+        author: String,
+        date: String,
+        span_id: SpanId,
+        content_hash: [u8; 32],
+    },
+    Toc {
+        span_id: SpanId,
+    },
+    Heading {
+        level: u8,
+        number: String,
+        plain_title: String,
+        para: HashedParagraph,
+    },
+    Paragraph {
+        para: HashedParagraph,
+    },
+    DisplayMath {
+        latex: String,
+        numbered: bool,
+        eq_num: String,
+        span_id: SpanId,
+        content_hash: [u8; 32],
+        labels: Vec<LabelDef>,
+    },
+    List {
+        ordered: bool,
+        items: Vec<HashedParagraph>,
+    },
+    Quote {
+        para: HashedParagraph,
+    },
+    Verbatim {
+        lines: Arc<Vec<String>>,
+        span_id: SpanId,
+        content_hash: [u8; 32],
+    },
+    Tabular {
+        col_specs: Vec<ColAlign>,
+        rows: Arc<Vec<TableRow>>,
+        span_id: SpanId,
+        content_hash: [u8; 32],
+    },
+    Figure {
+        image: Option<ResolvedFigureImage>,
+        caption: Option<HashedParagraph>,
+        span_id: SpanId,
+        content_hash: [u8; 32],
+        labels: Vec<LabelDef>,
+    },
+    PageBreak,
+}
+
+impl DocBlock {
+    pub(crate) fn labels(&self) -> &[LabelDef] {
+        match self {
+            Self::Heading { para, .. } | Self::Paragraph { para } | Self::Quote { para } => {
+                &para.labels
+            }
+            Self::DisplayMath { labels, .. } | Self::Figure { labels, .. } => labels,
+            _ => &[],
+        }
+    }
+}
+
+type EvalCacheKey = (SpanId, [u8; 32], u64);
+type EvalCacheValue = (Arc<Vec<InlineAtom>>, Arc<Vec<LabelDef>>);
+
+/// Persistent cache of lowered inline paragraphs keyed by `(SpanId, content_hash, macro_fp)`.
+#[derive(Debug, Default)]
+pub(crate) struct EvalCache {
+    entries: BTreeMap<EvalCacheKey, EvalCacheValue>,
+}
+
+impl EvalCache {
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
+/// Result of lowering a full root document (including `\input`/`\include` files).
+pub(crate) struct EvalResult {
+    pub(crate) config: DocumentConfig,
+    pub(crate) blocks: Vec<DocBlock>,
+    pub(crate) diagnostics: Vec<Diagnostic>,
+}
+
+struct Counters {
+    section: u32,
+    subsection: u32,
+    subsubsection: u32,
+    equation: u32,
+    figure: u32,
+    footnote: u32,
+    last_label_num: String,
+}
+
+impl Default for Counters {
+    fn default() -> Self {
+        Self {
+            section: 0,
+            subsection: 0,
+            subsubsection: 0,
+            equation: 0,
+            figure: 0,
+            footnote: 0,
+            last_label_num: "1".to_owned(),
+        }
+    }
+}
+
+/// Evaluates the parsed root file and any included files into [`DocBlock`]s.
+pub(crate) fn evaluate_document(
+    root_file: FileId,
+    parsed_files: &BTreeMap<FileId, ParsedFile>,
+    vfs: &impl VfsRead,
+    resources: &mut ResourceRegistry,
+    cache: &mut EvalCache,
+) -> EvalResult {
+    let mut ctx = EvalCtx {
+        parsed_files,
+        vfs,
+        resources,
+        cache,
+        config: DocumentConfig::default(),
+        macros: MacroEnv::new(),
+        counters: Counters::default(),
+        blocks: Vec::new(),
+        diagnostics: Vec::new(),
+    };
+
+    ctx.eval_file(root_file, 0);
+
+    EvalResult {
+        config: ctx.config,
+        blocks: ctx.blocks,
+        diagnostics: ctx.diagnostics,
+    }
+}
+
+struct EvalCtx<'a, V: VfsRead> {
+    parsed_files: &'a BTreeMap<FileId, ParsedFile>,
+    vfs: &'a V,
+    resources: &'a mut ResourceRegistry,
+    cache: &'a mut EvalCache,
+    config: DocumentConfig,
+    macros: MacroEnv,
+    counters: Counters,
+    blocks: Vec<DocBlock>,
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl<V: VfsRead> EvalCtx<'_, V> {
+    fn eval_file(&mut self, file_id: FileId, depth: usize) {
+        if depth > MAX_INCLUDE_DEPTH {
+            self.diagnostics.push(Diagnostic::new(
+                Severity::Error,
+                DiagnosticCode::MacroRecursionLimit,
+                SpanId::DETACHED,
+                None,
+                format!("\\input/\\include nesting exceeded limit ({MAX_INCLUDE_DEPTH})"),
+                None,
+            ));
+            return;
+        }
+        let Some(parsed) = self.parsed_files.get(&file_id) else {
+            return;
+        };
+
+        // Include parser-reported syntax diagnostics for this file.
+        self.diagnostics
+            .extend(parsed.syntax_diagnostics.iter().cloned());
+
+        for block in &parsed.blocks {
+            self.eval_raw_block(parsed, block, depth);
+        }
+    }
+
+    fn eval_raw_block(&mut self, parsed: &ParsedFile, block: &RawBlock, depth: usize) {
+        let slice = parsed
+            .text
+            .get(block.range.start..block.range.end)
+            .unwrap_or("");
+
+        match block.kind {
+            RawBlockKind::Preamble => self.eval_preamble_block(parsed, block, slice),
+            RawBlockKind::Command => self.eval_command_block(parsed, block, slice, depth),
+            RawBlockKind::Heading => self.eval_heading_block(parsed, block, slice),
+            RawBlockKind::DisplayMath => self.eval_display_math_block(parsed, block, slice),
+            RawBlockKind::Environment => self.eval_environment_block(parsed, block, slice),
+            RawBlockKind::Paragraph => {
+                if !block.in_document_body {
+                    // Check for stray preamble commands inside text before \begin{document}.
+                    if slice.trim_start().starts_with("\\newcommand")
+                        || slice.trim_start().starts_with("\\renewcommand")
+                        || slice.trim_start().starts_with("\\providecommand")
+                        || slice.trim_start().starts_with("\\date")
+                        || slice.trim_start().starts_with("\\geometry")
+                        || slice.trim_start().starts_with("\\usepackage")
+                    {
+                        self.eval_preamble_block(parsed, block, slice);
+                        return;
+                    }
+                    // If the document has no preamble, still render; otherwise ignore stray comments.
+                    return;
+                }
+                self.eval_paragraph_block(parsed, block, slice);
+            }
+        }
+    }
+
+    fn eval_preamble_block(&mut self, parsed: &ParsedFile, block: &RawBlock, slice: &str) {
+        let trimmed = slice.trim();
+        if let Some(rest) = trimmed.strip_prefix("\\documentclass") {
+            let (opts, arg) = parse_opt_and_braced(rest);
+            if let Some(cls) = arg {
+                self.config.is_report = cls.trim() == "report" || cls.trim() == "book";
+            }
+            if let Some(o) = opts {
+                for opt in o.split(',') {
+                    let opt = opt.trim();
+                    match opt {
+                        "10pt" => self.config.base_font_size_pt = 10.0,
+                        "11pt" => self.config.base_font_size_pt = 11.0,
+                        "12pt" => self.config.base_font_size_pt = 12.0,
+                        "a4paper" => self.config.page_size = Size::A4,
+                        "letterpaper" => self.config.page_size = Size::US_LETTER,
+                        _ => {}
+                    }
+                }
+            }
+        } else if let Some(rest) = trimmed
+            .strip_prefix("\\usepackage")
+            .or_else(|| trimmed.strip_prefix("\\RequirePackage"))
+        {
+            let (opts, arg) = parse_opt_and_braced(rest);
+            if let Some(pkgs) = arg {
+                for pkg in pkgs.split(',') {
+                    let pkg = pkg.trim();
+                    if pkg.is_empty() {
+                        continue;
+                    }
+                    if pkg == "geometry"
+                        && let Some(o) = opts.as_deref()
+                    {
+                        apply_geometry_options(&mut self.config, o);
+                    }
+                    if !KNOWN_PACKAGES.contains(&pkg) {
+                        let loc = parsed
+                            .line_index
+                            .source_location(parsed.file_id, block.range.start)
+                            .ok();
+                        self.diagnostics.push(Diagnostic::new(
+                            Severity::Warning,
+                            DiagnosticCode::UnknownPackage,
+                            block.span_id,
+                            loc,
+                            format!("unknown package `{pkg}` ignored by pure-Rust backend"),
+                            None,
+                        ));
+                    }
+                }
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("\\geometry") {
+            let (_, arg) = parse_opt_and_braced(rest);
+            if let Some(o) = arg {
+                apply_geometry_options(&mut self.config, &o);
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("\\title") {
+            let (_, arg) = parse_opt_and_braced(rest);
+            if let Some(t) = arg {
+                self.config.title = t;
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("\\author") {
+            let (_, arg) = parse_opt_and_braced(rest);
+            if let Some(a) = arg {
+                self.config.author = a.replace("\\and", ", ");
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("\\date") {
+            let (_, arg) = parse_opt_and_braced(rest);
+            if let Some(d) = arg {
+                self.config.date = if d.trim() == "\\today" {
+                    // Deterministic placeholder (never read wall-clock time in core crates!).
+                    "2026".to_owned()
+                } else {
+                    d
+                };
+            }
+        } else if let Some(def) = parse_newcommand(trimmed) {
+            let force = trimmed.starts_with("\\renewcommand");
+            let only_missing = trimmed.starts_with("\\providecommand");
+            self.macros.define(def, force, only_missing);
+        }
+    }
+
+    fn eval_command_block(
+        &mut self,
+        parsed: &ParsedFile,
+        block: &RawBlock,
+        slice: &str,
+        depth: usize,
+    ) {
+        let trimmed = slice.trim();
+        if trimmed.starts_with("\\maketitle") {
+            let mut h = blake3::Hasher::new();
+            h.update(self.config.title.as_bytes());
+            h.update(&[0]);
+            h.update(self.config.author.as_bytes());
+            h.update(&[0]);
+            h.update(self.config.date.as_bytes());
+            let content_hash = *h.finalize().as_bytes();
+            self.blocks.push(DocBlock::TitleBlock {
+                title: self.config.title.clone(),
+                author: self.config.author.clone(),
+                date: self.config.date.clone(),
+                span_id: block.span_id,
+                content_hash,
+            });
+        } else if trimmed.starts_with("\\tableofcontents") {
+            self.blocks.push(DocBlock::Toc {
+                span_id: block.span_id,
+            });
+        } else if trimmed.starts_with("\\newpage")
+            || trimmed.starts_with("\\clearpage")
+            || trimmed.starts_with("\\pagebreak")
+        {
+            self.blocks.push(DocBlock::PageBreak);
+        } else if let Some(rest) = trimmed
+            .strip_prefix("\\input")
+            .or_else(|| trimmed.strip_prefix("\\include"))
+        {
+            let (_, arg) = parse_opt_and_braced(rest);
+            if let Some(target_path) = arg {
+                if let Some(fid) = resolve_tex_file_in_vfs(self.vfs, parsed.file_id, &target_path) {
+                    self.eval_file(fid, depth + 1);
+                } else {
+                    let loc = parsed
+                        .line_index
+                        .source_location(parsed.file_id, block.range.start)
+                        .ok();
+                    self.diagnostics.push(Diagnostic::new(
+                        Severity::Error,
+                        DiagnosticCode::MissingFile,
+                        block.span_id,
+                        loc,
+                        format!("included file `{target_path}` not found in VFS"),
+                        None,
+                    ));
+                }
+            }
+        }
+    }
+
+    fn eval_heading_block(&mut self, parsed: &ParsedFile, block: &RawBlock, slice: &str) {
+        let trimmed = slice.trim();
+        let (level, starred, rest) = if let Some(r) = trimmed.strip_prefix("\\subsubsection*") {
+            (3u8, true, r)
+        } else if let Some(r) = trimmed.strip_prefix("\\subsubsection") {
+            (3u8, false, r)
+        } else if let Some(r) = trimmed.strip_prefix("\\subsection*") {
+            (2u8, true, r)
+        } else if let Some(r) = trimmed.strip_prefix("\\subsection") {
+            (2u8, false, r)
+        } else if let Some(r) = trimmed.strip_prefix("\\section*") {
+            (1u8, true, r)
+        } else if let Some(r) = trimmed.strip_prefix("\\section") {
+            (1u8, false, r)
+        } else if let Some(r) = trimmed.strip_prefix("\\chapter*") {
+            (1u8, true, r)
+        } else if let Some(r) = trimmed.strip_prefix("\\chapter") {
+            (1u8, false, r)
+        } else {
+            (1u8, false, trimmed)
+        };
+
+        let (_, title_arg) = parse_opt_and_braced(rest);
+        let raw_title = title_arg.unwrap_or_else(|| rest.to_owned());
+
+        let number = if starred {
+            String::new()
+        } else {
+            match level {
+                1 => {
+                    self.counters.section += 1;
+                    self.counters.subsection = 0;
+                    self.counters.subsubsection = 0;
+                    format!("{}", self.counters.section)
+                }
+                2 => {
+                    self.counters.subsection += 1;
+                    self.counters.subsubsection = 0;
+                    format!("{}.{}", self.counters.section, self.counters.subsection)
+                }
+                _ => {
+                    self.counters.subsubsection += 1;
+                    format!(
+                        "{}.{}.{}",
+                        self.counters.section,
+                        self.counters.subsection,
+                        self.counters.subsubsection
+                    )
+                }
+            }
+        };
+        if !number.is_empty() {
+            self.counters.last_label_num = number.clone();
+        }
+
+        let heading_pt = match level {
+            1 => self.config.base_font_size_pt * 1.45,
+            2 => self.config.base_font_size_pt * 1.22,
+            _ => self.config.base_font_size_pt * 1.08,
+        };
+        let mut style = TextStyle::body(heading_pt);
+        style.bold = true;
+
+        let mut atoms = Vec::new();
+        let mut labels = Vec::new();
+        if !number.is_empty() {
+            atoms.push(InlineAtom::Text {
+                text: format!("{number}  "),
+                style,
+                span: block.span_id,
+            });
+        }
+        let title_offset = slice
+            .find('{')
+            .map_or(block.range.start, |p| block.range.start + p + 1);
+        self.lower_inline_text(
+            parsed,
+            block,
+            &raw_title,
+            title_offset,
+            style,
+            &mut atoms,
+            &mut labels,
+            0,
+        );
+
+        let plain_title = extract_plain_text(&atoms)
+            .strip_prefix(&format!("{number}  "))
+            .map(str::to_owned)
+            .unwrap_or_else(|| extract_plain_text(&atoms));
+
+        // Include section number in content_hash so renumbering invalidates memoized heading layout!
+        let mut h = blake3::Hasher::new();
+        h.update(&block.content_hash);
+        h.update(number.as_bytes());
+        let content_hash = *h.finalize().as_bytes();
+
+        self.blocks.push(DocBlock::Heading {
+            level,
+            number,
+            plain_title,
+            para: HashedParagraph {
+                span_id: block.span_id,
+                content_hash,
+                atoms: Arc::new(atoms),
+                labels: Arc::new(labels),
+            },
+        });
+    }
+
+    fn eval_display_math_block(&mut self, parsed: &ParsedFile, block: &RawBlock, slice: &str) {
+        let trimmed = slice.trim();
+        let (inner, numbered) = if let Some(s) = trimmed
+            .strip_prefix("$$")
+            .and_then(|r| r.strip_suffix("$$"))
+        {
+            (s.trim(), false)
+        } else if let Some(s) = trimmed
+            .strip_prefix("\\[")
+            .and_then(|r| r.strip_suffix("\\]"))
+        {
+            (s.trim(), false)
+        } else if let Some((env_name, body)) = strip_environment(trimmed) {
+            let num = matches!(env_name, "equation" | "align" | "gather" | "eqnarray");
+            (body.trim(), num)
+        } else {
+            (trimmed, false)
+        };
+
+        let eq_num = if numbered {
+            self.counters.equation += 1;
+            let s = format!("{}", self.counters.equation);
+            self.counters.last_label_num = s.clone();
+            s
+        } else {
+            String::new()
+        };
+
+        let mut labels = Vec::new();
+        for key in extract_labels_in_str(inner) {
+            labels.push(LabelDef {
+                key,
+                section_num: self.counters.last_label_num.clone(),
+            });
+        }
+        let _ = parsed;
+
+        let mut h = blake3::Hasher::new();
+        h.update(&block.content_hash);
+        h.update(eq_num.as_bytes());
+        let content_hash = *h.finalize().as_bytes();
+
+        self.blocks.push(DocBlock::DisplayMath {
+            latex: inner.to_owned(),
+            numbered,
+            eq_num,
+            span_id: block.span_id,
+            content_hash,
+            labels,
+        });
+    }
+
+    fn eval_environment_block(&mut self, parsed: &ParsedFile, block: &RawBlock, slice: &str) {
+        let trimmed = slice.trim();
+        let Some((env_name, body)) = strip_environment(trimmed) else {
+            // Unclosed or malformed environment: degrade gracefully as paragraph.
+            self.eval_paragraph_block(parsed, block, slice);
+            return;
+        };
+
+        let body_offset = trimmed
+            .find('}')
+            .map_or(block.range.start, |p| block.range.start + p + 1);
+
+        match env_name {
+            "comment" => {}
+            "verbatim" | "lstlisting" => {
+                let lines: Vec<String> =
+                    body.trim_matches('\n').lines().map(str::to_owned).collect();
+                self.blocks.push(DocBlock::Verbatim {
+                    lines: Arc::new(lines),
+                    span_id: block.span_id,
+                    content_hash: block.content_hash,
+                });
+            }
+            "quote" | "quotation" => {
+                let style = TextStyle::body(self.config.base_font_size_pt * 0.96);
+                let mut atoms = Vec::new();
+                let mut labels = Vec::new();
+                self.lower_inline_text(
+                    parsed,
+                    block,
+                    body.trim(),
+                    body_offset,
+                    style,
+                    &mut atoms,
+                    &mut labels,
+                    0,
+                );
+                self.blocks.push(DocBlock::Quote {
+                    para: HashedParagraph {
+                        span_id: block.span_id,
+                        content_hash: block.content_hash,
+                        atoms: Arc::new(atoms),
+                        labels: Arc::new(labels),
+                    },
+                });
+            }
+            "itemize" | "enumerate" => {
+                let ordered = env_name == "enumerate";
+                let style = TextStyle::body(self.config.base_font_size_pt);
+                let mut items = Vec::new();
+                let parts: Vec<&str> = body.split("\\item").collect();
+                let mut cursor = body_offset;
+                for (idx, part) in parts.iter().enumerate() {
+                    if idx == 0 {
+                        cursor += part.len() + "\\item".len();
+                        continue;
+                    }
+                    let item_text = part.trim();
+                    let mut atoms = Vec::new();
+                    let mut labels = Vec::new();
+                    self.lower_inline_text(
+                        parsed,
+                        block,
+                        item_text,
+                        cursor,
+                        style,
+                        &mut atoms,
+                        &mut labels,
+                        0,
+                    );
+                    let mut h = blake3::Hasher::new();
+                    h.update(&block.content_hash);
+                    h.update(&(idx as u32).to_le_bytes());
+                    items.push(HashedParagraph {
+                        span_id: block.span_for_offset(cursor),
+                        content_hash: *h.finalize().as_bytes(),
+                        atoms: Arc::new(atoms),
+                        labels: Arc::new(labels),
+                    });
+                    cursor += part.len() + "\\item".len();
+                }
+                self.blocks.push(DocBlock::List { ordered, items });
+            }
+            "tabular" => {
+                self.eval_tabular(parsed, block, body, body_offset);
+            }
+            "figure" => {
+                self.eval_figure(parsed, block, body, body_offset);
+            }
+            "table" => {
+                // Unwrap table float wrapper into inner tabular if present.
+                if let Some(tab_pos) = body.find("\\begin{tabular}")
+                    && let Some(end_pos) = body.find("\\end{tabular}")
+                {
+                    let tab_slice = &body[tab_pos..end_pos + "\\end{tabular}".len()];
+                    if let Some((_, tab_body)) = strip_environment(tab_slice) {
+                        self.eval_tabular(parsed, block, tab_body, body_offset + tab_pos);
+                    }
+                } else {
+                    self.eval_paragraph_block(parsed, block, body);
+                }
+            }
+            "center" => {
+                self.eval_paragraph_block(parsed, block, body);
+            }
+            "equation" | "equation*" | "align" | "align*" | "gather" | "gather*" => {
+                self.eval_display_math_block(parsed, block, trimmed);
+            }
+            _ => {
+                self.eval_paragraph_block(parsed, block, body);
+            }
+        }
+    }
+
+    fn eval_tabular(
+        &mut self,
+        parsed: &ParsedFile,
+        block: &RawBlock,
+        body: &str,
+        body_offset: usize,
+    ) {
+        let trimmed = body.trim_start();
+        let (col_spec_str, content) = if trimmed.starts_with('{') {
+            if let Some((spec, rest)) = extract_braced(trimmed) {
+                (spec, rest)
+            } else {
+                ("lll".to_owned(), trimmed)
+            }
+        } else {
+            ("lll".to_owned(), trimmed)
+        };
+
+        let col_specs: Vec<ColAlign> = col_spec_str
+            .chars()
+            .filter_map(|c| match c {
+                'l' => Some(ColAlign::Left),
+                'c' => Some(ColAlign::Center),
+                'r' => Some(ColAlign::Right),
+                _ => None,
+            })
+            .collect();
+        let col_specs = if col_specs.is_empty() {
+            vec![ColAlign::Left]
+        } else {
+            col_specs
+        };
+
+        let style = TextStyle::body(self.config.base_font_size_pt * 0.94);
+        let mut rows = Vec::new();
+        for raw_row in content.split("\\\\") {
+            let mut r = raw_row.trim();
+            while let Some(after) = r.strip_prefix("\\hline") {
+                rows.push(TableRow::HLine);
+                r = after.trim();
+            }
+            let trailing_hline = r.ends_with("\\hline");
+            if trailing_hline {
+                r = r.strip_suffix("\\hline").unwrap_or(r).trim();
+            }
+            if !r.is_empty() {
+                let mut cells = Vec::new();
+                for cell_src in r.split('&') {
+                    let mut atoms = Vec::new();
+                    let mut labels = Vec::new();
+                    self.lower_inline_text(
+                        parsed,
+                        block,
+                        cell_src.trim(),
+                        body_offset,
+                        style,
+                        &mut atoms,
+                        &mut labels,
+                        0,
+                    );
+                    cells.push(atoms);
+                }
+                rows.push(TableRow::Cells(cells));
+            }
+            if trailing_hline {
+                rows.push(TableRow::HLine);
+            }
+        }
+
+        self.blocks.push(DocBlock::Tabular {
+            col_specs,
+            rows: Arc::new(rows),
+            span_id: block.span_id,
+            content_hash: block.content_hash,
+        });
+    }
+
+    fn eval_figure(
+        &mut self,
+        parsed: &ParsedFile,
+        block: &RawBlock,
+        body: &str,
+        body_offset: usize,
+    ) {
+        self.counters.figure += 1;
+        let fig_num = format!("{}", self.counters.figure);
+        self.counters.last_label_num = fig_num.clone();
+
+        let mut image: Option<ResolvedFigureImage> = None;
+        let mut caption_text: Option<String> = None;
+        let mut labels = Vec::new();
+
+        if let Some(pos) = body.find("\\includegraphics") {
+            let after = &body[pos + "\\includegraphics".len()..];
+            let (opts, arg) = parse_opt_and_braced(after);
+            if let Some(img_path) = arg {
+                if let Some((_fid, fmt, w_px, h_px, hash)) =
+                    resolve_image_in_vfs(self.vfs, parsed.file_id, &img_path)
+                {
+                    if let Some(image_id) =
+                        register_resolved_image(self.resources, fmt, w_px, h_px, hash)
+                    {
+                        let (width_frac_bp, explicit_width_dp) =
+                            opts.as_deref().map_or((None, None), parse_graphics_width);
+                        image = Some(ResolvedFigureImage {
+                            image_id,
+                            format: fmt,
+                            intrinsic_w_px: w_px,
+                            intrinsic_h_px: h_px,
+                            width_frac_bp,
+                            explicit_width_dp,
+                            alt_text: img_path,
+                        });
+                    }
+                } else {
+                    let loc = parsed
+                        .line_index
+                        .source_location(parsed.file_id, body_offset + pos)
+                        .ok();
+                    self.diagnostics.push(Diagnostic::new(
+                        Severity::Warning,
+                        DiagnosticCode::MissingImage,
+                        block.span_for_offset(body_offset + pos),
+                        loc,
+                        format!("image `{img_path}` not found or unsupported format"),
+                        None,
+                    ));
+                }
+            }
+        }
+
+        if let Some(pos) = body.find("\\caption") {
+            let after = &body[pos + "\\caption".len()..];
+            let (_, arg) = parse_opt_and_braced(after);
+            caption_text = arg;
+        }
+
+        for key in extract_labels_in_str(body) {
+            labels.push(LabelDef {
+                key,
+                section_num: fig_num.clone(),
+            });
+        }
+
+        let caption = caption_text.map(|cap| {
+            let style = TextStyle::body(self.config.base_font_size_pt * 0.92);
+            let mut atoms = Vec::new();
+            let mut cap_labels = Vec::new();
+            atoms.push(InlineAtom::Text {
+                text: format!("Figure {fig_num}: "),
+                style: TextStyle {
+                    bold: true,
+                    ..style
+                },
+                span: block.span_id,
+            });
+            self.lower_inline_text(
+                parsed,
+                block,
+                &cap,
+                body_offset,
+                style,
+                &mut atoms,
+                &mut cap_labels,
+                0,
+            );
+            HashedParagraph {
+                span_id: block.span_id,
+                content_hash: block.content_hash,
+                atoms: Arc::new(atoms),
+                labels: Arc::new(cap_labels),
+            }
+        });
+
+        self.blocks.push(DocBlock::Figure {
+            image,
+            caption,
+            span_id: block.span_id,
+            content_hash: block.content_hash,
+            labels,
+        });
+    }
+
+    fn eval_paragraph_block(&mut self, parsed: &ParsedFile, block: &RawBlock, slice: &str) {
+        let style = TextStyle::body(self.config.base_font_size_pt);
+        let cache_key = (block.span_id, block.content_hash, self.macros.fingerprint);
+
+        // Reuse lowered atoms if paragraph text and active macro environment are unchanged
+        // and the paragraph contains no stateful `\footnote` counter increments.
+        if !slice.contains("\\footnote")
+            && !slice.contains("\\newcommand")
+            && !slice.contains("\\renewcommand")
+            && !slice.contains("\\providecommand")
+            && let Some((cached_atoms, cached_labels)) = self.cache.entries.get(&cache_key)
+        {
+            self.blocks.push(DocBlock::Paragraph {
+                para: HashedParagraph {
+                    span_id: block.span_id,
+                    content_hash: block.content_hash,
+                    atoms: Arc::clone(cached_atoms),
+                    labels: Arc::clone(cached_labels),
+                },
+            });
+            return;
+        }
+
+        let mut atoms = Vec::new();
+        let mut labels = Vec::new();
+        self.lower_inline_text(
+            parsed,
+            block,
+            slice,
+            block.range.start,
+            style,
+            &mut atoms,
+            &mut labels,
+            0,
+        );
+
+        let atoms_arc = Arc::new(atoms);
+        let labels_arc = Arc::new(labels);
+        if !slice.contains("\\footnote") {
+            self.cache
+                .entries
+                .insert(cache_key, (Arc::clone(&atoms_arc), Arc::clone(&labels_arc)));
+        }
+
+        self.blocks.push(DocBlock::Paragraph {
+            para: HashedParagraph {
+                span_id: block.span_id,
+                content_hash: block.content_hash,
+                atoms: atoms_arc,
+                labels: labels_arc,
+            },
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_inline_text(
+        &mut self,
+        parsed: &ParsedFile,
+        block: &RawBlock,
+        src: &str,
+        base_offset: usize,
+        initial_style: TextStyle,
+        atoms: &mut Vec<InlineAtom>,
+        labels: &mut Vec<LabelDef>,
+        macro_depth: usize,
+    ) {
+        let mut style_stack: Vec<TextStyle> = vec![initial_style];
+        let mut cur_style = initial_style;
+        let mut pos = 0usize;
+        let mut text_buf = String::new();
+        let mut buf_span = block.span_for_offset(base_offset);
+
+        let flush =
+            |buf: &mut String, span: SpanId, style: TextStyle, out: &mut Vec<InlineAtom>| {
+                if !buf.is_empty() {
+                    out.push(InlineAtom::Text {
+                        text: std::mem::take(buf),
+                        style,
+                        span,
+                    });
+                }
+            };
+
+        while pos < src.len() {
+            let Some(rest) = src.get(pos..) else {
+                break;
+            };
+            let Some(ch) = rest.chars().next() else {
+                break;
+            };
+            let abs_off = base_offset + pos;
+
+            match ch {
+                '%' => {
+                    // Line comment: skip until newline.
+                    if let Some(nl) = rest.find('\n') {
+                        pos += nl + 1;
+                    } else {
+                        break;
+                    }
+                }
+                '\n' => {
+                    // Flush at newline boundaries so each line carries its exact child SpanId!
+                    if !text_buf.is_empty() {
+                        if !text_buf.ends_with(' ') {
+                            text_buf.push(' ');
+                        }
+                        flush(&mut text_buf, buf_span, cur_style, atoms);
+                    }
+                    pos += 1;
+                    buf_span = block.span_for_offset(base_offset + pos);
+                }
+                '\r' => {
+                    pos += 1;
+                }
+                '$' => {
+                    flush(&mut text_buf, buf_span, cur_style, atoms);
+                    let math_span = block.span_for_offset(abs_off);
+                    if let Some(after) = rest.strip_prefix("$$") {
+                        if let Some(end) = after.find("$$") {
+                            atoms.push(InlineAtom::InlineMath {
+                                latex: after[..end].trim().to_owned(),
+                                size_dp: cur_style.size_dp,
+                                color: cur_style.color,
+                                span: math_span,
+                            });
+                            pos += 2 + end + 2;
+                        } else {
+                            atoms.push(InlineAtom::InlineMath {
+                                latex: after.trim().to_owned(),
+                                size_dp: cur_style.size_dp,
+                                color: cur_style.color,
+                                span: math_span,
+                            });
+                            pos = src.len();
+                        }
+                    } else {
+                        let after = &rest[1..];
+                        if let Some(end) = find_unescaped_char(after, '$') {
+                            atoms.push(InlineAtom::InlineMath {
+                                latex: after[..end].trim().to_owned(),
+                                size_dp: cur_style.size_dp,
+                                color: cur_style.color,
+                                span: math_span,
+                            });
+                            pos += 1 + end + 1;
+                        } else {
+                            atoms.push(InlineAtom::InlineMath {
+                                latex: after.trim().to_owned(),
+                                size_dp: cur_style.size_dp,
+                                color: cur_style.color,
+                                span: math_span,
+                            });
+                            pos = src.len();
+                        }
+                    }
+                    buf_span = block.span_for_offset(base_offset + pos);
+                }
+                '{' => {
+                    flush(&mut text_buf, buf_span, cur_style, atoms);
+                    style_stack.push(cur_style);
+                    pos += 1;
+                    buf_span = block.span_for_offset(base_offset + pos);
+                }
+                '}' => {
+                    flush(&mut text_buf, buf_span, cur_style, atoms);
+                    if style_stack.len() > 1 {
+                        style_stack.pop();
+                        cur_style = style_stack.last().copied().unwrap_or(initial_style);
+                    }
+                    pos += 1;
+                    buf_span = block.span_for_offset(base_offset + pos);
+                }
+                '~' => {
+                    text_buf.push('\u{00A0}');
+                    pos += 1;
+                }
+                '\\' => {
+                    flush(&mut text_buf, buf_span, cur_style, atoms);
+                    let cmd_span = block.span_for_offset(abs_off);
+                    let after_bs = &rest[1..];
+                    let Some(first) = after_bs.chars().next() else {
+                        pos += 1;
+                        continue;
+                    };
+
+                    // Escaped single characters & inline math \( ... \).
+                    if first == '(' {
+                        let inner_start = &after_bs[1..];
+                        if let Some(end) = inner_start.find("\\)") {
+                            atoms.push(InlineAtom::InlineMath {
+                                latex: inner_start[..end].trim().to_owned(),
+                                size_dp: cur_style.size_dp,
+                                color: cur_style.color,
+                                span: cmd_span,
+                            });
+                            pos += 2 + end + 2;
+                        } else {
+                            pos += 2;
+                        }
+                        buf_span = block.span_for_offset(base_offset + pos);
+                        continue;
+                    }
+                    if first == '\\' {
+                        atoms.push(InlineAtom::LineBreak);
+                        pos += 2;
+                        buf_span = block.span_for_offset(base_offset + pos);
+                        continue;
+                    }
+                    if !first.is_ascii_alphabetic() {
+                        match first {
+                            '{' | '}' | '$' | '%' | '&' | '#' | '_' => text_buf.push(first),
+                            ' ' | ',' | ';' | ':' => text_buf.push(' '),
+                            _ => {}
+                        }
+                        pos += 1 + first.len_utf8();
+                        continue;
+                    }
+
+                    let cmd_len = after_bs
+                        .char_indices()
+                        .take_while(|&(_, c)| c.is_ascii_alphabetic())
+                        .last()
+                        .map_or(0, |(i, c)| i + c.len_utf8());
+                    let cmd = &after_bs[..cmd_len];
+                    let mut next_pos = pos + 1 + cmd_len;
+                    if src.get(next_pos..).is_some_and(|s| s.starts_with('*')) {
+                        next_pos += 1;
+                    }
+                    let cmd_rest = src.get(next_pos..).unwrap_or("");
+
+                    // Inline macro expansion with recursion guard.
+                    if let Some(mdef) = self.macros.get(cmd).cloned() {
+                        if macro_depth >= MAX_MACRO_DEPTH {
+                            let loc = parsed
+                                .line_index
+                                .source_location(parsed.file_id, abs_off)
+                                .ok();
+                            self.diagnostics.push(Diagnostic::new(
+                                Severity::Error,
+                                DiagnosticCode::MacroRecursionLimit,
+                                cmd_span,
+                                loc,
+                                format!(
+                                    "macro `\\{cmd}` exceeded maximum recursion depth ({MAX_MACRO_DEPTH})"
+                                ),
+                                None,
+                            ));
+                            pos = next_pos;
+                            continue;
+                        }
+                        let (expanded, consumed) = expand_macro(&mdef, cmd_rest);
+                        self.lower_inline_text(
+                            parsed,
+                            block,
+                            &expanded,
+                            abs_off,
+                            cur_style,
+                            atoms,
+                            labels,
+                            macro_depth + 1,
+                        );
+                        pos = next_pos + consumed;
+                        buf_span = block.span_for_offset(base_offset + pos);
+                        continue;
+                    }
+
+                    match cmd {
+                        "textbf" => {
+                            let (arg, consumed) = take_braced_or_recover(cmd_rest);
+                            let mut st = cur_style;
+                            st.bold = true;
+                            let arg_off = abs_off + 1 + cmd_len + 1;
+                            self.lower_inline_text(
+                                parsed,
+                                block,
+                                &arg,
+                                arg_off,
+                                st,
+                                atoms,
+                                labels,
+                                macro_depth,
+                            );
+                            pos = next_pos + consumed;
+                        }
+                        "textit" | "emph" => {
+                            let (arg, consumed) = take_braced_or_recover(cmd_rest);
+                            let mut st = cur_style;
+                            st.italic = !st.italic;
+                            let arg_off = abs_off + 1 + cmd_len + 1;
+                            self.lower_inline_text(
+                                parsed,
+                                block,
+                                &arg,
+                                arg_off,
+                                st,
+                                atoms,
+                                labels,
+                                macro_depth,
+                            );
+                            pos = next_pos + consumed;
+                        }
+                        "texttt" => {
+                            let (arg, consumed) = take_braced_or_recover(cmd_rest);
+                            let mut st = cur_style;
+                            st.mono = true;
+                            let arg_off = abs_off + 1 + cmd_len + 1;
+                            self.lower_inline_text(
+                                parsed,
+                                block,
+                                &arg,
+                                arg_off,
+                                st,
+                                atoms,
+                                labels,
+                                macro_depth,
+                            );
+                            pos = next_pos + consumed;
+                        }
+                        "underline" => {
+                            let (arg, consumed) = take_braced_or_recover(cmd_rest);
+                            let mut st = cur_style;
+                            st.underline = true;
+                            let arg_off = abs_off + 1 + cmd_len + 1;
+                            self.lower_inline_text(
+                                parsed,
+                                block,
+                                &arg,
+                                arg_off,
+                                st,
+                                atoms,
+                                labels,
+                                macro_depth,
+                            );
+                            pos = next_pos + consumed;
+                        }
+                        "textrm" | "text" | "textsf" | "textsc" => {
+                            let (arg, consumed) = take_braced_or_recover(cmd_rest);
+                            let arg_off = abs_off + 1 + cmd_len + 1;
+                            self.lower_inline_text(
+                                parsed,
+                                block,
+                                &arg,
+                                arg_off,
+                                cur_style,
+                                atoms,
+                                labels,
+                                macro_depth,
+                            );
+                            pos = next_pos + consumed;
+                        }
+                        "textcolor" => {
+                            let (col_name, c1) = take_braced_or_recover(cmd_rest);
+                            let after_col = cmd_rest.get(c1..).unwrap_or("");
+                            let (arg, c2) = take_braced_or_recover(after_col);
+                            let mut st = cur_style;
+                            st.color = parse_named_color(&col_name);
+                            let arg_off = abs_off + 1 + cmd_len + c1 + 1;
+                            self.lower_inline_text(
+                                parsed,
+                                block,
+                                &arg,
+                                arg_off,
+                                st,
+                                atoms,
+                                labels,
+                                macro_depth,
+                            );
+                            pos = next_pos + c1 + c2;
+                        }
+                        "color" => {
+                            let (col_name, c1) = take_braced_or_recover(cmd_rest);
+                            cur_style.color = parse_named_color(&col_name);
+                            pos = next_pos + c1;
+                        }
+                        "tiny" | "scriptsize" | "footnotesize" | "small" | "normalsize"
+                        | "large" | "Large" | "LARGE" | "huge" | "Huge" => {
+                            let factor = font_size_factor(cmd);
+                            let new_dp = (self.config.base_font_size_pt * factor * 10.0)
+                                .round()
+                                .max(40.0) as u32;
+                            cur_style.size_dp = new_dp;
+                            pos = skip_ws_bytes(src, next_pos);
+                        }
+                        "label" => {
+                            let (key, consumed) = take_braced_or_recover(cmd_rest);
+                            let key = key.trim().to_owned();
+                            if !key.is_empty() {
+                                labels.push(LabelDef {
+                                    key,
+                                    section_num: self.counters.last_label_num.clone(),
+                                });
+                            }
+                            pos = next_pos + consumed;
+                        }
+                        "ref" | "eqref" => {
+                            let (key, consumed) = take_braced_or_recover(cmd_rest);
+                            atoms.push(InlineAtom::Ref {
+                                key: key.trim().to_owned(),
+                                eqref: cmd == "eqref",
+                                style: cur_style,
+                                span: cmd_span,
+                            });
+                            pos = next_pos + consumed;
+                        }
+                        "pageref" => {
+                            let (key, consumed) = take_braced_or_recover(cmd_rest);
+                            atoms.push(InlineAtom::PageRef {
+                                key: key.trim().to_owned(),
+                                style: cur_style,
+                                span: cmd_span,
+                            });
+                            pos = next_pos + consumed;
+                        }
+                        "href" => {
+                            let (uri, c1) = take_braced_or_recover(cmd_rest);
+                            let after_uri = cmd_rest.get(c1..).unwrap_or("");
+                            let (label, c2) = take_braced_or_recover(after_uri);
+                            let mut link_style = cur_style;
+                            link_style.color = [0, 74, 173, 255];
+                            link_style.underline = true;
+                            atoms.push(InlineAtom::Link {
+                                uri: uri.trim().to_owned(),
+                                label,
+                                style: link_style,
+                                span: cmd_span,
+                            });
+                            pos = next_pos + c1 + c2;
+                        }
+                        "url" => {
+                            let (uri, consumed) = take_braced_or_recover(cmd_rest);
+                            let mut link_style = cur_style;
+                            link_style.mono = true;
+                            link_style.color = [0, 74, 173, 255];
+                            atoms.push(InlineAtom::Link {
+                                uri: uri.trim().to_owned(),
+                                label: uri.trim().to_owned(),
+                                style: link_style,
+                                span: cmd_span,
+                            });
+                            pos = next_pos + consumed;
+                        }
+                        "footnote" => {
+                            let (body, consumed) = take_braced_or_recover(cmd_rest);
+                            self.counters.footnote += 1;
+                            let num = self.counters.footnote;
+                            let mut fn_atoms = Vec::new();
+                            let mut fn_labels = Vec::new();
+                            let fn_style = TextStyle::body(self.config.base_font_size_pt * 0.8);
+                            self.lower_inline_text(
+                                parsed,
+                                block,
+                                &body,
+                                abs_off + 1 + cmd_len + 1,
+                                fn_style,
+                                &mut fn_atoms,
+                                &mut fn_labels,
+                                macro_depth,
+                            );
+                            labels.extend(fn_labels);
+                            atoms.push(InlineAtom::Footnote {
+                                number: num,
+                                atoms: fn_atoms,
+                                span: cmd_span,
+                            });
+                            pos = next_pos + consumed;
+                        }
+                        "noindent" | "centering" | "par" | "vspace" | "hspace" => {
+                            if matches!(cmd, "vspace" | "hspace") {
+                                let (_, c1) = take_braced_or_recover(cmd_rest);
+                                pos = next_pos + c1;
+                            } else {
+                                pos = next_pos;
+                            }
+                        }
+                        "newcommand" | "renewcommand" | "providecommand" => {
+                            let full = src.get(pos..).unwrap_or("");
+                            if let Some(def) = parse_newcommand(full) {
+                                let force = cmd == "renewcommand";
+                                let only_missing = cmd == "providecommand";
+                                self.macros.define(def, force, only_missing);
+                            }
+                            pos = src.len();
+                        }
+                        "quad" => {
+                            text_buf.push_str("  ");
+                            pos = next_pos;
+                        }
+                        "qquad" => {
+                            text_buf.push_str("    ");
+                            pos = next_pos;
+                        }
+                        "LaTeX" => {
+                            text_buf.push_str("LaTeX");
+                            pos = next_pos;
+                        }
+                        "TeX" => {
+                            text_buf.push_str("TeX");
+                            pos = next_pos;
+                        }
+                        "today" => {
+                            text_buf.push_str("2026");
+                            pos = next_pos;
+                        }
+                        _ => {
+                            let loc = parsed
+                                .line_index
+                                .source_location(parsed.file_id, abs_off)
+                                .ok();
+                            let suggestion = suggest_command(cmd);
+                            self.diagnostics.push(Diagnostic::new(
+                                Severity::Warning,
+                                DiagnosticCode::UnknownCommand,
+                                cmd_span,
+                                loc,
+                                format!("unknown command `\\{cmd}`"),
+                                suggestion,
+                            ));
+                            // Gracefully consume braced arg text if present so surrounding text renders.
+                            if cmd_rest.trim_start().starts_with('{') {
+                                let (arg, consumed) = take_braced_or_recover(cmd_rest);
+                                let arg_off = abs_off + 1 + cmd_len + 1;
+                                self.lower_inline_text(
+                                    parsed,
+                                    block,
+                                    &arg,
+                                    arg_off,
+                                    cur_style,
+                                    atoms,
+                                    labels,
+                                    macro_depth,
+                                );
+                                pos = next_pos + consumed;
+                            } else {
+                                pos = next_pos;
+                            }
+                        }
+                    }
+                    buf_span = block.span_for_offset(base_offset + pos);
+                }
+                ' ' | '\t' => {
+                    if !text_buf.ends_with(' ') {
+                        text_buf.push(' ');
+                    }
+                    pos += ch.len_utf8();
+                }
+                _ => {
+                    if text_buf.is_empty() {
+                        buf_span = block.span_for_offset(abs_off);
+                    }
+                    text_buf.push(ch);
+                    pos += ch.len_utf8();
+                }
+            }
+        }
+
+        flush(&mut text_buf, buf_span, cur_style, atoms);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Parsing helpers
+// ---------------------------------------------------------------------------
+
+fn resolve_tex_file_in_vfs(
+    vfs: &impl VfsRead,
+    base_file: FileId,
+    raw_path: &str,
+) -> Option<FileId> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let base_dir = vfs
+        .path(base_file)
+        .ok()
+        .and_then(|p| p.rsplit_once('/').map(|(d, _)| d))
+        .unwrap_or("");
+    let candidates = if trimmed.starts_with('/') || base_dir.is_empty() {
+        vec![trimmed.to_owned(), format!("{trimmed}.tex")]
+    } else {
+        vec![
+            format!("{base_dir}/{trimmed}"),
+            format!("{base_dir}/{trimmed}.tex"),
+            trimmed.to_owned(),
+            format!("{trimmed}.tex"),
+        ]
+    };
+    for c in candidates {
+        if let Ok(Some(fid)) = vfs.file_id(&c) {
+            return Some(fid);
+        }
+    }
+    None
+}
+
+/// Discovers `\input{...}` and `\include{...}` targets inside a parsed file so the backend can
+/// ensure they are parsed before evaluation.
+pub(crate) fn find_included_files(parsed: &ParsedFile, vfs: &impl VfsRead) -> Vec<FileId> {
+    let mut out = Vec::new();
+    for block in &parsed.blocks {
+        if block.kind != RawBlockKind::Command {
+            continue;
+        }
+        let slice = parsed
+            .text
+            .get(block.range.start..block.range.end)
+            .unwrap_or("")
+            .trim();
+        if let Some(rest) = slice
+            .strip_prefix("\\input")
+            .or_else(|| slice.strip_prefix("\\include"))
+        {
+            let (_, arg) = parse_opt_and_braced(rest);
+            if let Some(path) = arg
+                && let Some(fid) = resolve_tex_file_in_vfs(vfs, parsed.file_id, &path)
+            {
+                out.push(fid);
+            }
+        }
+    }
+    out
+}
+
+fn parse_opt_and_braced(src: &str) -> (Option<String>, Option<String>) {
+    let mut s = src.trim_start();
+    let mut opt = None;
+    if s.starts_with('[')
+        && let Some(end) = s.find(']')
+    {
+        opt = Some(s[1..end].to_owned());
+        s = s[end + 1..].trim_start();
+    }
+    let arg = if s.starts_with('{') {
+        extract_braced(s).map(|(a, _)| a)
+    } else {
+        None
+    };
+    (opt, arg)
+}
+
+fn extract_braced(src: &str) -> Option<(String, &str)> {
+    if !src.starts_with('{') {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut escaped = false;
+    for (i, ch) in src.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' => escaped = true,
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some((src[1..i].to_owned(), &src[i + 1..]));
+                }
+            }
+            _ => {}
+        }
+    }
+    // Unclosed brace recovery: return remainder as group body.
+    Some((src[1..].to_owned(), ""))
+}
+
+fn take_braced_or_recover(src: &str) -> (String, usize) {
+    let lead = src.len() - src.trim_start().len();
+    let trimmed = &src[lead..];
+    if !trimmed.starts_with('{') {
+        return (String::new(), 0);
+    }
+    let mut depth = 0usize;
+    let mut escaped = false;
+    for (i, ch) in trimmed.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' => escaped = true,
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return (trimmed[1..i].to_owned(), lead + i + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    // Unclosed `{`: return remaining bytes so surrounding text still renders live!
+    (trimmed[1..].to_owned(), src.len())
+}
+
+fn parse_newcommand(src: &str) -> Option<MacroDef> {
+    let trimmed = src.trim_start();
+    let rest = trimmed
+        .strip_prefix("\\newcommand*")
+        .or_else(|| trimmed.strip_prefix("\\newcommand"))
+        .or_else(|| trimmed.strip_prefix("\\renewcommand*"))
+        .or_else(|| trimmed.strip_prefix("\\renewcommand"))
+        .or_else(|| trimmed.strip_prefix("\\providecommand*"))
+        .or_else(|| trimmed.strip_prefix("\\providecommand"))?;
+
+    let mut s = rest.trim_start();
+    let name = if s.starts_with('{') {
+        let (inner, after) = extract_braced(s)?;
+        s = after.trim_start();
+        inner
+            .trim()
+            .strip_prefix('\\')
+            .unwrap_or(inner.trim())
+            .to_owned()
+    } else {
+        let after_bs = s.strip_prefix('\\')?;
+        let len = after_bs
+            .char_indices()
+            .take_while(|&(_, c)| c.is_ascii_alphabetic())
+            .last()
+            .map_or(0, |(i, c)| i + c.len_utf8());
+        let n = after_bs[..len].to_owned();
+        s = after_bs[len..].trim_start();
+        n
+    };
+
+    let mut argc = 0u8;
+    let mut default_opt = None;
+    if s.starts_with('[')
+        && let Some(end) = s.find(']')
+    {
+        argc = s[1..end].trim().parse::<u8>().unwrap_or(0).min(9);
+        s = s[end + 1..].trim_start();
+    }
+    if s.starts_with('[')
+        && let Some(end) = s.find(']')
+    {
+        default_opt = Some(s[1..end].to_owned());
+        s = s[end + 1..].trim_start();
+    }
+
+    let (body, _) = extract_braced(s)?;
+    Some(MacroDef {
+        name,
+        argc,
+        default_opt,
+        body,
+    })
+}
+
+fn expand_macro(def: &MacroDef, rest: &str) -> (String, usize) {
+    let mut args: Vec<String> = Vec::with_capacity(usize::from(def.argc));
+    let mut consumed = 0usize;
+    let mut rem = rest;
+
+    for idx in 0..def.argc {
+        if idx == 0
+            && let Some(default_val) = &def.default_opt
+        {
+            let lead = rem.len() - rem.trim_start().len();
+            let tr = &rem[lead..];
+            if tr.starts_with('[')
+                && let Some(end) = tr.find(']')
+            {
+                args.push(tr[1..end].to_owned());
+                consumed += lead + end + 1;
+                rem = &tr[end + 1..];
+                continue;
+            }
+            args.push(default_val.clone());
+            continue;
+        }
+        let (arg, c) = take_braced_or_recover(rem);
+        args.push(arg);
+        consumed += c;
+        rem = rem.get(c..).unwrap_or("");
+    }
+
+    let mut out = def.body.clone();
+    for (idx, val) in args.iter().enumerate() {
+        let placeholder = format!("#{}", idx + 1);
+        out = out.replace(&placeholder, val);
+    }
+    (out, consumed)
+}
+
+fn strip_environment(src: &str) -> Option<(&str, &str)> {
+    let after_begin = src.strip_prefix("\\begin{")?;
+    let name_end = after_begin.find('}')?;
+    let env_name = after_begin[..name_end].trim();
+    let mut body_start = "\\begin{".len() + name_end + 1;
+    // Skip optional `[placement]` arg such as `\begin{figure}[htbp]`.
+    if let Some(after_opt) = src.get(body_start..) {
+        let tr = after_opt.trim_start();
+        if tr.starts_with('[')
+            && let Some(close) = tr.find(']')
+        {
+            body_start = src.len() - after_opt.len() + (after_opt.len() - tr.len()) + close + 1;
+        }
+    }
+    let end_tag = format!("\\end{{{env_name}}}");
+    let body = if let Some(rel_end) = src.get(body_start..).and_then(|s| s.rfind(&end_tag)) {
+        &src[body_start..body_start + rel_end]
+    } else {
+        src.get(body_start..).unwrap_or("")
+    };
+    Some((env_name, body))
+}
+
+fn extract_labels_in_str(src: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rem = src;
+    while let Some(pos) = rem.find("\\label{") {
+        let after = &rem[pos + "\\label".len()..];
+        if let Some((key, rest)) = extract_braced(after) {
+            let k = key.trim();
+            if !k.is_empty() {
+                out.push(k.to_owned());
+            }
+            rem = rest;
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn extract_plain_text(atoms: &[InlineAtom]) -> String {
+    let mut out = String::new();
+    for a in atoms {
+        match a {
+            InlineAtom::Text { text, .. } => out.push_str(text),
+            InlineAtom::Link { label, .. } => out.push_str(label),
+            InlineAtom::InlineMath { latex, .. } => out.push_str(latex),
+            _ => {}
+        }
+    }
+    out.trim().to_owned()
+}
+
+fn apply_geometry_options(cfg: &mut DocumentConfig, opts: &str) {
+    for part in opts.split(',') {
+        let part = part.trim();
+        if part == "a4paper" {
+            cfg.page_size = Size::A4;
+        } else if part == "letterpaper" {
+            cfg.page_size = Size::US_LETTER;
+        } else if let Some((k, v)) = part.split_once('=')
+            && let Some(pt) = parse_dimension_pt(v.trim())
+        {
+            match k.trim() {
+                "margin" => {
+                    cfg.margin_left = pt;
+                    cfg.margin_right = pt;
+                    cfg.margin_top = pt;
+                    cfg.margin_bottom = pt;
+                }
+                "left" => cfg.margin_left = pt,
+                "right" => cfg.margin_right = pt,
+                "top" => cfg.margin_top = pt,
+                "bottom" => cfg.margin_bottom = pt,
+                _ => {}
+            }
+        }
+    }
+}
+
+fn parse_dimension_pt(raw: &str) -> Option<f64> {
+    if let Some(v) = raw.strip_suffix("pt") {
+        v.trim().parse::<f64>().ok()
+    } else if let Some(v) = raw.strip_suffix("in") {
+        v.trim().parse::<f64>().ok().map(|n| n * 72.0)
+    } else if let Some(v) = raw.strip_suffix("cm") {
+        v.trim().parse::<f64>().ok().map(|n| n * 28.346_457)
+    } else if let Some(v) = raw.strip_suffix("mm") {
+        v.trim().parse::<f64>().ok().map(|n| n * 2.834_645_7)
+    } else {
+        None
+    }
+}
+
+fn parse_graphics_width(opts: &str) -> (Option<u32>, Option<u32>) {
+    for part in opts.split(',') {
+        if let Some((k, v)) = part.split_once('=')
+            && k.trim() == "width"
+        {
+            let v = v.trim();
+            if let Some(num) = v
+                .strip_suffix("\\textwidth")
+                .or_else(|| v.strip_suffix("\\linewidth"))
+            {
+                let frac = num.trim().parse::<f64>().unwrap_or(1.0).clamp(0.05, 1.0);
+                return (Some((frac * 10_000.0).round() as u32), None);
+            }
+            if let Some(pt) = parse_dimension_pt(v) {
+                return (None, Some((pt * 10.0).round().max(10.0) as u32));
+            }
+        }
+    }
+    (None, None)
+}
+
+fn parse_named_color(name: &str) -> [u8; 4] {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "red" => [200, 0, 0, 255],
+        "green" => [0, 140, 0, 255],
+        "blue" => [0, 60, 200, 255],
+        "gray" | "grey" => [120, 120, 120, 255],
+        "white" => [255, 255, 255, 255],
+        "orange" => [220, 110, 0, 255],
+        "purple" | "violet" => [130, 0, 160, 255],
+        "cyan" => [0, 150, 180, 255],
+        "magenta" => [180, 0, 140, 255],
+        _ => [0, 0, 0, 255],
+    }
+}
+
+fn font_size_factor(cmd: &str) -> f32 {
+    match cmd {
+        "tiny" => 0.5,
+        "scriptsize" => 0.7,
+        "footnotesize" => 0.8,
+        "small" => 0.9,
+        "normalsize" => 1.0,
+        "large" => 1.2,
+        "Large" => 1.44,
+        "LARGE" => 1.728,
+        "huge" => 2.074,
+        "Huge" => 2.488,
+        _ => 1.0,
+    }
+}
+
+fn find_unescaped_char(src: &str, target: char) -> Option<usize> {
+    let mut escaped = false;
+    for (i, ch) in src.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == target {
+            return Some(i);
+        }
+    }
+    None
+}
+
+fn skip_ws_bytes(src: &str, mut pos: usize) -> usize {
+    while let Some(ch) = src.get(pos..).and_then(|s| s.chars().next()) {
+        if ch.is_whitespace() {
+            pos += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    pos
+}
