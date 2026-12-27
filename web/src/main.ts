@@ -226,6 +226,11 @@ async function openTemplate(template: SampleTemplate): Promise<void> {
   activeFileId = null;
   editorFileLabel.textContent = template.rootPath;
   editor.setDocument(template.source);
+  editor.setBibliography(
+    template.assets
+      .filter((asset) => asset.path.endsWith('.bib'))
+      .map((asset) => new TextDecoder().decode(asset.bytes)),
+  );
 
   try {
     const res = await worker.openRoot(
