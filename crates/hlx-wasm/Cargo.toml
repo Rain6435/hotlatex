@@ -24,6 +24,7 @@ thiserror.workspace = true
 wasm-bindgen.workspace = true
 
 [dev-dependencies]
+hlx-backend-tex.workspace = true
 hayro-syntax.workspace = true
 
 [lints]

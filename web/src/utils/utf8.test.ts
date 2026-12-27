@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   computeMinimalUtf8Edit,
+  editBetween,
   lineColUtf16ToUtf8Col,
   utf16OffsetToUtf8ByteOffset,
   utf16RangeToUtf8Range,
@@ -146,5 +147,22 @@ describe('computeMinimalUtf8Edit', () => {
         expect(last >= 0xd800 && last <= 0xdbff).toBe(false);
       }
     }
+  });
+});
+
+describe('editBetween', () => {
+  it.each([
+    ['abc', 'abXc'],
+    ['aaa', 'aa'],
+    ['é😀b', 'é😁b'],
+    ['', 'ü'],
+    ['x\ny', ''],
+  ])('turns %j into %j', (before, after) => {
+    const edit = editBetween(before, after)!;
+    expect(applyUtf8Edit(before, edit.startByte, edit.endByte, edit.replacement)).toBe(after);
+  });
+
+  it('returns null without a change', () => {
+    expect(editBetween('same', 'same')).toBeNull();
   });
 });

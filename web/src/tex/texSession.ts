@@ -249,7 +249,8 @@ export class TexSession {
   }
 
   #ship(xdv: Uint8Array): void {
-    const synctex = this.#engine!.output(this.#outputPath('synctex'));
+    // SyncTeX renames its file at the end of the document.
+    const synctex = this.#engine!.output(this.#outputPath('synctex(busy)'));
     this.#sink.page({
       xdv: xdv.slice(this.#xdvEnd),
       synctex: synctex.slice(this.#synctexEnd),
@@ -273,7 +274,7 @@ export class TexSession {
     const engine = this.#engine!;
     this.#passes += 1;
     for (const [path, { file }] of engine.files.outputs) {
-      if (/\.(log|xdv|synctex)$/.test(path)) {
+      if (/\.(log|xdv|synctex(\(busy\))?)$/.test(path)) {
         continue;
       }
       const previous = this.#work.get(path);

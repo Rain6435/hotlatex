@@ -1,0 +1,153 @@
+//! [`StreamedTexBackend`] with pages that a host's TeX engine typesets, restarts and corrects.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::sync::Arc;
+
+use hlx_backend::{BackendError, CancelToken, CompileOutput, CompilerBackend};
+use hlx_backend_tex::{StreamedTexBackend, TexPageStream, XdvBuilder, pt_to_sp};
+use hlx_vfs::{EmptyBundleProvider, FileId, Vfs};
+
+const SOURCE: &str = "\\documentclass{article}\n\\begin{document}\nHello\n\\end{document}\n";
+
+struct Host {
+    stream: TexPageStream,
+    backend: StreamedTexBackend,
+    vfs: Vfs,
+    root: FileId,
+}
+
+impl Host {
+    fn new() -> Self {
+        let mut vfs = Vfs::new();
+        let root = vfs
+            .mount_file("main.tex", SOURCE.as_bytes().to_vec())
+            .unwrap();
+        let stream = TexPageStream::new();
+        let mut backend = StreamedTexBackend::new(stream.clone(), Arc::new(EmptyBundleProvider));
+        backend.open_root(root, &vfs).unwrap();
+        Self {
+            stream,
+            backend,
+            vfs,
+            root,
+        }
+    }
+
+    /// Ships page `number` with a rule of the given height.
+    fn ship(&self, number: i32, height: f64) {
+        self.stream.push_page(page(number, height), Vec::new());
+    }
+
+    fn converge(&mut self) -> CompileOutput {
+        self.backend
+            .converge_background(&self.vfs, &CancelToken::new())
+            .unwrap()
+    }
+
+    fn compile(&mut self, page: u32) -> Result<CompileOutput, BackendError> {
+        self.backend
+            .compile_viewport(&self.vfs, page, &CancelToken::new())
+    }
+}
+
+fn page(number: i32, height: f64) -> Vec<u8> {
+    let mut xdv = XdvBuilder::new();
+    if number == 1 {
+        xdv.preamble(7, "stream");
+    }
+    xdv.bop(number).down4(pt_to_sp(100.0));
+    xdv.set_rule(pt_to_sp(height), pt_to_sp(50.0)).eop();
+    xdv.into_bytes()
+}
+
+#[test]
+fn viewport_waits_for_its_page() {
+    let mut host = Host::new();
+    assert!(matches!(host.compile(0), Err(BackendError::Cancelled)));
+    host.ship(1, 10.0);
+    assert!(host.backend.has_pending_work());
+    let output = host.compile(0).unwrap();
+    assert_eq!((output.pages.len(), output.converged), (1, false));
+    assert!(!host.backend.has_pending_work());
+    assert!(matches!(host.compile(1), Err(BackendError::Cancelled)));
+}
+
+#[test]
+fn only_pages_that_changed_are_updated_after_a_rewind() {
+    let mut host = Host::new();
+    host.ship(1, 10.0);
+    host.stream.checkpoint();
+    host.ship(2, 10.0);
+    host.ship(3, 10.0);
+    host.stream.finish(String::new());
+    let output = host.converge();
+    assert_eq!(output.updated_pages, [0, 1, 2]);
+    assert!(output.converged);
+
+    host.stream.rewind(1);
+    host.ship(2, 20.0);
+    let output = host.converge();
+    assert_eq!(output.updated_pages, [1]);
+    assert_eq!(output.pages.len(), 3, "page 3 stays until it is replaced");
+    assert!(!output.converged);
+
+    host.stream.finish(String::new());
+    assert_eq!(
+        host.converge().pages.len(),
+        2,
+        "the document is shorter now"
+    );
+}
+
+#[test]
+fn a_run_that_breaks_off_keeps_the_pages_after_it() {
+    let mut host = Host::new();
+    host.ship(1, 10.0);
+    host.ship(2, 10.0);
+    host.stream.finish(String::new());
+    host.converge();
+
+    host.stream.rewind(0);
+    host.ship(1, 10.0);
+    host.stream
+        .finish("! Emergency stop.\nl.3 Hello\n".to_owned());
+    let output = host.compile(1).unwrap();
+    assert_eq!(output.pages.len(), 2);
+    assert!(!output.converged);
+    assert!(!output.diagnostics.is_empty());
+}
+
+#[test]
+fn rewinding_without_a_checkpoint_is_an_error() {
+    let mut host = Host::new();
+    host.ship(1, 10.0);
+    host.stream.rewind(1);
+    let result = host
+        .backend
+        .converge_background(&host.vfs, &CancelToken::new());
+    assert!(result.is_err());
+}
+
+#[test]
+fn text_from_other_files_has_no_source_in_the_root_file() {
+    let mut host = Host::new();
+    let record = |tag: u32, path: &str| {
+        // The origin of a sheet is one inch from the corner of the page.
+        let v = pt_to_sp(100.0);
+        format!("Input:{tag}:{path}\n{{1\n[{tag},3:0,{v}:0,0,0\nx{tag},3:0,{v}\n]\n}}1\n")
+    };
+    let start = "SyncTeX Version:1\nOutput:xdv\nMagnification:1000\nUnit:1\nX Offset:0\n\
+                 Y Offset:0\nContent:\n";
+    let toc = start.to_owned() + &record(1, "/work/./main.toc");
+    host.stream.push_page(page(1, 10.0), toc.into_bytes());
+    let output = host.converge();
+    assert!(output.pages[0].items.iter().all(|i| i.span.is_detached()));
+
+    let mut host = Host::new();
+    let main = start.to_owned() + &record(1, "/work/./main.tex");
+    host.stream.push_page(page(1, 10.0), main.into_bytes());
+    let output = host.converge();
+    let span = output.pages[0].items[0].span;
+    assert!(!span.is_detached());
+    assert!(host.backend.span_table(host.root).is_some());
+}

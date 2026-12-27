@@ -6,6 +6,8 @@ import { loadedPackages, TREE_ROOT } from './texTree.ts';
 
 /** Longest time that the typesetting blocks its worker at once. */
 const SLICE_MS = 150;
+/** The same for work in the background, which edits wait for. */
+const BACKGROUND_SLICE_MS = 60;
 /** Time that an edit waits for the visible pages before it is left to the background. */
 const VIEWPORT_MS = 500;
 
@@ -58,7 +60,7 @@ export class TexDocument {
       await this.#prepare();
     }
     if (this.#session.pageCount === 0) {
-      const error = /^! .*/m.exec(this.#log)?.[0].slice(2);
+      const error = /^(?:! |\S+:\d+: )(.*)/m.exec(this.#log)?.[1];
       throw new Error(error ?? 'LaTeX produced no pages');
     }
   }
@@ -90,7 +92,7 @@ export class TexDocument {
   /** Continues with the rest of the document for a short time. */
   async proceed(): Promise<StepResult> {
     await this.#prepare();
-    return this.#step();
+    return this.#step(Infinity, BACKGROUND_SLICE_MS);
   }
 
   #newSession(): TexSession {
@@ -118,8 +120,8 @@ export class TexDocument {
     );
   }
 
-  #step(pages?: number): StepResult {
-    const result = this.#session.step(SLICE_MS, pages);
+  #step(pages: number, milliseconds = SLICE_MS): StepResult {
+    const result = this.#session.step(milliseconds, pages);
     if (this.#needsXelatex && this.#format !== 'xelatex') {
       this.#use('xelatex');
       return 'running';
