@@ -1,0 +1,6 @@
+\documentclass{article}
+% !TEX program = lualatex
+\usepackage{luacode}
+\begin{document}
+\directlua{tex.print(6*7)} \begin{luacode}for i=1,3 do tex.print(i) end\end{luacode}
+\end{document}

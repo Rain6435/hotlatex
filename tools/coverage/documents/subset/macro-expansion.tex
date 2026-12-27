@@ -1,0 +1,11 @@
+\documentclass{article}
+\begin{document}
+\edef\a{x}\def\b{\a}\edef\c{\b}\def\a{y}\c\b
+
+\csname textbf\endcsname{bold}
+
+\def\p#1.{[#1]}\p stop. rest of paragraph
+
+{\def\q{inner}\q}
+\newcommand\q{outer}\q
+\end{document}

@@ -1,0 +1,5 @@
+\documentclass{article}
+\usepackage{tikz}\usetikzlibrary{positioning,arrows.meta}
+\begin{document}
+\begin{tikzpicture}[node distance=2cm,every node/.style={draw,circle}]\node(a){A};\node[right of=a](b){B};\node[below of=a,fill=blue!20](c){C};\draw[->,bend left](a)to(b);\draw[dashed](a)--(c);\foreach\i in{1,...,4}\fill[red](\i/2,-3)circle(2pt);\end{tikzpicture}
+\end{document}
