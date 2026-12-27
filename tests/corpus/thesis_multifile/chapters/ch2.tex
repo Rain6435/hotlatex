@@ -1,0 +1,185 @@
+\section{Parsing and Evaluation}\label{ch:parsing}
+
+Chapter \ref{ch:foundations} prepared the ground for this one. This chapter develops parsing and evaluation in nine steps and closes each step with the property that later chapters rely on. The central object is a syntax tree.
+
+\subsection{Error Tolerance}\label{sec:parsing-1}
+
+This section treats error tolerance, which decides how much of a syntax tree must be visited after an edit. The worst case is linear in the length of the chapter, and the common case is constant. A single counter would be simpler, but it would mark every later entry as stale after an insertion. This choice trades a little space for a much simpler proof. The structure is immutable, so an older version stays valid while a newer one is being built. The idea goes back to earlier work \cite{knuth1981breaking}.
+
+A single counter would be simpler, but it would mark every later entry as stale after an insertion. Readers who are interested only in the results may continue with the summary at the end of the section. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle. The bound is tight, because an adversary can always choose an edit that reaches every dependent entry.\footnote{This matches the behaviour of the reference implementation.}
+
+\begin{equation}\label{eq:parsing-1}
+C_{10}(n) = \sum_{i=1}^{n} \left( \alpha_i + \beta \log n \right)
+\end{equation}
+
+Equation \eqref{eq:parsing-1} gives the cost of error tolerance. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result. The design keeps error tolerance separate from policy, so either can be replaced without touching the other. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives.
+
+Where two rules conflict, the rule that preserves the visible page wins. The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing. We therefore sort by position before hashing, which removes any dependence on allocation order. No clock or random source is consulted, so two runs over the same input produce identical bytes. For error tolerance, the recorded inputs are few, so the check costs less than the work that it avoids. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. Readers who are interested only in the results may continue with the summary at the end of the section.
+
+In summary, error tolerance preserves the soundness of a syntax tree. The worst case is linear in the length of the chapter, and the common case is constant. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result.
+
+\subsection{Subtree Reuse}\label{sec:parsing-2}
+
+A careful account of subtree reuse is needed before a syntax tree can be updated safely. The same argument applies to a syntax tree, where a local change should remain local. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. When the result is unchanged, propagation stops and the remaining dependents are never examined. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. The idea goes back to earlier work \cite{driscoll1989persistent}.
+
+Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result. The same argument applies to a syntax tree, where a local change should remain local. Relative positions solve this problem, since an insertion changes one offset and leaves the others alone. Where two rules conflict, the rule that preserves the visible page wins.
+
+\begin{equation}\label{eq:parsing-2}
+H_{11} = \frac{1}{m} \sum_{j=1}^{m} \sqrt{x_j^2 + y_j^2}
+\end{equation}
+
+Equation \eqref{eq:parsing-2} gives the cost of subtree reuse. Relative positions solve this problem, since an insertion changes one offset and leaves the others alone. The bound is tight, because an adversary can always choose an edit that reaches every dependent entry. Readers who are interested only in the results may continue with the summary at the end of the section.
+
+\begin{itemize}
+  \item Compare the new inputs with the stored ones before any work is done.
+  \item Stop as soon as the recomputed result equals the old one.
+  \item Release entries that are no longer reachable.
+  \item Report the outcome through a structured event.
+\end{itemize}
+
+We call an entry stale when at least one of its recorded inputs has changed since it was stored. We therefore sort by position before hashing, which removes any dependence on allocation order. This choice trades a little space for a much simpler proof. The worst case is linear in the length of the chapter, and the common case is constant. The same argument applies to a syntax tree, where a local change should remain local. When the result is unchanged, propagation stops and the remaining dependents are never examined. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence.
+
+In summary, subtree reuse preserves the soundness of a syntax tree. It builds on Section \ref{sec:parsing-1}. We call an entry stale when at least one of its recorded inputs has changed since it was stored. An update is sound when it yields the same result as a complete rebuild from the edited source.
+
+\subsection{Block Extraction}\label{sec:parsing-3}
+
+Earlier systems left block extraction implicit, and so rebuilt a syntax tree from the beginning each time. The design keeps block extraction separate from policy, so either can be replaced without touching the other. The structure is immutable, so an older version stays valid while a newer one is being built. An update is sound when it yields the same result as a complete rebuild from the edited source. The same argument applies to a syntax tree, where a local change should remain local. The idea goes back to earlier work \cite{myers1986difference}.
+
+The same argument applies to a syntax tree, where a local change should remain local. The bound is tight, because an adversary can always choose an edit that reaches every dependent entry. When the result is unchanged, propagation stops and the remaining dependents are never examined. Readers who are interested only in the results may continue with the summary at the end of the section.
+
+\begin{equation}\label{eq:parsing-3}
+R_{12}(t) = \int_{0}^{t} \lambda(s) \, ds + \epsilon
+\end{equation}
+
+Equation \eqref{eq:parsing-3} gives the cost of block extraction. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result. No clock or random source is consulted, so two runs over the same input produce identical bytes. The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing.
+
+The same argument applies to a syntax tree, where a local change should remain local. The design keeps block extraction separate from policy, so either can be replaced without touching the other. The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing. For block extraction, the recorded inputs are few, so the check costs less than the work that it avoids. An implementation may batch several edits, provided that the final state is the same. An update is sound when it yields the same result as a complete rebuild from the edited source. We call an entry stale when at least one of its recorded inputs has changed since it was stored.
+
+In summary, block extraction preserves the soundness of a syntax tree. It builds on Section \ref{sec:parsing-2}. For block extraction, the recorded inputs are few, so the check costs less than the work that it avoids. The invariant is checked after every step in debug builds and at the end of every test.
+
+\subsection{Macro Expansion}\label{sec:parsing-4}
+
+The study of macro expansion begins with a plain observation: most edits touch very little of a syntax tree. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. The same argument applies to a syntax tree, where a local change should remain local. Every table in this chapter was produced by the same harness with a fixed seed. The idea goes back to earlier work \cite{guttman1984rtrees}.
+
+The design keeps macro expansion separate from policy, so either can be replaced without touching the other. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle. The invariant is checked after every step in debug builds and at the end of every test. No clock or random source is consulted, so two runs over the same input produce identical bytes.\footnote{A formal statement appears in the first chapter.}
+
+\begin{equation}\label{eq:parsing-4}
+\Phi_{13} = \max_{k \le n} \left( d_k + \frac{w_k}{\gamma} \right)
+\end{equation}
+
+Equation \eqref{eq:parsing-4} gives the cost of macro expansion. The same argument applies to a syntax tree, where a local change should remain local. An implementation may batch several edits, provided that the final state is the same. Readers who are interested only in the results may continue with the summary at the end of the section.
+
+The design keeps macro expansion separate from policy, so either can be replaced without touching the other. An implementation may batch several edits, provided that the final state is the same. This choice trades a little space for a much simpler proof. An update is sound when it yields the same result as a complete rebuild from the edited source. The structure is immutable, so an older version stays valid while a newer one is being built. The same argument applies to a syntax tree, where a local change should remain local. Where two rules conflict, the rule that preserves the visible page wins.
+
+In summary, macro expansion preserves the soundness of a syntax tree. It builds on Section \ref{sec:parsing-3}. This choice trades a little space for a much simpler proof. Every table in this chapter was produced by the same harness with a fixed seed.
+
+\subsection{Counter State}\label{sec:parsing-5}
+
+The study of counter state begins with a plain observation: most edits touch very little of a syntax tree. The structure is immutable, so an older version stays valid while a newer one is being built. An update is sound when it yields the same result as a complete rebuild from the edited source. For counter state, the recorded inputs are few, so the check costs less than the work that it avoids. The design keeps counter state separate from policy, so either can be replaced without touching the other. The idea goes back to earlier work \cite{acar2006adaptive}.
+
+Every table in this chapter was produced by the same harness with a fixed seed. The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing. The design keeps counter state separate from policy, so either can be replaced without touching the other. For counter state, the recorded inputs are few, so the check costs less than the work that it avoids.
+
+\begin{equation}\label{eq:parsing-5}
+P_{14} = \prod_{i=1}^{r} \left( 1 - \frac{p_i}{q} \right)
+\end{equation}
+
+Equation \eqref{eq:parsing-5} gives the cost of counter state. For counter state, the recorded inputs are few, so the check costs less than the work that it avoids. A single counter would be simpler, but it would mark every later entry as stale after an insertion. The design keeps counter state separate from policy, so either can be replaced without touching the other.
+
+\begin{enumerate}
+  \item Compare the new inputs with the stored ones before any work is done.
+  \item Report the outcome through a structured event.
+  \item Stop as soon as the recomputed result equals the old one.
+  \item Release entries that are no longer reachable.
+\end{enumerate}
+
+Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle. We therefore sort by position before hashing, which removes any dependence on allocation order. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result. The bound is tight, because an adversary can always choose an edit that reaches every dependent entry. Where two rules conflict, the rule that preserves the visible page wins. Every table in this chapter was produced by the same harness with a fixed seed. The structure is immutable, so an older version stays valid while a newer one is being built.
+
+In summary, counter state preserves the soundness of a syntax tree. It builds on Section \ref{sec:parsing-4}. Readers who are interested only in the results may continue with the summary at the end of the section. The structure is immutable, so an older version stays valid while a newer one is being built.
+
+\subsection{Scope Handling}\label{sec:parsing-6}
+
+A careful account of scope handling is needed before a syntax tree can be updated safely. An update is sound when it yields the same result as a complete rebuild from the edited source. A single counter would be simpler, but it would mark every later entry as stale after an insertion. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. The same argument applies to a syntax tree, where a local change should remain local. The idea goes back to earlier work \cite{wagner1998efficient}.
+
+Readers who are interested only in the results may continue with the summary at the end of the section. When the result is unchanged, propagation stops and the remaining dependents are never examined. We call an entry stale when at least one of its recorded inputs has changed since it was stored. The bound is tight, because an adversary can always choose an edit that reaches every dependent entry.
+
+\begin{equation}\label{eq:parsing-6}
+C_{15}(n) = \sum_{i=1}^{n} \left( \alpha_i + \beta \log n \right)
+\end{equation}
+
+Equation \eqref{eq:parsing-6} gives the cost of scope handling. The structure is immutable, so an older version stays valid while a newer one is being built. Every table in this chapter was produced by the same harness with a fixed seed. Readers who are interested only in the results may continue with the summary at the end of the section.
+
+\begin{table}[htbp]
+\centering
+\caption{Measured cost of scope handling by input size.}
+\label{tab:parsing}
+\begin{tabular}{lrr}
+\toprule
+Input & Warm (ms) & Cold (ms) \\
+\midrule
+Short & 1.0 & 6.9 \\
+Medium & 0.5 & 5.7 \\
+Long & 1.7 & 9.3 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table \ref{tab:parsing} compares a warm update with a complete rebuild. The bound is tight, because an adversary can always choose an edit that reaches every dependent entry. For scope handling, the recorded inputs are few, so the check costs less than the work that it avoids.
+
+Readers who are interested only in the results may continue with the summary at the end of the section. Relative positions solve this problem, since an insertion changes one offset and leaves the others alone. The design keeps scope handling separate from policy, so either can be replaced without touching the other. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. The same argument applies to a syntax tree, where a local change should remain local. We therefore sort by position before hashing, which removes any dependence on allocation order. We call an entry stale when at least one of its recorded inputs has changed since it was stored.
+
+In summary, scope handling preserves the soundness of a syntax tree. It builds on Section \ref{sec:parsing-5}. This choice trades a little space for a much simpler proof. The design keeps scope handling separate from policy, so either can be replaced without touching the other.
+
+\subsection{File Inclusion}\label{sec:parsing-7}
+
+This section treats file inclusion, which decides how much of a syntax tree must be visited after an edit. We therefore sort by position before hashing, which removes any dependence on allocation order. The bound is tight, because an adversary can always choose an edit that reaches every dependent entry. This choice trades a little space for a much simpler proof. The invariant is checked after every step in debug builds and at the end of every test. The idea goes back to earlier work \cite{bayer1972organization}.
+
+A single counter would be simpler, but it would mark every later entry as stale after an insertion. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle. The worst case is linear in the length of the chapter, and the common case is constant. Readers who are interested only in the results may continue with the summary at the end of the section.\footnote{The constant depends on the hash width, which is fixed at 256 bits.}
+
+\begin{equation}\label{eq:parsing-7}
+H_{16} = \frac{1}{m} \sum_{j=1}^{m} \sqrt{x_j^2 + y_j^2}
+\end{equation}
+
+Equation \eqref{eq:parsing-7} gives the cost of file inclusion. An update is sound when it yields the same result as a complete rebuild from the edited source. We therefore sort by position before hashing, which removes any dependence on allocation order. This choice trades a little space for a much simpler proof.
+
+A single counter would be simpler, but it would mark every later entry as stale after an insertion. This choice trades a little space for a much simpler proof. An implementation may batch several edits, provided that the final state is the same. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result. When the result is unchanged, propagation stops and the remaining dependents are never examined. Every table in this chapter was produced by the same harness with a fixed seed. The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing.
+
+In summary, file inclusion preserves the soundness of a syntax tree. It builds on Section \ref{sec:parsing-6}. We call an entry stale when at least one of its recorded inputs has changed since it was stored. For file inclusion, the recorded inputs are few, so the check costs less than the work that it avoids.
+
+\subsection{Diagnostics}\label{sec:parsing-8}
+
+This section treats diagnostics, which decides how much of a syntax tree must be visited after an edit. A single counter would be simpler, but it would mark every later entry as stale after an insertion. We call an entry stale when at least one of its recorded inputs has changed since it was stored. When the result is unchanged, propagation stops and the remaining dependents are never examined. The invariant is checked after every step in debug builds and at the end of every test. The idea goes back to earlier work \cite{merkle1988signature}.
+
+Relative positions solve this problem, since an insertion changes one offset and leaves the others alone. The worst case is linear in the length of the chapter, and the common case is constant. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. The bound is tight, because an adversary can always choose an edit that reaches every dependent entry.
+
+\begin{equation}\label{eq:parsing-8}
+R_{17}(t) = \int_{0}^{t} \lambda(s) \, ds + \epsilon
+\end{equation}
+
+Equation \eqref{eq:parsing-8} gives the cost of diagnostics. The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. The invariant is checked after every step in debug builds and at the end of every test.
+
+\begin{itemize}
+  \item Reuse the stored result when all inputs agree.
+  \item Release entries that are no longer reachable.
+  \item Compare the new inputs with the stored ones before any work is done.
+  \item Report the outcome through a structured event.
+\end{itemize}
+
+Where two rules conflict, the rule that preserves the visible page wins. When the result is unchanged, propagation stops and the remaining dependents are never examined. The design keeps diagnostics separate from policy, so either can be replaced without touching the other. We therefore sort by position before hashing, which removes any dependence on allocation order. A single counter would be simpler, but it would mark every later entry as stale after an insertion. Readers who are interested only in the results may continue with the summary at the end of the section. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence.
+
+In summary, diagnostics preserves the soundness of a syntax tree. It builds on Section \ref{sec:parsing-7}. We therefore sort by position before hashing, which removes any dependence on allocation order. This choice trades a little space for a much simpler proof.
+
+\subsection{Source Maps}\label{sec:parsing-9}
+
+Earlier systems left source maps implicit, and so rebuilt a syntax tree from the beginning each time. Readers who are interested only in the results may continue with the summary at the end of the section. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. When the result is unchanged, propagation stops and the remaining dependents are never examined. The idea goes back to earlier work \cite{tarjan1985amortized}.
+
+The structure is immutable, so an older version stays valid while a newer one is being built. The worst case is linear in the length of the chapter, and the common case is constant. The same argument applies to a syntax tree, where a local change should remain local. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives.
+
+\begin{equation}\label{eq:parsing-9}
+\Phi_{18} = \max_{k \le n} \left( d_k + \frac{w_k}{\gamma} \right)
+\end{equation}
+
+Equation \eqref{eq:parsing-9} gives the cost of source maps. This choice trades a little space for a much simpler proof. Every table in this chapter was produced by the same harness with a fixed seed. The invariant is checked after every step in debug builds and at the end of every test.
+
+An update is sound when it yields the same result as a complete rebuild from the edited source. No clock or random source is consulted, so two runs over the same input produce identical bytes. The structure is immutable, so an older version stays valid while a newer one is being built. Where two rules conflict, the rule that preserves the visible page wins. Readers who are interested only in the results may continue with the summary at the end of the section. This choice trades a little space for a much simpler proof. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result.
+
+In summary, source maps preserves the soundness of a syntax tree. It builds on Section \ref{sec:parsing-8}. A single counter would be simpler, but it would mark every later entry as stale after an insertion. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result.

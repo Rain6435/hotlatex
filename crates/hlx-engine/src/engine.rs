@@ -12,7 +12,7 @@ use hlx_backend_tex::CheckpointedTexBackend;
 use hlx_pdf_inc::{ExportConfig, IncrementalPdfSession, RevisionPatch};
 use hlx_scene::{
     ContentHash, DocumentDiff, DocumentScene, PageScene, Point, Rect, ResourceRegistry, SceneItem,
-    SceneKind, StructTag, diff_documents,
+    SceneKind, StructTag, diff_page_lists,
 };
 use hlx_span::{LineIndex, SpanId, SpanTable};
 use hlx_spatial::{
@@ -729,6 +729,63 @@ impl HotLatexEngine {
         true
     }
 
+    /// Appends the PDF revision for `output` and makes its pages current.
+    ///
+    /// Only pages that differ are copied: a deep copy of a long document costs more than the
+    /// compile itself. Returns `None`, with the previous revision intact and a diagnostic
+    /// emitted, when the PDF session rejects the update.
+    fn commit_output(
+        &mut self,
+        output: &CompileOutput,
+        keep_tail: bool,
+        sources: BTreeMap<FileId, (SpanTable, LineIndex)>,
+        failure: &str,
+    ) -> Result<Option<CommittedUpdate>, EngineError> {
+        let Some(doc) = self.current_doc.as_mut() else {
+            return Err(EngineError::DocumentNotOpened);
+        };
+
+        let old_pages: Vec<&PageScene> = doc.pages.iter().collect();
+        let mut new_pages: Vec<&PageScene> = output.pages.iter().map(Arc::as_ref).collect();
+        if keep_tail {
+            new_pages.extend(old_pages.iter().skip(output.pages.len()));
+        }
+        let diff = diff_page_lists(&old_pages, &doc.resources, &new_pages, &output.resources);
+        let dirty_rects = compute_all_dirty_rects(
+            &old_pages,
+            &new_pages,
+            &diff,
+            self.config.dirty_rect_padding_pt,
+        )?;
+
+        let displaced = advance_document(doc, output, keep_tail);
+        supply_mounted_assets(&mut self.pdf_session, &doc.resources, &self.mounted_blobs);
+        let patch = match self.pdf_session.apply_diff(&diff, doc, &doc.resources) {
+            Ok(patch) => patch,
+            Err(err) => {
+                displaced.restore(doc);
+                let diag = Diagnostic::new(
+                    Severity::Error,
+                    DiagnosticCode::SyntaxError,
+                    SpanId::DETACHED,
+                    None,
+                    format!("{failure} (previous revision preserved): {err}"),
+                    None,
+                );
+                self.last_diagnostics = vec![diag.clone()];
+                self.emit(EngineEvent::DiagnosticsUpdated {
+                    diagnostics: vec![diag],
+                });
+                return Ok(None);
+            }
+        };
+
+        if let Some(doc) = &self.current_doc {
+            self.update_spatial_index(&diff, &doc.pages, sources)?;
+        }
+        Ok(Some((patch, dirty_rects)))
+    }
+
     fn apply_viewport_result(
         &mut self,
         result: Result<CompileOutput, BackendError>,
@@ -771,48 +828,13 @@ impl HotLatexEngine {
             return Ok(None);
         }
 
-        let Some(old_doc) = self.current_doc.clone() else {
-            return Err(EngineError::DocumentNotOpened);
+        // Pages after the viewport were not built; they stay as they are until convergence.
+        let keep_tail = output.pages.len() == (viewport_end as usize).saturating_add(1);
+        let Some((patch_opt, dirty_rects)) =
+            self.commit_output(&output, keep_tail, sources, "PDF incremental update failed")?
+        else {
+            return Ok(None);
         };
-
-        let next_doc = merge_viewport_document(&old_doc, &output, viewport_end);
-        let diff = diff_documents(&old_doc, &next_doc);
-        let dirty_rects = compute_all_dirty_rects(
-            &old_doc,
-            &next_doc,
-            &diff,
-            self.config.dirty_rect_padding_pt,
-        )?;
-
-        supply_mounted_assets(
-            &mut self.pdf_session,
-            &next_doc.resources,
-            &self.mounted_blobs,
-        );
-        let patch_opt = match self
-            .pdf_session
-            .apply_diff(&diff, &next_doc, &next_doc.resources)
-        {
-            Ok(p) => p,
-            Err(err) => {
-                let diag = Diagnostic::new(
-                    Severity::Error,
-                    DiagnosticCode::SyntaxError,
-                    SpanId::DETACHED,
-                    None,
-                    format!("PDF incremental update failed (previous revision preserved): {err}"),
-                    None,
-                );
-                self.last_diagnostics = vec![diag.clone()];
-                self.emit(EngineEvent::DiagnosticsUpdated {
-                    diagnostics: vec![diag],
-                });
-                return Ok(None);
-            }
-        };
-
-        self.update_spatial_index(&diff, &next_doc.pages, sources)?;
-        self.current_doc = Some(next_doc);
 
         self.metrics.viewport_compiles = self.metrics.viewport_compiles.saturating_add(1);
         self.metrics.coalesced_edits = self.metrics.coalesced_edits.saturating_add(coalesced_count);
@@ -879,49 +901,12 @@ impl HotLatexEngine {
             return Ok(None);
         }
 
-        let Some(old_doc) = self.current_doc.clone() else {
-            return Err(EngineError::DocumentNotOpened);
+        let Some((patch_opt, dirty_rects)) =
+            self.commit_output(&output, false, sources, "PDF convergence patch failed")?
+        else {
+            return Ok(None);
         };
-
-        let next_doc = output.to_document_scene();
-        let diff = diff_documents(&old_doc, &next_doc);
-        let dirty_rects = compute_all_dirty_rects(
-            &old_doc,
-            &next_doc,
-            &diff,
-            self.config.dirty_rect_padding_pt,
-        )?;
-
-        supply_mounted_assets(
-            &mut self.pdf_session,
-            &next_doc.resources,
-            &self.mounted_blobs,
-        );
-        let patch_opt = match self
-            .pdf_session
-            .apply_diff(&diff, &next_doc, &next_doc.resources)
-        {
-            Ok(p) => p,
-            Err(err) => {
-                let diag = Diagnostic::new(
-                    Severity::Error,
-                    DiagnosticCode::SyntaxError,
-                    SpanId::DETACHED,
-                    None,
-                    format!("PDF convergence patch failed (previous revision preserved): {err}"),
-                    None,
-                );
-                self.last_diagnostics = vec![diag.clone()];
-                self.emit(EngineEvent::DiagnosticsUpdated {
-                    diagnostics: vec![diag],
-                });
-                return Ok(None);
-            }
-        };
-
-        self.update_spatial_index(&diff, &next_doc.pages, sources)?;
-        let page_count = next_doc.pages.len() as u32;
-        self.current_doc = Some(next_doc);
+        let page_count = self.page_count();
 
         self.metrics.background_compiles = self.metrics.background_compiles.saturating_add(1);
         self.metrics.coalesced_edits = self.metrics.coalesced_edits.saturating_add(coalesced_count);
@@ -1098,27 +1083,64 @@ fn snapshot_backend_sources(
     out
 }
 
-/// Merges a partial viewport compile output (`0..=viewport_end`) into the full previous document
-/// so trailing pages beyond the viewport are preserved unchanged until background convergence runs.
-fn merge_viewport_document(
-    old_doc: &DocumentScene,
-    output: &CompileOutput,
-    viewport_end: u32,
-) -> DocumentScene {
-    let mut pages: Vec<PageScene> = output.pages.iter().map(|p| (**p).clone()).collect();
-    let stopped_early = pages.len() == (viewport_end as usize).saturating_add(1);
-    if stopped_early && old_doc.pages.len() > pages.len() {
-        pages.extend(old_doc.pages[pages.len()..].iter().cloned());
+/// PDF patch (if any bytes were appended) and dirty rectangles per page of one committed compile.
+type CommittedUpdate = (Option<RevisionPatch>, Vec<(u32, Vec<Rect>)>);
+
+/// Parts of a [`DocumentScene`] replaced by [`advance_document`], kept until the PDF accepts them.
+struct DisplacedScene {
+    resources: ResourceRegistry,
+    /// Replaced pages with their indices.
+    pages: Vec<(usize, PageScene)>,
+    /// Pages cut from the end of a document that became shorter.
+    tail: Vec<PageScene>,
+    page_count: usize,
+}
+
+impl DisplacedScene {
+    fn restore(self, doc: &mut DocumentScene) {
+        doc.resources = self.resources;
+        doc.pages.truncate(self.page_count - self.tail.len());
+        doc.pages.extend(self.tail);
+        for (index, page) in self.pages {
+            doc.pages[index] = page;
+        }
     }
-    DocumentScene {
-        resources: (*output.resources).clone(),
+}
+
+/// Moves `doc` to the pages in `output`, copying only those that differ. With `keep_tail`, pages
+/// beyond the output stay unchanged; otherwise they are removed.
+fn advance_document(
+    doc: &mut DocumentScene,
+    output: &CompileOutput,
+    keep_tail: bool,
+) -> DisplacedScene {
+    let page_count = doc.pages.len();
+    let mut pages = Vec::new();
+    for (index, new_page) in output.pages.iter().enumerate() {
+        match doc.pages.get_mut(index) {
+            Some(current) if *current == **new_page => {}
+            Some(current) => {
+                pages.push((index, std::mem::replace(current, (**new_page).clone())));
+            }
+            None => doc.pages.push((**new_page).clone()),
+        }
+    }
+    let tail = if keep_tail || page_count <= output.pages.len() {
+        Vec::new()
+    } else {
+        doc.pages.split_off(output.pages.len())
+    };
+    DisplacedScene {
+        resources: std::mem::replace(&mut doc.resources, (*output.resources).clone()),
         pages,
+        tail,
+        page_count,
     }
 }
 
 fn compute_all_dirty_rects(
-    old_doc: &DocumentScene,
-    next_doc: &DocumentScene,
+    old_pages: &[&PageScene],
+    new_pages: &[&PageScene],
     diff: &DocumentDiff,
     padding_pt: f64,
 ) -> Result<Vec<(u32, Vec<Rect>)>, EngineError> {
@@ -1128,8 +1150,8 @@ fn compute_all_dirty_rects(
             continue;
         }
         if let (Some(old_page), Some(new_page)) = (
-            old_doc.pages.get(m.old_page_index as usize),
-            next_doc.pages.get(m.page_index as usize),
+            old_pages.get(m.old_page_index as usize),
+            new_pages.get(m.page_index as usize),
         ) {
             let rects = compute_dirty_rects(old_page, new_page, padding_pt)?;
             if !rects.is_empty() {
@@ -1138,7 +1160,7 @@ fn compute_all_dirty_rects(
         }
     }
     for &page_index in &diff.inserted_pages {
-        if let Some(new_page) = next_doc.pages.get(page_index as usize) {
+        if let Some(new_page) = new_pages.get(page_index as usize) {
             out.push((page_index, vec![new_page.size.to_rect()]));
         }
     }

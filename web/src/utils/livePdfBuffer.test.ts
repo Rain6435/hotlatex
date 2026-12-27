@@ -106,4 +106,20 @@ describe('SAMPLE_TEMPLATES', () => {
     expect(png[24]).toBe(8);
     expect(png[25]).toBe(2);
   });
+
+  it('resolves every citation and reference in the Academic Paper from its own files', () => {
+    const paper = getSampleTemplates().find((t) => t.id === 'academic-paper')!;
+    const keys = (source: string, pattern: RegExp) =>
+      [...source.matchAll(pattern)].flatMap((m) => m[1]!.split(',').map((k) => k.trim()));
+
+    expect(paper.assets.map((a) => a.path)).toEqual(['refs.bib']);
+    const entries = keys(dec.decode(paper.assets[0]!.bytes), /^@\w+\{([^,]+),/gm);
+    const cited = keys(paper.source, /\\cite\{([^}]+)\}/g);
+    expect(cited.length).toBeGreaterThan(0);
+    expect(cited.filter((key) => !entries.includes(key))).toEqual([]);
+
+    const labels = keys(paper.source, /\\label\{([^}]+)\}/g);
+    const used = keys(paper.source, /\\(?:eq)?ref\{([^}]+)\}/g);
+    expect(used.filter((key) => !labels.includes(key))).toEqual([]);
+  });
 });

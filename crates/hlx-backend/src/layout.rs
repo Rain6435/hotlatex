@@ -13,7 +13,7 @@ use crate::eval::{
     CiteKind, DisplayMathKind, DisplayMathRow, DocBlock, FloatKind, HashedParagraph, InlineAtom,
     ResolvedFigureImage, TableCell, TableColAlign, TableRow, TableRuleKind, TextStyle,
 };
-use crate::font::{FontSlot, shape_text_run};
+use crate::font::{FontBytes, FontSlot, shape_text_run, space_glyph_id};
 use crate::math::{
     LaidOutMath, MathFontData, MathFontIds, SpanResolver, layout_math_node, parse_math,
     shift_items, split_top_level_cols,
@@ -937,7 +937,27 @@ pub(crate) fn layout_paragraph_memo(
     let line_h = style.line_height.to_pt();
     let indent = style.indent.to_pt();
     let hang = style.hanging_indent.to_pt();
-    let lines = break_into_lines(&tokens, max_w, indent, hang, line_h, style.centered);
+    // Runs in one line mostly share a font, so remembering the last lookup is enough.
+    let last_space = std::cell::Cell::new(None::<(FontId, u32)>);
+    let space_glyph = |font: FontId| match last_space.get() {
+        Some((id, gid)) if id == font => gid,
+        _ => {
+            let gid = world
+                .font_bytes(font)
+                .map_or(0, |b| space_glyph_id(b.as_slice()));
+            last_space.set(Some((font, gid)));
+            gid
+        }
+    };
+    let lines = break_into_lines(
+        &tokens,
+        max_w,
+        indent,
+        hang,
+        line_h,
+        style.centered,
+        &space_glyph,
+    );
 
     let (space_before, space_after, keep_together, keep_with_next) = match style.struct_kind {
         StructKindKey::Heading(1) => (14.0, 6.0, true, true),
@@ -1746,6 +1766,46 @@ pub(crate) fn layout_table_memo(
     })
 }
 
+/// Splits `text` into lines no wider than `max_width`, breaking only at spaces. A word that is
+/// wider than the line stays whole on its own line.
+fn wrap_words(
+    text: &str,
+    font: Option<&FontBytes>,
+    font_size_pt: f32,
+    max_width: f64,
+) -> Vec<String> {
+    let bytes = font.map(FontBytes::as_slice);
+    if text.is_empty() || shape_advance(bytes, font_size_pt, text) <= max_width {
+        return (!text.is_empty())
+            .then(|| text.to_owned())
+            .into_iter()
+            .collect();
+    }
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        if let Some(line) = lines.last_mut() {
+            let candidate = format!("{line} {word}");
+            if shape_advance(bytes, font_size_pt, &candidate) <= max_width {
+                *line = candidate;
+                continue;
+            }
+        }
+        lines.push(word.to_owned());
+    }
+    lines
+}
+
+/// Gives each continuation line of a wrapped title its own hash; the first line keeps the block's.
+fn wrapped_line_hash(content_hash: [u8; 32], idx: usize) -> [u8; 32] {
+    if idx == 0 {
+        return content_hash;
+    }
+    let mut h = blake3::Hasher::new();
+    h.update(&content_hash);
+    h.update(&(idx as u64).to_le_bytes());
+    *h.finalize().as_bytes()
+}
+
 /// Lays out a [`DocBlock::TitleBlock`] without requiring memoization overhead.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn layout_title_block(
@@ -1762,8 +1822,17 @@ pub(crate) fn layout_title_block(
     let mut occ = 0u32;
     let base_pt = (style.base_size_dp as f32) / 10.0;
 
-    if !title.is_empty() {
-        let size = base_pt * 1.8;
+    let title_size = base_pt * 1.8;
+    for (idx, title) in wrap_words(
+        title,
+        world.font_bytes(style.bold_font).as_ref(),
+        title_size,
+        max_width,
+    )
+    .iter()
+    .enumerate()
+    {
+        let size = title_size;
         let bytes = world.font_bytes(style.bold_font);
         let w = shape_advance(bytes.as_ref().map(|b| b.as_slice()), size, title);
         let mut items = Vec::new();
@@ -1787,11 +1856,20 @@ pub(crate) fn layout_title_block(
         lines.push(LaidOutLine {
             items,
             height: f64::from(size) * 1.35,
-            content_hash,
+            content_hash: wrapped_line_hash(content_hash, idx),
         });
     }
-    if !author.is_empty() {
-        let size = base_pt * 1.15;
+    let author_size = base_pt * 1.15;
+    for (idx, author) in wrap_words(
+        author,
+        world.font_bytes(style.regular_font).as_ref(),
+        author_size,
+        max_width,
+    )
+    .iter()
+    .enumerate()
+    {
+        let size = author_size;
         let bytes = world.font_bytes(style.regular_font);
         let w = shape_advance(bytes.as_ref().map(|b| b.as_slice()), size, author);
         let mut items = Vec::new();
@@ -1815,7 +1893,7 @@ pub(crate) fn layout_title_block(
         lines.push(LaidOutLine {
             items,
             height: f64::from(size) * 1.4,
-            content_hash,
+            content_hash: wrapped_line_hash(content_hash, idx),
         });
     }
     if !date.is_empty() {
@@ -2516,6 +2594,7 @@ fn break_into_lines(
     hanging_indent: f64,
     default_line_h: f64,
     centered: bool,
+    space_glyph: &dyn Fn(FontId) -> u32,
 ) -> Vec<LaidOutLine> {
     if tokens.is_empty() {
         return Vec::new();
@@ -2552,6 +2631,7 @@ fn break_into_lines(
             hanging_indent,
             default_line_h,
             centered,
+            space_glyph,
             &mut out,
         );
     }
@@ -2728,6 +2808,7 @@ fn emit_lines_from_breaks(
     hanging_indent: f64,
     default_line_h: f64,
     centered: bool,
+    space_glyph: &dyn Fn(FontId) -> u32,
     out: &mut Vec<LaidOutLine>,
 ) {
     let mut start = 0usize;
@@ -2825,7 +2906,7 @@ fn emit_lines_from_breaks(
                             }
                             _ => {}
                         }
-                        if !try_merge_glyph_run(&mut items, &cloned) {
+                        if !try_merge_glyph_run(&mut items, &cloned, space_glyph) {
                             items.push(cloned);
                         }
                     }
@@ -2851,7 +2932,14 @@ fn emit_lines_from_breaks(
 
 /// Coalesces `next` into the last item of `items` when both are [`SceneKind::GlyphRun`]s with
 /// identical font, size, color, `SpanId`, `StructTag`, and baseline `y`.
-fn try_merge_glyph_run(items: &mut [SceneItem], next: &SceneItem) -> bool {
+///
+/// The gap between them becomes one glyph from `space_glyph`. It must be the font's real space:
+/// PDF viewers draw glyph 0 (`.notdef`) as a visible box.
+fn try_merge_glyph_run(
+    items: &mut [SceneItem],
+    next: &SceneItem,
+    space_glyph: &dyn Fn(FontId) -> u32,
+) -> bool {
     let Some(prev) = items.last_mut() else {
         return false;
     };
@@ -2879,7 +2967,7 @@ fn try_merge_glyph_run(items: &mut [SceneItem], next: &SceneItem) -> bool {
     }
     if gap > 0.01 {
         prev_run.glyphs.push(PositionedGlyph {
-            glyph_id: 0,
+            glyph_id: space_glyph(prev_run.font),
             x_advance: gap as f32,
             x_offset: 0.0,
             y_offset: 0.0,

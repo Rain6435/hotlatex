@@ -1,0 +1,185 @@
+\section{Paragraph and Page Layout}\label{ch:layout}
+
+Chapter \ref{ch:parsing} prepared the ground for this one. This chapter develops paragraph and page layout in nine steps and closes each step with the property that later chapters rely on. The central object is a list of lines.
+
+\subsection{Line Breaking}\label{sec:layout-1}
+
+The study of line breaking begins with a plain observation: most edits touch very little of a list of lines. The invariant is checked after every step in debug builds and at the end of every test. An implementation may batch several edits, provided that the final state is the same. The structure is immutable, so an older version stays valid while a newer one is being built. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result. The idea goes back to earlier work \cite{knuth1981breaking}.
+
+Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result. The bound is tight, because an adversary can always choose an edit that reaches every dependent entry. An implementation may batch several edits, provided that the final state is the same.\footnote{The exception is an edit to the preamble, which affects every block.}
+
+\begin{equation}\label{eq:layout-1}
+P_{19} = \prod_{i=1}^{r} \left( 1 - \frac{p_i}{q} \right)
+\end{equation}
+
+Equation \eqref{eq:layout-1} gives the cost of line breaking. The bound is tight, because an adversary can always choose an edit that reaches every dependent entry. An update is sound when it yields the same result as a complete rebuild from the edited source. Readers who are interested only in the results may continue with the summary at the end of the section.
+
+No clock or random source is consulted, so two runs over the same input produce identical bytes. The same argument applies to a list of lines, where a local change should remain local. Every table in this chapter was produced by the same harness with a fixed seed. The worst case is linear in the length of the chapter, and the common case is constant. For line breaking, the recorded inputs are few, so the check costs less than the work that it avoids. The bound is tight, because an adversary can always choose an edit that reaches every dependent entry. Where two rules conflict, the rule that preserves the visible page wins.
+
+In summary, line breaking preserves the soundness of a list of lines. Where two rules conflict, the rule that preserves the visible page wins. The structure is immutable, so an older version stays valid while a newer one is being built.
+
+\subsection{Hyphenation}\label{sec:layout-2}
+
+Earlier systems left hyphenation implicit, and so rebuilt a list of lines from the beginning each time. The bound is tight, because an adversary can always choose an edit that reaches every dependent entry. For hyphenation, the recorded inputs are few, so the check costs less than the work that it avoids. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result. The same argument applies to a list of lines, where a local change should remain local. The idea goes back to earlier work \cite{driscoll1989persistent}.
+
+The worst case is linear in the length of the chapter, and the common case is constant. An implementation may batch several edits, provided that the final state is the same. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing.
+
+\begin{equation}\label{eq:layout-2}
+C_{20}(n) = \sum_{i=1}^{n} \left( \alpha_i + \beta \log n \right)
+\end{equation}
+
+Equation \eqref{eq:layout-2} gives the cost of hyphenation. The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. A single counter would be simpler, but it would mark every later entry as stale after an insertion.
+
+\begin{itemize}
+  \item Reuse the stored result when all inputs agree.
+  \item Compare the new inputs with the stored ones before any work is done.
+  \item Stop as soon as the recomputed result equals the old one.
+  \item Record the inputs of each result when it is computed.
+\end{itemize}
+
+The same argument applies to a list of lines, where a local change should remain local. No clock or random source is consulted, so two runs over the same input produce identical bytes. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. For hyphenation, the recorded inputs are few, so the check costs less than the work that it avoids. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result. The worst case is linear in the length of the chapter, and the common case is constant.
+
+In summary, hyphenation preserves the soundness of a list of lines. It builds on Section \ref{sec:layout-1}. Relative positions solve this problem, since an insertion changes one offset and leaves the others alone. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence.
+
+\subsection{Glue and Stretch}\label{sec:layout-3}
+
+This section treats glue and stretch, which decides how much of a list of lines must be visited after an edit. Where two rules conflict, the rule that preserves the visible page wins. We call an entry stale when at least one of its recorded inputs has changed since it was stored. The same argument applies to a list of lines, where a local change should remain local. This choice trades a little space for a much simpler proof. The idea goes back to earlier work \cite{myers1986difference}.
+
+A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. This choice trades a little space for a much simpler proof. A single counter would be simpler, but it would mark every later entry as stale after an insertion. Readers who are interested only in the results may continue with the summary at the end of the section.
+
+\begin{equation}\label{eq:layout-3}
+H_{21} = \frac{1}{m} \sum_{j=1}^{m} \sqrt{x_j^2 + y_j^2}
+\end{equation}
+
+Equation \eqref{eq:layout-3} gives the cost of glue and stretch. A single counter would be simpler, but it would mark every later entry as stale after an insertion. The design keeps glue and stretch separate from policy, so either can be replaced without touching the other. Where two rules conflict, the rule that preserves the visible page wins.
+
+The invariant is checked after every step in debug builds and at the end of every test. The design keeps glue and stretch separate from policy, so either can be replaced without touching the other. The structure is immutable, so an older version stays valid while a newer one is being built. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. An update is sound when it yields the same result as a complete rebuild from the edited source. For glue and stretch, the recorded inputs are few, so the check costs less than the work that it avoids. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result.
+
+In summary, glue and stretch preserves the soundness of a list of lines. It builds on Section \ref{sec:layout-2}. We call an entry stale when at least one of its recorded inputs has changed since it was stored. The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing.
+
+\subsection{Vertical Metrics}\label{sec:layout-4}
+
+Earlier systems left vertical metrics implicit, and so rebuilt a list of lines from the beginning each time. The worst case is linear in the length of the chapter, and the common case is constant. The design keeps vertical metrics separate from policy, so either can be replaced without touching the other. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle. An implementation may batch several edits, provided that the final state is the same. The idea goes back to earlier work \cite{guttman1984rtrees}.
+
+For vertical metrics, the recorded inputs are few, so the check costs less than the work that it avoids. The structure is immutable, so an older version stays valid while a newer one is being built. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives.\footnote{This matches the behaviour of the reference implementation.}
+
+\begin{equation}\label{eq:layout-4}
+R_{22}(t) = \int_{0}^{t} \lambda(s) \, ds + \epsilon
+\end{equation}
+
+Equation \eqref{eq:layout-4} gives the cost of vertical metrics. An update is sound when it yields the same result as a complete rebuild from the edited source. The invariant is checked after every step in debug builds and at the end of every test. The design keeps vertical metrics separate from policy, so either can be replaced without touching the other.
+
+No clock or random source is consulted, so two runs over the same input produce identical bytes. Readers who are interested only in the results may continue with the summary at the end of the section. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. The bound is tight, because an adversary can always choose an edit that reaches every dependent entry. The design keeps vertical metrics separate from policy, so either can be replaced without touching the other. We therefore sort by position before hashing, which removes any dependence on allocation order. The same argument applies to a list of lines, where a local change should remain local.
+
+In summary, vertical metrics preserves the soundness of a list of lines. It builds on Section \ref{sec:layout-3}. For vertical metrics, the recorded inputs are few, so the check costs less than the work that it avoids. The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing.
+
+\subsection{Page Breaking}\label{sec:layout-5}
+
+A careful account of page breaking is needed before a list of lines can be updated safely. Readers who are interested only in the results may continue with the summary at the end of the section. We call an entry stale when at least one of its recorded inputs has changed since it was stored. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. A single counter would be simpler, but it would mark every later entry as stale after an insertion. The idea goes back to earlier work \cite{acar2006adaptive}.
+
+The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing. A single counter would be simpler, but it would mark every later entry as stale after an insertion. This choice trades a little space for a much simpler proof. We therefore sort by position before hashing, which removes any dependence on allocation order.
+
+\begin{equation}\label{eq:layout-5}
+\Phi_{23} = \max_{k \le n} \left( d_k + \frac{w_k}{\gamma} \right)
+\end{equation}
+
+Equation \eqref{eq:layout-5} gives the cost of page breaking. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle. We call an entry stale when at least one of its recorded inputs has changed since it was stored. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result.
+
+\begin{enumerate}
+  \item Release entries that are no longer reachable.
+  \item Record the inputs of each result when it is computed.
+  \item Stop as soon as the recomputed result equals the old one.
+  \item Compare the new inputs with the stored ones before any work is done.
+\end{enumerate}
+
+When the result is unchanged, propagation stops and the remaining dependents are never examined. Every table in this chapter was produced by the same harness with a fixed seed. For page breaking, the recorded inputs are few, so the check costs less than the work that it avoids. No clock or random source is consulted, so two runs over the same input produce identical bytes. Readers who are interested only in the results may continue with the summary at the end of the section. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. Where two rules conflict, the rule that preserves the visible page wins.
+
+In summary, page breaking preserves the soundness of a list of lines. It builds on Section \ref{sec:layout-4}. The worst case is linear in the length of the chapter, and the common case is constant. For page breaking, the recorded inputs are few, so the check costs less than the work that it avoids.
+
+\subsection{Float Placement}\label{sec:layout-6}
+
+The study of float placement begins with a plain observation: most edits touch very little of a list of lines. A single counter would be simpler, but it would mark every later entry as stale after an insertion. When the result is unchanged, propagation stops and the remaining dependents are never examined. The design keeps float placement separate from policy, so either can be replaced without touching the other. We therefore sort by position before hashing, which removes any dependence on allocation order. The idea goes back to earlier work \cite{wagner1998efficient}.
+
+Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. A single counter would be simpler, but it would mark every later entry as stale after an insertion. The structure is immutable, so an older version stays valid while a newer one is being built. We call an entry stale when at least one of its recorded inputs has changed since it was stored.
+
+\begin{equation}\label{eq:layout-6}
+P_{24} = \prod_{i=1}^{r} \left( 1 - \frac{p_i}{q} \right)
+\end{equation}
+
+Equation \eqref{eq:layout-6} gives the cost of float placement. The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing. For float placement, the recorded inputs are few, so the check costs less than the work that it avoids. When the result is unchanged, propagation stops and the remaining dependents are never examined.
+
+\begin{table}[htbp]
+\centering
+\caption{Measured cost of float placement by input size.}
+\label{tab:layout}
+\begin{tabular}{lrr}
+\toprule
+Input & Warm (ms) & Cold (ms) \\
+\midrule
+Short & 1.8 & 6.7 \\
+Medium & 3.3 & 8.1 \\
+Long & 1.9 & 6.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table \ref{tab:layout} compares a warm update with a complete rebuild. No clock or random source is consulted, so two runs over the same input produce identical bytes. This choice trades a little space for a much simpler proof.
+
+Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. An implementation may batch several edits, provided that the final state is the same. Every table in this chapter was produced by the same harness with a fixed seed. We call an entry stale when at least one of its recorded inputs has changed since it was stored. Readers who are interested only in the results may continue with the summary at the end of the section. Relative positions solve this problem, since an insertion changes one offset and leaves the others alone.
+
+In summary, float placement preserves the soundness of a list of lines. It builds on Section \ref{sec:layout-5}. The structure is immutable, so an older version stays valid while a newer one is being built. The bound is tight, because an adversary can always choose an edit that reaches every dependent entry.
+
+\subsection{Footnote Insertion}\label{sec:layout-7}
+
+This section treats footnote insertion, which decides how much of a list of lines must be visited after an edit. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle. We therefore sort by position before hashing, which removes any dependence on allocation order. The bound is tight, because an adversary can always choose an edit that reaches every dependent entry. We call an entry stale when at least one of its recorded inputs has changed since it was stored. The idea goes back to earlier work \cite{bayer1972organization}.
+
+A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result. An implementation may batch several edits, provided that the final state is the same. The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing.\footnote{A formal statement appears in the first chapter.}
+
+\begin{equation}\label{eq:layout-7}
+C_{25}(n) = \sum_{i=1}^{n} \left( \alpha_i + \beta \log n \right)
+\end{equation}
+
+Equation \eqref{eq:layout-7} gives the cost of footnote insertion. A single counter would be simpler, but it would mark every later entry as stale after an insertion. The same argument applies to a list of lines, where a local change should remain local. No clock or random source is consulted, so two runs over the same input produce identical bytes.
+
+The same argument applies to a list of lines, where a local change should remain local. Relative positions solve this problem, since an insertion changes one offset and leaves the others alone. When the result is unchanged, propagation stops and the remaining dependents are never examined. The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing. This choice trades a little space for a much simpler proof. The bound is tight, because an adversary can always choose an edit that reaches every dependent entry. Every table in this chapter was produced by the same harness with a fixed seed.
+
+In summary, footnote insertion preserves the soundness of a list of lines. It builds on Section \ref{sec:layout-6}. An update is sound when it yields the same result as a complete rebuild from the edited source. The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing.
+
+\subsection{Column Balance}\label{sec:layout-8}
+
+Earlier systems left column balance implicit, and so rebuilt a list of lines from the beginning each time. For column balance, the recorded inputs are few, so the check costs less than the work that it avoids. Readers who are interested only in the results may continue with the summary at the end of the section. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result. The structure is immutable, so an older version stays valid while a newer one is being built. The idea goes back to earlier work \cite{merkle1988signature}.
+
+For column balance, the recorded inputs are few, so the check costs less than the work that it avoids. The worst case is linear in the length of the chapter, and the common case is constant. The structure is immutable, so an older version stays valid while a newer one is being built. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result.
+
+\begin{equation}\label{eq:layout-8}
+H_{26} = \frac{1}{m} \sum_{j=1}^{m} \sqrt{x_j^2 + y_j^2}
+\end{equation}
+
+Equation \eqref{eq:layout-8} gives the cost of column balance. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. The bound is tight, because an adversary can always choose an edit that reaches every dependent entry.
+
+\begin{itemize}
+  \item Reuse the stored result when all inputs agree.
+  \item Compare the new inputs with the stored ones before any work is done.
+  \item Stop as soon as the recomputed result equals the old one.
+  \item Report the outcome through a structured event.
+\end{itemize}
+
+Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle. For column balance, the recorded inputs are few, so the check costs less than the work that it avoids. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result. The bound is tight, because an adversary can always choose an edit that reaches every dependent entry. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. The worst case is linear in the length of the chapter, and the common case is constant. Where two rules conflict, the rule that preserves the visible page wins.
+
+In summary, column balance preserves the soundness of a list of lines. It builds on Section \ref{sec:layout-7}. Every table in this chapter was produced by the same harness with a fixed seed. The structure is immutable, so an older version stays valid while a newer one is being built.
+
+\subsection{Mathematical Boxes}\label{sec:layout-9}
+
+A careful account of mathematical boxes is needed before a list of lines can be updated safely. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result. Where two rules conflict, the rule that preserves the visible page wins. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. No clock or random source is consulted, so two runs over the same input produce identical bytes. The idea goes back to earlier work \cite{tarjan1985amortized}.
+
+We call an entry stale when at least one of its recorded inputs has changed since it was stored. This choice trades a little space for a much simpler proof. Every table in this chapter was produced by the same harness with a fixed seed. We therefore sort by position before hashing, which removes any dependence on allocation order.
+
+\begin{equation}\label{eq:layout-9}
+R_{27}(t) = \int_{0}^{t} \lambda(s) \, ds + \epsilon
+\end{equation}
+
+Equation \eqref{eq:layout-9} gives the cost of mathematical boxes. Readers who are interested only in the results may continue with the summary at the end of the section. The structure is immutable, so an older version stays valid while a newer one is being built. When the result is unchanged, propagation stops and the remaining dependents are never examined.
+
+The worst case is linear in the length of the chapter, and the common case is constant. When the result is unchanged, propagation stops and the remaining dependents are never examined. The bound is tight, because an adversary can always choose an edit that reaches every dependent entry. This choice trades a little space for a much simpler proof. The design keeps mathematical boxes separate from policy, so either can be replaced without touching the other. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. An implementation may batch several edits, provided that the final state is the same.
+
+In summary, mathematical boxes preserves the soundness of a list of lines. It builds on Section \ref{sec:layout-8}. We call an entry stale when at least one of its recorded inputs has changed since it was stored. This choice trades a little space for a much simpler proof.

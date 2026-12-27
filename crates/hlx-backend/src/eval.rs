@@ -1020,7 +1020,11 @@ impl<V: VfsRead> EvalCtx<'_, V> {
         } else if let Some(rest) = trimmed.strip_prefix("\\author") {
             let (_, arg) = parse_opt_and_braced(rest);
             if let Some(a) = arg {
-                self.config.author = a.replace("\\and", ", ");
+                self.config.author = a
+                    .split("\\and")
+                    .map(str::trim)
+                    .collect::<Vec<_>>()
+                    .join(", ");
             }
         } else if let Some(rest) = trimmed.strip_prefix("\\date") {
             let (_, arg) = parse_opt_and_braced(rest);
@@ -1652,6 +1656,7 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                 let mut cells = Vec::new();
                 for cell_src in split_top_level_table_cells(r_trimmed) {
                     let cell_t = cell_src.trim();
+                    let cell_offset = body_offset + offset_in(body, cell_t);
                     let cell =
                         if let Some((span_cols, spec_str, inner_src)) = parse_multicolumn(cell_t) {
                             let (mc_cols, mc_vrules) =
@@ -1665,7 +1670,7 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                                 parsed,
                                 block,
                                 inner_src.trim(),
-                                body_offset,
+                                cell_offset + cell_t.find(inner_src.trim()).unwrap_or(0),
                                 style,
                                 &mut atoms,
                                 &mut labels,
@@ -1685,7 +1690,7 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                                 parsed,
                                 block,
                                 cell_t,
-                                body_offset,
+                                cell_offset,
                                 style,
                                 &mut atoms,
                                 &mut labels,
@@ -1737,7 +1742,7 @@ impl<V: VfsRead> EvalCtx<'_, V> {
         self.counters.last_label_num = fig_num.clone();
 
         let mut image: Option<ResolvedFigureImage> = None;
-        let mut caption_text: Option<String> = None;
+        let mut caption_text: Option<(String, usize)> = None;
         let mut labels = Vec::new();
 
         if let Some(pos) = body.find("\\includegraphics") {
@@ -1752,8 +1757,16 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                     {
                         let (width_frac_bp, width_is_textwidth, explicit_width_dp) =
                             opts.as_deref().map_or((None, false, None), |o| {
-                                parse_graphics_width(o, self.config.base_font_size_pt)
+                                parse_graphics_width(
+                                    &split_alt_option(o).0,
+                                    self.config.base_font_size_pt,
+                                )
                             });
+                        let alt_text = opts
+                            .as_deref()
+                            .and_then(|o| split_alt_option(o).1)
+                            .or_else(|| extract_alt_command(body))
+                            .unwrap_or(img_path);
                         image = Some(ResolvedFigureImage {
                             image_id,
                             format: fmt,
@@ -1762,7 +1775,7 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                             width_frac_bp,
                             width_is_textwidth,
                             explicit_width_dp,
-                            alt_text: img_path,
+                            alt_text,
                         });
                     }
                 } else {
@@ -1785,7 +1798,10 @@ impl<V: VfsRead> EvalCtx<'_, V> {
         if let Some(pos) = body.find("\\caption") {
             let after = &body[pos + "\\caption".len()..];
             let (_, arg) = parse_opt_and_braced(after);
-            caption_text = arg;
+            caption_text = arg.map(|cap| {
+                let offset = body_offset + offset_in(body, after) + after.find(&cap).unwrap_or(0);
+                (cap, offset)
+            });
         }
 
         for key in extract_labels_in_str(body) {
@@ -1802,7 +1818,8 @@ impl<V: VfsRead> EvalCtx<'_, V> {
         {
             let tab_slice = &body[tab_pos..end_pos + "\\end{tabular}".len()];
             strip_environment(tab_slice).map(|(_, tab_body)| {
-                self.parse_tabular_data(parsed, block, tab_body, body_offset + tab_pos)
+                let offset = body_offset + offset_in(body, tab_body);
+                self.parse_tabular_data(parsed, block, tab_body, offset)
             })
         } else {
             None
@@ -1843,7 +1860,7 @@ impl<V: VfsRead> EvalCtx<'_, V> {
             None
         };
 
-        let caption = caption_text.map(|cap| {
+        let caption = caption_text.map(|(cap, cap_offset)| {
             let style = TextStyle::body(self.config.base_font_size_pt * 0.92);
             let mut atoms = Vec::new();
             let mut cap_labels = Vec::new();
@@ -1859,7 +1876,7 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                 parsed,
                 block,
                 &cap,
-                body_offset,
+                cap_offset,
                 style,
                 &mut atoms,
                 &mut cap_labels,
@@ -1867,8 +1884,10 @@ impl<V: VfsRead> EvalCtx<'_, V> {
             );
             HashedParagraph {
                 span_id: block.span_id,
-                content_hash: *blake3::hash(format!("Figure {fig_num}: {cap}").as_bytes())
-                    .as_bytes(),
+                content_hash: caption_hash(
+                    &format!("Figure {fig_num}: {cap}"),
+                    block.span_for_offset(cap_offset),
+                ),
                 atoms: Arc::new(atoms),
                 labels: Arc::new(cap_labels),
             }
@@ -1912,7 +1931,10 @@ impl<V: VfsRead> EvalCtx<'_, V> {
         let caption_text = cap_pos.and_then(|pos| {
             let after = &body[pos + "\\caption".len()..];
             let (_, arg) = parse_opt_and_braced(after);
-            arg
+            arg.map(|cap| {
+                let offset = body_offset + offset_in(body, after) + after.find(&cap).unwrap_or(0);
+                (cap, offset)
+            })
         });
 
         let mut labels = Vec::new();
@@ -1930,7 +1952,8 @@ impl<V: VfsRead> EvalCtx<'_, V> {
         {
             let tab_slice = &body[tp..end_pos + "\\end{tabular}".len()];
             strip_environment(tab_slice).map(|(_, tab_body)| {
-                self.parse_tabular_data(parsed, block, tab_body, body_offset + tp)
+                let offset = body_offset + offset_in(body, tab_body);
+                self.parse_tabular_data(parsed, block, tab_body, offset)
             })
         } else {
             None
@@ -1975,7 +1998,7 @@ impl<V: VfsRead> EvalCtx<'_, V> {
             None
         };
 
-        let caption = caption_text.map(|cap| {
+        let caption = caption_text.map(|(cap, cap_offset)| {
             let style = TextStyle::body(self.config.base_font_size_pt * 0.92);
             let mut atoms = Vec::new();
             let mut cap_labels = Vec::new();
@@ -1991,7 +2014,7 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                 parsed,
                 block,
                 &cap,
-                body_offset,
+                cap_offset,
                 style,
                 &mut atoms,
                 &mut cap_labels,
@@ -1999,8 +2022,10 @@ impl<V: VfsRead> EvalCtx<'_, V> {
             );
             HashedParagraph {
                 span_id: block.span_id,
-                content_hash: *blake3::hash(format!("Table {tab_num}: {cap}").as_bytes())
-                    .as_bytes(),
+                content_hash: caption_hash(
+                    &format!("Table {tab_num}: {cap}"),
+                    block.span_for_offset(cap_offset),
+                ),
                 atoms: Arc::new(atoms),
                 labels: Arc::new(cap_labels),
             }
@@ -2889,7 +2914,7 @@ fn parse_opt_and_braced(src: &str) -> (Option<String>, Option<String>) {
     let mut s = src.trim_start();
     let mut opt = None;
     if s.starts_with('[')
-        && let Some(end) = s.find(']')
+        && let Some(end) = find_option_end(s)
     {
         opt = Some(s[1..end].to_owned());
         s = s[end + 1..].trim_start();
@@ -2900,6 +2925,83 @@ fn parse_opt_and_braced(src: &str) -> (Option<String>, Option<String>) {
         None
     };
     (opt, arg)
+}
+
+/// Byte offset of `part` within `whole`, or `0` when `part` is not a slice of it.
+fn offset_in(whole: &str, part: &str) -> usize {
+    (part.as_ptr() as usize)
+        .checked_sub(whole.as_ptr() as usize)
+        .filter(|&offset| offset <= whole.len())
+        .unwrap_or(0)
+}
+
+/// Layout cache key of a caption. The span is part of it because a caption can move to another
+/// source line without changing its text, and cached layouts carry spans.
+fn caption_hash(text: &str, span: SpanId) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(text.as_bytes());
+    h.update(&span.into_raw().to_le_bytes());
+    *h.finalize().as_bytes()
+}
+
+/// Returns the byte index of the `]` closing a leading `[...]`, ignoring brackets inside braces.
+fn find_option_end(src: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, b) in src.bytes().enumerate() {
+        match b {
+            b'{' => depth += 1,
+            b'}' => depth = depth.saturating_sub(1),
+            b']' if depth == 0 => return Some(i),
+            _ => {}
+        }
+    }
+    // Unbalanced braces: fall back to the first bracket.
+    src.find(']')
+}
+
+/// Splits graphicx options into the options without `alt={...}` and the alternative text.
+fn split_alt_option(opts: &str) -> (String, Option<String>) {
+    let mut rest = Vec::new();
+    let mut alt = None;
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    let mut parts = Vec::new();
+    for (i, b) in opts.bytes().enumerate() {
+        match b {
+            b'{' => depth += 1,
+            b'}' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => {
+                parts.push(&opts[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&opts[start..]);
+    for part in parts {
+        match part.split_once('=') {
+            Some((key, value)) if key.trim() == "alt" => {
+                let value = value.trim();
+                let text = extract_braced(value).map_or_else(|| value.to_owned(), |(v, _)| v);
+                alt = normalize_alt_text(&text);
+            }
+            _ => rest.push(part),
+        }
+    }
+    (rest.join(","), alt)
+}
+
+/// Extracts the argument of a standalone `\alt{...}` command inside a figure body.
+fn extract_alt_command(body: &str) -> Option<String> {
+    let pos = body.find("\\alt{")?;
+    let (text, _) = extract_braced(&body[pos + "\\alt".len()..])?;
+    normalize_alt_text(&text)
+}
+
+/// Collapses source line breaks and runs of spaces; blank text counts as missing.
+fn normalize_alt_text(text: &str) -> Option<String> {
+    let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!joined.is_empty()).then_some(joined)
 }
 
 fn extract_braced(src: &str) -> Option<(String, &str)> {
@@ -3354,8 +3456,22 @@ fn strip_leading_table_rule(s: &str) -> Option<(TableRuleKind, &str)> {
         let rest = strip_optional_bracket(&s["\\bottomrule".len()..]);
         return Some((TableRuleKind::BottomRule, rest));
     }
-    if is_cmd_prefix(s, "\\cline") {
-        let after = s["\\cline".len()..].trim_start();
+    let partial_rule = if is_cmd_prefix(s, "\\cline") {
+        Some(&s["\\cline".len()..])
+    } else if is_cmd_prefix(s, "\\cmidrule") {
+        // `\cmidrule[width](trim){a-b}`: width and trim only fine-tune the rule's ends.
+        let rest = strip_optional_bracket(&s["\\cmidrule".len()..]).trim_start();
+        Some(
+            match rest.strip_prefix('(').and_then(|r| r.split_once(')')) {
+                Some((_, after_trim)) => after_trim,
+                None => rest,
+            },
+        )
+    } else {
+        None
+    };
+    if let Some(after) = partial_rule {
+        let after = after.trim_start();
         if let Some((arg, rest)) = extract_braced(after) {
             let (start_col, end_col) = if let Some((a, b)) = arg.split_once('-') {
                 let s_col = a.trim().parse::<usize>().unwrap_or(1).max(1);
@@ -3404,6 +3520,7 @@ fn strip_float_control_commands(body: &str) -> String {
     for (cmd, has_opt, num_braced) in [
         ("\\includegraphics", true, 1),
         ("\\caption", true, 1),
+        ("\\alt", false, 1),
         ("\\label", false, 1),
         ("\\centering", false, 0),
     ] {
@@ -3434,7 +3551,7 @@ fn remove_command_occurrences(src: &str, cmd: &str, has_opt: bool, num_braced: u
             let lead = rem.len() - rem.trim_start().len();
             let tr = &rem[lead..];
             if tr.starts_with('[')
-                && let Some(close) = tr.find(']')
+                && let Some(close) = find_option_end(tr)
             {
                 cur += lead + close + 1;
             }

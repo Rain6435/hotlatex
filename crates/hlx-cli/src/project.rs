@@ -20,7 +20,8 @@ pub(crate) struct TrackedFile {
     pub(crate) last_bytes: Vec<u8>,
 }
 
-/// Manages a root `.tex` file and its relative `\input`/`\include`/`\includegraphics` project files.
+/// Manages a root `.tex` file and its relative `\input`/`\include`/`\includegraphics`/bibliography
+/// project files.
 #[derive(Debug)]
 pub(crate) struct ProjectWorkspace {
     root_dir: PathBuf,
@@ -167,7 +168,7 @@ impl ProjectWorkspace {
             let Ok(bytes) = fs::read(&disk_path) else {
                 continue;
             };
-            let is_text = ref_item.kind == ReferenceKind::Tex;
+            let is_text = ref_item.kind != ReferenceKind::Image;
             let last_text = if is_text {
                 match std::str::from_utf8(&bytes) {
                     Ok(s) => Some(s.to_owned()),
@@ -191,7 +192,9 @@ impl ProjectWorkspace {
             );
             added.push(file_id);
 
-            if let Some(child_text) = last_text {
+            if ref_item.kind == ReferenceKind::Tex
+                && let Some(child_text) = last_text
+            {
                 let nested =
                     self.scan_references_recursive(file_id, &child_text, depth + 1, engine)?;
                 added.extend(nested);
@@ -231,6 +234,7 @@ pub(crate) fn decode_utf8<'a>(path: &Path, bytes: &'a [u8]) -> Result<&'a str, C
 enum ReferenceKind {
     Tex,
     Image,
+    Bib,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -252,6 +256,7 @@ fn resolve_candidate_on_disk(
     let extensions: &[&str] = match reference.kind {
         ReferenceKind::Tex => &["", ".tex"],
         ReferenceKind::Image => &["", ".png", ".jpg", ".jpeg"],
+        ReferenceKind::Bib => &["", ".bib"],
     };
 
     let prefixes: Vec<String> = if base_dir.is_empty() {
@@ -285,6 +290,8 @@ fn extract_references(source: &str) -> Vec<FileReference> {
         scan_command_refs(code, "\\includegraphics", ReferenceKind::Image, &mut refs);
         scan_command_refs(code, "\\input", ReferenceKind::Tex, &mut refs);
         scan_command_refs(code, "\\include", ReferenceKind::Tex, &mut refs);
+        scan_command_refs(code, "\\bibliography", ReferenceKind::Bib, &mut refs);
+        scan_command_refs(code, "\\addbibresource", ReferenceKind::Bib, &mut refs);
     }
     refs
 }
@@ -320,12 +327,20 @@ fn scan_command_refs(line: &str, cmd: &str, kind: ReferenceKind, out: &mut Vec<F
         }
 
         if let Some(arg) = parse_optional_and_braced_arg(&line[after_cmd..]) {
-            let trimmed = arg.trim();
-            if !trimmed.is_empty() {
-                out.push(FileReference {
-                    kind,
-                    raw_path: trimmed.to_owned(),
-                });
+            // Only `\bibliography{a,b}` takes a comma-separated list.
+            let paths: Vec<&str> = if kind == ReferenceKind::Bib {
+                arg.split(',').collect()
+            } else {
+                vec![arg]
+            };
+            for path in paths {
+                let trimmed = path.trim();
+                if !trimmed.is_empty() {
+                    out.push(FileReference {
+                        kind,
+                        raw_path: trimmed.to_owned(),
+                    });
+                }
             }
         }
     }
@@ -391,5 +406,23 @@ mod tests {
         assert_eq!(refs[1].raw_path, "appendix");
         assert_eq!(refs[2].kind, ReferenceKind::Image);
         assert_eq!(refs[2].raw_path, "figs/plot");
+    }
+
+    #[test]
+    fn extracts_bibliography_lists_but_not_the_style() {
+        let src =
+            "\\bibliographystyle{plain}\n\\bibliography{refs, extra}\n\\addbibresource{more.bib}";
+        let paths: Vec<_> = extract_references(src)
+            .into_iter()
+            .map(|r| (r.kind, r.raw_path))
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                (ReferenceKind::Bib, "refs".to_owned()),
+                (ReferenceKind::Bib, "extra".to_owned()),
+                (ReferenceKind::Bib, "more.bib".to_owned()),
+            ]
+        );
     }
 }

@@ -1,0 +1,185 @@
+\section{Evaluation}\label{ch:evaluation}
+
+Chapter \ref{ch:output} prepared the ground for this one. This chapter develops evaluation in nine steps and closes each step with the property that later chapters rely on. The central object is a recorded trace.
+
+\subsection{Trace Collection}\label{sec:evaluation-1}
+
+A careful account of trace collection is needed before a recorded trace can be updated safely. No clock or random source is consulted, so two runs over the same input produce identical bytes. We therefore sort by position before hashing, which removes any dependence on allocation order. This choice trades a little space for a much simpler proof. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. The idea goes back to earlier work \cite{knuth1981breaking}.
+
+The structure is immutable, so an older version stays valid while a newer one is being built. Every table in this chapter was produced by the same harness with a fixed seed. An update is sound when it yields the same result as a complete rebuild from the edited source. This choice trades a little space for a much simpler proof.\footnote{A formal statement appears in the first chapter.}
+
+\begin{equation}\label{eq:evaluation-1}
+R_{37}(t) = \int_{0}^{t} \lambda(s) \, ds + \epsilon
+\end{equation}
+
+Equation \eqref{eq:evaluation-1} gives the cost of trace collection. We call an entry stale when at least one of its recorded inputs has changed since it was stored. The worst case is linear in the length of the chapter, and the common case is constant. The bound is tight, because an adversary can always choose an edit that reaches every dependent entry.
+
+The worst case is linear in the length of the chapter, and the common case is constant. The invariant is checked after every step in debug builds and at the end of every test. This choice trades a little space for a much simpler proof. The bound is tight, because an adversary can always choose an edit that reaches every dependent entry. We therefore sort by position before hashing, which removes any dependence on allocation order. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result. The same argument applies to a recorded trace, where a local change should remain local.
+
+In summary, trace collection preserves the soundness of a recorded trace. The worst case is linear in the length of the chapter, and the common case is constant. An implementation may batch several edits, provided that the final state is the same.
+
+\subsection{Latency Measurement}\label{sec:evaluation-2}
+
+A careful account of latency measurement is needed before a recorded trace can be updated safely. The same argument applies to a recorded trace, where a local change should remain local. We call an entry stale when at least one of its recorded inputs has changed since it was stored. No clock or random source is consulted, so two runs over the same input produce identical bytes. Relative positions solve this problem, since an insertion changes one offset and leaves the others alone. The idea goes back to earlier work \cite{driscoll1989persistent}.
+
+The bound is tight, because an adversary can always choose an edit that reaches every dependent entry. The worst case is linear in the length of the chapter, and the common case is constant. Readers who are interested only in the results may continue with the summary at the end of the section. A single counter would be simpler, but it would mark every later entry as stale after an insertion.
+
+\begin{equation}\label{eq:evaluation-2}
+\Phi_{38} = \max_{k \le n} \left( d_k + \frac{w_k}{\gamma} \right)
+\end{equation}
+
+Equation \eqref{eq:evaluation-2} gives the cost of latency measurement. When the result is unchanged, propagation stops and the remaining dependents are never examined. Every table in this chapter was produced by the same harness with a fixed seed. An update is sound when it yields the same result as a complete rebuild from the edited source.
+
+\begin{itemize}
+  \item Compare the new inputs with the stored ones before any work is done.
+  \item Release entries that are no longer reachable.
+  \item Record the inputs of each result when it is computed.
+  \item Stop as soon as the recomputed result equals the old one.
+\end{itemize}
+
+The invariant is checked after every step in debug builds and at the end of every test. The same argument applies to a recorded trace, where a local change should remain local. No clock or random source is consulted, so two runs over the same input produce identical bytes. Readers who are interested only in the results may continue with the summary at the end of the section. An implementation may batch several edits, provided that the final state is the same. The structure is immutable, so an older version stays valid while a newer one is being built. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives.
+
+In summary, latency measurement preserves the soundness of a recorded trace. It builds on Section \ref{sec:evaluation-1}. We call an entry stale when at least one of its recorded inputs has changed since it was stored. The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing.
+
+\subsection{Patch Size}\label{sec:evaluation-3}
+
+Earlier systems left patch size implicit, and so rebuilt a recorded trace from the beginning each time. Every table in this chapter was produced by the same harness with a fixed seed. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle. For patch size, the recorded inputs are few, so the check costs less than the work that it avoids. The idea goes back to earlier work \cite{myers1986difference}.
+
+Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. The invariant is checked after every step in debug builds and at the end of every test. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. A single counter would be simpler, but it would mark every later entry as stale after an insertion.
+
+\begin{equation}\label{eq:evaluation-3}
+P_{39} = \prod_{i=1}^{r} \left( 1 - \frac{p_i}{q} \right)
+\end{equation}
+
+Equation \eqref{eq:evaluation-3} gives the cost of patch size. Every table in this chapter was produced by the same harness with a fixed seed. Readers who are interested only in the results may continue with the summary at the end of the section. The invariant is checked after every step in debug builds and at the end of every test.
+
+We call an entry stale when at least one of its recorded inputs has changed since it was stored. The design keeps patch size separate from policy, so either can be replaced without touching the other. The bound is tight, because an adversary can always choose an edit that reaches every dependent entry. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. An update is sound when it yields the same result as a complete rebuild from the edited source. We therefore sort by position before hashing, which removes any dependence on allocation order. Every table in this chapter was produced by the same harness with a fixed seed.
+
+In summary, patch size preserves the soundness of a recorded trace. It builds on Section \ref{sec:evaluation-2}. We therefore sort by position before hashing, which removes any dependence on allocation order. An update is sound when it yields the same result as a complete rebuild from the edited source.
+
+\subsection{Memory Use}\label{sec:evaluation-4}
+
+The study of memory use begins with a plain observation: most edits touch very little of a recorded trace. The invariant is checked after every step in debug builds and at the end of every test. The same argument applies to a recorded trace, where a local change should remain local. Relative positions solve this problem, since an insertion changes one offset and leaves the others alone. An implementation may batch several edits, provided that the final state is the same. The idea goes back to earlier work \cite{guttman1984rtrees}.
+
+Where two rules conflict, the rule that preserves the visible page wins. We call an entry stale when at least one of its recorded inputs has changed since it was stored. An implementation may batch several edits, provided that the final state is the same. The design keeps memory use separate from policy, so either can be replaced without touching the other.\footnote{The constant depends on the hash width, which is fixed at 256 bits.}
+
+\begin{equation}\label{eq:evaluation-4}
+C_{40}(n) = \sum_{i=1}^{n} \left( \alpha_i + \beta \log n \right)
+\end{equation}
+
+Equation \eqref{eq:evaluation-4} gives the cost of memory use. The worst case is linear in the length of the chapter, and the common case is constant. Every table in this chapter was produced by the same harness with a fixed seed. Where two rules conflict, the rule that preserves the visible page wins.
+
+The same argument applies to a recorded trace, where a local change should remain local. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. The worst case is linear in the length of the chapter, and the common case is constant. The bound is tight, because an adversary can always choose an edit that reaches every dependent entry. When the result is unchanged, propagation stops and the remaining dependents are never examined. No clock or random source is consulted, so two runs over the same input produce identical bytes. Relative positions solve this problem, since an insertion changes one offset and leaves the others alone.
+
+In summary, memory use preserves the soundness of a recorded trace. It builds on Section \ref{sec:evaluation-3}. An update is sound when it yields the same result as a complete rebuild from the edited source. Relative positions solve this problem, since an insertion changes one offset and leaves the others alone.
+
+\subsection{Synchronisation Accuracy}\label{sec:evaluation-5}
+
+Earlier systems left synchronisation accuracy implicit, and so rebuilt a recorded trace from the beginning each time. For synchronisation accuracy, the recorded inputs are few, so the check costs less than the work that it avoids. The invariant is checked after every step in debug builds and at the end of every test. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle. No clock or random source is consulted, so two runs over the same input produce identical bytes. The idea goes back to earlier work \cite{acar2006adaptive}.
+
+Where two rules conflict, the rule that preserves the visible page wins. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. The design keeps synchronisation accuracy separate from policy, so either can be replaced without touching the other.
+
+\begin{equation}\label{eq:evaluation-5}
+H_{41} = \frac{1}{m} \sum_{j=1}^{m} \sqrt{x_j^2 + y_j^2}
+\end{equation}
+
+Equation \eqref{eq:evaluation-5} gives the cost of synchronisation accuracy. The same argument applies to a recorded trace, where a local change should remain local. For synchronisation accuracy, the recorded inputs are few, so the check costs less than the work that it avoids. The structure is immutable, so an older version stays valid while a newer one is being built.
+
+\begin{enumerate}
+  \item Stop as soon as the recomputed result equals the old one.
+  \item Report the outcome through a structured event.
+  \item Reuse the stored result when all inputs agree.
+  \item Release entries that are no longer reachable.
+\end{enumerate}
+
+A single counter would be simpler, but it would mark every later entry as stale after an insertion. The structure is immutable, so an older version stays valid while a newer one is being built. The worst case is linear in the length of the chapter, and the common case is constant. Every table in this chapter was produced by the same harness with a fixed seed. Readers who are interested only in the results may continue with the summary at the end of the section. The same argument applies to a recorded trace, where a local change should remain local. Where two rules conflict, the rule that preserves the visible page wins.
+
+In summary, synchronisation accuracy preserves the soundness of a recorded trace. It builds on Section \ref{sec:evaluation-4}. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence.
+
+\subsection{Raster Equality}\label{sec:evaluation-6}
+
+Earlier systems left raster equality implicit, and so rebuilt a recorded trace from the beginning each time. For raster equality, the recorded inputs are few, so the check costs less than the work that it avoids. Where two rules conflict, the rule that preserves the visible page wins. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle. We therefore sort by position before hashing, which removes any dependence on allocation order. The idea goes back to earlier work \cite{wagner1998efficient}.
+
+The structure is immutable, so an older version stays valid while a newer one is being built. Relative positions solve this problem, since an insertion changes one offset and leaves the others alone. No clock or random source is consulted, so two runs over the same input produce identical bytes. The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing.
+
+\begin{equation}\label{eq:evaluation-6}
+R_{42}(t) = \int_{0}^{t} \lambda(s) \, ds + \epsilon
+\end{equation}
+
+Equation \eqref{eq:evaluation-6} gives the cost of raster equality. No clock or random source is consulted, so two runs over the same input produce identical bytes. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle.
+
+\begin{table}[htbp]
+\centering
+\caption{Measured cost of raster equality by input size.}
+\label{tab:evaluation}
+\begin{tabular}{lrr}
+\toprule
+Input & Warm (ms) & Cold (ms) \\
+\midrule
+Short & 3.9 & 9.4 \\
+Medium & 3.6 & 4.7 \\
+Long & 1.7 & 4.6 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table \ref{tab:evaluation} compares a warm update with a complete rebuild. The worst case is linear in the length of the chapter, and the common case is constant. Where two rules conflict, the rule that preserves the visible page wins.
+
+The structure is immutable, so an older version stays valid while a newer one is being built. The design keeps raster equality separate from policy, so either can be replaced without touching the other. The same argument applies to a recorded trace, where a local change should remain local. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle. We therefore sort by position before hashing, which removes any dependence on allocation order. The bound is tight, because an adversary can always choose an edit that reaches every dependent entry. The worst case is linear in the length of the chapter, and the common case is constant.
+
+In summary, raster equality preserves the soundness of a recorded trace. It builds on Section \ref{sec:evaluation-5}. Readers who are interested only in the results may continue with the summary at the end of the section. When the result is unchanged, propagation stops and the remaining dependents are never examined.
+
+\subsection{Failure Injection}\label{sec:evaluation-7}
+
+A careful account of failure injection is needed before a recorded trace can be updated safely. A single counter would be simpler, but it would mark every later entry as stale after an insertion. An update is sound when it yields the same result as a complete rebuild from the edited source. Every table in this chapter was produced by the same harness with a fixed seed. Where two rules conflict, the rule that preserves the visible page wins. The idea goes back to earlier work \cite{bayer1972organization}.
+
+The same argument applies to a recorded trace, where a local change should remain local. This choice trades a little space for a much simpler proof. The structure is immutable, so an older version stays valid while a newer one is being built. Relative positions solve this problem, since an insertion changes one offset and leaves the others alone.\footnote{The exception is an edit to the preamble, which affects every block.}
+
+\begin{equation}\label{eq:evaluation-7}
+\Phi_{43} = \max_{k \le n} \left( d_k + \frac{w_k}{\gamma} \right)
+\end{equation}
+
+Equation \eqref{eq:evaluation-7} gives the cost of failure injection. When the result is unchanged, propagation stops and the remaining dependents are never examined. The design keeps failure injection separate from policy, so either can be replaced without touching the other. An update is sound when it yields the same result as a complete rebuild from the edited source.
+
+Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. The worst case is linear in the length of the chapter, and the common case is constant. An implementation may batch several edits, provided that the final state is the same. An update is sound when it yields the same result as a complete rebuild from the edited source. The structure is immutable, so an older version stays valid while a newer one is being built. We therefore sort by position before hashing, which removes any dependence on allocation order. The same argument applies to a recorded trace, where a local change should remain local.
+
+In summary, failure injection preserves the soundness of a recorded trace. It builds on Section \ref{sec:evaluation-6}. The worst case is linear in the length of the chapter, and the common case is constant. Readers who are interested only in the results may continue with the summary at the end of the section.
+
+\subsection{Large Manuscripts}\label{sec:evaluation-8}
+
+The study of large manuscripts begins with a plain observation: most edits touch very little of a recorded trace. The same argument applies to a recorded trace, where a local change should remain local. We call an entry stale when at least one of its recorded inputs has changed since it was stored. We therefore sort by position before hashing, which removes any dependence on allocation order. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. The idea goes back to earlier work \cite{merkle1988signature}.
+
+The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result. An implementation may batch several edits, provided that the final state is the same.
+
+\begin{equation}\label{eq:evaluation-8}
+P_{44} = \prod_{i=1}^{r} \left( 1 - \frac{p_i}{q} \right)
+\end{equation}
+
+Equation \eqref{eq:evaluation-8} gives the cost of large manuscripts. Relative positions solve this problem, since an insertion changes one offset and leaves the others alone. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result. The invariant is checked after every step in debug builds and at the end of every test.
+
+\begin{itemize}
+  \item Stop as soon as the recomputed result equals the old one.
+  \item Reuse the stored result when all inputs agree.
+  \item Record the inputs of each result when it is computed.
+  \item Compare the new inputs with the stored ones before any work is done.
+\end{itemize}
+
+The same argument applies to a recorded trace, where a local change should remain local. Where two rules conflict, the rule that preserves the visible page wins. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. The worst case is linear in the length of the chapter, and the common case is constant. This choice trades a little space for a much simpler proof. An implementation may batch several edits, provided that the final state is the same. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives.
+
+In summary, large manuscripts preserves the soundness of a recorded trace. It builds on Section \ref{sec:evaluation-7}. The same argument applies to a recorded trace, where a local change should remain local. The design keeps large manuscripts separate from policy, so either can be replaced without touching the other.
+
+\subsection{User Study}\label{sec:evaluation-9}
+
+A careful account of user study is needed before a recorded trace can be updated safely. The worst case is linear in the length of the chapter, and the common case is constant. The bound is tight, because an adversary can always choose an edit that reaches every dependent entry. This choice trades a little space for a much simpler proof. A single counter would be simpler, but it would mark every later entry as stale after an insertion. The idea goes back to earlier work \cite{tarjan1985amortized}.
+
+The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing. For user study, the recorded inputs are few, so the check costs less than the work that it avoids. A single counter would be simpler, but it would mark every later entry as stale after an insertion. Where two rules conflict, the rule that preserves the visible page wins.
+
+\begin{equation}\label{eq:evaluation-9}
+C_{45}(n) = \sum_{i=1}^{n} \left( \alpha_i + \beta \log n \right)
+\end{equation}
+
+Equation \eqref{eq:evaluation-9} gives the cost of user study. The worst case is linear in the length of the chapter, and the common case is constant. We therefore sort by position before hashing, which removes any dependence on allocation order. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives.
+
+Relative positions solve this problem, since an insertion changes one offset and leaves the others alone. For user study, the recorded inputs are few, so the check costs less than the work that it avoids. When the result is unchanged, propagation stops and the remaining dependents are never examined. The same argument applies to a recorded trace, where a local change should remain local. An implementation may batch several edits, provided that the final state is the same. The worst case is linear in the length of the chapter, and the common case is constant. This choice trades a little space for a much simpler proof.
+
+In summary, user study preserves the soundness of a recorded trace. It builds on Section \ref{sec:evaluation-8}. An update is sound when it yields the same result as a complete rebuild from the edited source. The bound is tight, because an adversary can always choose an edit that reaches every dependent entry.

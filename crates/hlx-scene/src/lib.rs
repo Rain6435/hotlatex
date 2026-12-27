@@ -31,7 +31,9 @@ mod hash;
 mod resource;
 mod scene;
 
-pub use crate::diff::{DocumentDiff, DocumentScene, MovedItem, PageModification, diff_documents};
+pub use crate::diff::{
+    DocumentDiff, DocumentScene, MovedItem, PageModification, diff_documents, diff_page_lists,
+};
 pub use crate::error::SceneError;
 pub use crate::geometry::{Color, Point, Rect, Size, Transform2D, to_pdf_coords};
 pub use crate::hash::{

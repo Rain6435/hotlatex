@@ -1,0 +1,86 @@
+\documentclass[11pt]{article}
+\usepackage{amsmath,booktabs,graphicx,geometry,hyperref}
+\geometry{a4paper,margin=1in}
+
+\title{Harbour Air Quality: Annual Accessibility-Ready Report}
+\author{Coastal Monitoring Office}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\section{Summary}\label{sec:summary}
+This report presents one year of air quality measurements from five stations around the harbour. It is published as an archival and accessible file, so headings, figures, formulas and tables all carry structure that assistive technology can read. The annual mean fell at every station, and Figure \ref{fig:trend} shows the monthly trend.
+
+\subsection{Key Findings}\label{sec:findings}
+\begin{enumerate}
+  \item Fine particulate levels fell by eighteen percent against the previous year.
+  \item The ferry terminal remains the only site above the guideline value.
+  \item Sensor availability exceeded ninety-seven percent in every quarter.
+\end{enumerate}
+
+\subsection{How to Read This Report}\label{sec:reading}
+Each figure has a text alternative, and each table has a header row. Section \ref{sec:method} explains the averaging method, and Table \ref{tab:stations} lists the annual result for each station.
+
+\section{Method}\label{sec:method}
+Stations record a value every ten minutes. Records are screened for faults before they are averaged.
+
+\subsection{Averaging}\label{sec:averaging}
+Let $x_i$ be a valid reading and let $w_i$ be the time that it represents. The annual mean and its standard error are
+\begin{align}
+\bar{x} &= \frac{\sum_{i=1}^{n} w_i x_i}{\sum_{i=1}^{n} w_i} \label{eq:mean} \\
+s_{\bar{x}} &= \sqrt{\frac{1}{n(n-1)} \sum_{i=1}^{n} \left( x_i - \bar{x} \right)^2} \label{eq:error}
+\end{align}
+
+\subsubsection{Missing Data}\label{sec:missing}
+Gaps shorter than one hour are filled by linear interpolation. Longer gaps are left empty, and their weight in Equation \eqref{eq:mean} is zero.
+
+\subsubsection{Calibration}\label{sec:calibration}
+Every sensor is compared with a reference instrument twice a year. A linear correction is applied when the difference is larger than the error in Equation \eqref{eq:error}.
+
+\section{Results}\label{sec:results}
+
+\subsection{Seasonal Trend}\label{sec:trend}
+Winter values are higher because still air traps emissions near the ground. The decline from March onwards follows the change of ferry fuel.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.7\textwidth,alt={Bar chart of twelve monthly means. Values fall from 21 in January to 9 in July, then rise to 15 in December.}]{figures/trend.png}
+\caption{Monthly mean concentration across all stations, in micrograms per cubic metre.}
+\label{fig:trend}
+\end{figure}
+
+\subsection{Results by Station}\label{sec:stations}
+Table \ref{tab:stations} compares both years. The guideline value is fifteen micrograms per cubic metre.
+
+\begin{table}[htbp]
+\centering
+\caption{Annual mean by station, in micrograms per cubic metre.}
+\label{tab:stations}
+\begin{tabular}{lrrr}
+\toprule
+Station & 2025 & 2026 & Change \\
+\midrule
+Ferry terminal & 19.8 & 16.1 & -3.7 \\
+Fish market & 15.2 & 12.6 & -2.6 \\
+Old customs house & 14.9 & 12.3 & -2.6 \\
+North pier & 12.4 & 10.4 & -2.0 \\
+Lighthouse & 9.1 & 7.6 & -1.5 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Network}\label{sec:network}
+Figure \ref{fig:map} shows how the stations are arranged. Two stations share a mast with the weather service, which provides wind data for screening.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.6\textwidth]{figures/network.png}
+\alt{Schematic of five stations placed in an arc around the harbour, with the ferry terminal at the centre.}
+\caption{Position of the five monitoring stations.}
+\label{fig:map}
+\end{figure}
+
+\section{Recommendations}\label{sec:recommendations}
+The office recommends shore power at the ferry terminal, a second reference instrument, and a review of the guideline value after another full year of data.
+\end{document}

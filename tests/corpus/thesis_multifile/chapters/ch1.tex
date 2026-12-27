@@ -1,0 +1,185 @@
+\section{Foundations}\label{ch:foundations}
+
+This chapter develops foundations in nine steps and closes each step with the property that later chapters rely on. The central object is a dependency graph.
+
+\subsection{Dependency Records}\label{sec:foundations-1}
+
+This section treats dependency records, which decides how much of a dependency graph must be visited after an edit. The structure is immutable, so an older version stays valid while a newer one is being built. The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing. No clock or random source is consulted, so two runs over the same input produce identical bytes. A single counter would be simpler, but it would mark every later entry as stale after an insertion. The idea goes back to earlier work \cite{knuth1981breaking}.
+
+Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. Where two rules conflict, the rule that preserves the visible page wins. For dependency records, the recorded inputs are few, so the check costs less than the work that it avoids. An implementation may batch several edits, provided that the final state is the same.\footnote{A formal statement appears in the first chapter.}
+
+\begin{equation}\label{eq:foundations-1}
+H_{1} = \frac{1}{m} \sum_{j=1}^{m} \sqrt{x_j^2 + y_j^2}
+\end{equation}
+
+Equation \eqref{eq:foundations-1} gives the cost of dependency records. The worst case is linear in the length of the chapter, and the common case is constant. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result. We call an entry stale when at least one of its recorded inputs has changed since it was stored.
+
+The structure is immutable, so an older version stays valid while a newer one is being built. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. An update is sound when it yields the same result as a complete rebuild from the edited source. The design keeps dependency records separate from policy, so either can be replaced without touching the other. No clock or random source is consulted, so two runs over the same input produce identical bytes. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. Readers who are interested only in the results may continue with the summary at the end of the section.
+
+In summary, dependency records preserves the soundness of a dependency graph. This choice trades a little space for a much simpler proof. An implementation may batch several edits, provided that the final state is the same.
+
+\subsection{Memoised Functions}\label{sec:foundations-2}
+
+Earlier systems left memoised functions implicit, and so rebuilt a dependency graph from the beginning each time. Where two rules conflict, the rule that preserves the visible page wins. An update is sound when it yields the same result as a complete rebuild from the edited source. The invariant is checked after every step in debug builds and at the end of every test. The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing. The idea goes back to earlier work \cite{driscoll1989persistent}.
+
+The invariant is checked after every step in debug builds and at the end of every test. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. Every table in this chapter was produced by the same harness with a fixed seed. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle.
+
+\begin{equation}\label{eq:foundations-2}
+R_{2}(t) = \int_{0}^{t} \lambda(s) \, ds + \epsilon
+\end{equation}
+
+Equation \eqref{eq:foundations-2} gives the cost of memoised functions. When the result is unchanged, propagation stops and the remaining dependents are never examined. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. For memoised functions, the recorded inputs are few, so the check costs less than the work that it avoids.
+
+\begin{itemize}
+  \item Release entries that are no longer reachable.
+  \item Report the outcome through a structured event.
+  \item Record the inputs of each result when it is computed.
+  \item Reuse the stored result when all inputs agree.
+\end{itemize}
+
+The design keeps memoised functions separate from policy, so either can be replaced without touching the other. No clock or random source is consulted, so two runs over the same input produce identical bytes. An implementation may batch several edits, provided that the final state is the same. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. We therefore sort by position before hashing, which removes any dependence on allocation order. Every table in this chapter was produced by the same harness with a fixed seed.
+
+In summary, memoised functions preserves the soundness of a dependency graph. It builds on Section \ref{sec:foundations-1}. The worst case is linear in the length of the chapter, and the common case is constant. The same argument applies to a dependency graph, where a local change should remain local.
+
+\subsection{Content Hashing}\label{sec:foundations-3}
+
+This section treats content hashing, which decides how much of a dependency graph must be visited after an edit. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. This choice trades a little space for a much simpler proof. Where two rules conflict, the rule that preserves the visible page wins. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. The idea goes back to earlier work \cite{myers1986difference}.
+
+Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle. An update is sound when it yields the same result as a complete rebuild from the edited source. The design keeps content hashing separate from policy, so either can be replaced without touching the other. Readers who are interested only in the results may continue with the summary at the end of the section.
+
+\begin{equation}\label{eq:foundations-3}
+\Phi_{3} = \max_{k \le n} \left( d_k + \frac{w_k}{\gamma} \right)
+\end{equation}
+
+Equation \eqref{eq:foundations-3} gives the cost of content hashing. An update is sound when it yields the same result as a complete rebuild from the edited source. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives.
+
+The same argument applies to a dependency graph, where a local change should remain local. Every table in this chapter was produced by the same harness with a fixed seed. An implementation may batch several edits, provided that the final state is the same. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle. We therefore sort by position before hashing, which removes any dependence on allocation order. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. Where two rules conflict, the rule that preserves the visible page wins.
+
+In summary, content hashing preserves the soundness of a dependency graph. It builds on Section \ref{sec:foundations-2}. The invariant is checked after every step in debug builds and at the end of every test. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result.
+
+\subsection{Change Propagation}\label{sec:foundations-4}
+
+Earlier systems left change propagation implicit, and so rebuilt a dependency graph from the beginning each time. The invariant is checked after every step in debug builds and at the end of every test. The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing. Every table in this chapter was produced by the same harness with a fixed seed. No clock or random source is consulted, so two runs over the same input produce identical bytes. The idea goes back to earlier work \cite{guttman1984rtrees}.
+
+Readers who are interested only in the results may continue with the summary at the end of the section. The same argument applies to a dependency graph, where a local change should remain local. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle. This choice trades a little space for a much simpler proof.\footnote{The constant depends on the hash width, which is fixed at 256 bits.}
+
+\begin{equation}\label{eq:foundations-4}
+P_{4} = \prod_{i=1}^{r} \left( 1 - \frac{p_i}{q} \right)
+\end{equation}
+
+Equation \eqref{eq:foundations-4} gives the cost of change propagation. The same argument applies to a dependency graph, where a local change should remain local. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle. We call an entry stale when at least one of its recorded inputs has changed since it was stored.
+
+We call an entry stale when at least one of its recorded inputs has changed since it was stored. A single counter would be simpler, but it would mark every later entry as stale after an insertion. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result. For change propagation, the recorded inputs are few, so the check costs less than the work that it avoids. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle. We therefore sort by position before hashing, which removes any dependence on allocation order. An update is sound when it yields the same result as a complete rebuild from the edited source.
+
+In summary, change propagation preserves the soundness of a dependency graph. It builds on Section \ref{sec:foundations-3}. When the result is unchanged, propagation stops and the remaining dependents are never examined. The same argument applies to a dependency graph, where a local change should remain local.
+
+\subsection{Cut-Off Rules}\label{sec:foundations-5}
+
+This section treats cut-off rules, which decides how much of a dependency graph must be visited after an edit. We therefore sort by position before hashing, which removes any dependence on allocation order. The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing. For cut-off rules, the recorded inputs are few, so the check costs less than the work that it avoids. A single counter would be simpler, but it would mark every later entry as stale after an insertion. The idea goes back to earlier work \cite{acar2006adaptive}.
+
+When the result is unchanged, propagation stops and the remaining dependents are never examined. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing. Readers who are interested only in the results may continue with the summary at the end of the section.
+
+\begin{equation}\label{eq:foundations-5}
+C_{5}(n) = \sum_{i=1}^{n} \left( \alpha_i + \beta \log n \right)
+\end{equation}
+
+Equation \eqref{eq:foundations-5} gives the cost of cut-off rules. We therefore sort by position before hashing, which removes any dependence on allocation order. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence.
+
+\begin{enumerate}
+  \item Reuse the stored result when all inputs agree.
+  \item Report the outcome through a structured event.
+  \item Compare the new inputs with the stored ones before any work is done.
+  \item Stop as soon as the recomputed result equals the old one.
+\end{enumerate}
+
+An update is sound when it yields the same result as a complete rebuild from the edited source. We call an entry stale when at least one of its recorded inputs has changed since it was stored. Readers who are interested only in the results may continue with the summary at the end of the section. The bound is tight, because an adversary can always choose an edit that reaches every dependent entry. When the result is unchanged, propagation stops and the remaining dependents are never examined. For cut-off rules, the recorded inputs are few, so the check costs less than the work that it avoids. An implementation may batch several edits, provided that the final state is the same.
+
+In summary, cut-off rules preserves the soundness of a dependency graph. It builds on Section \ref{sec:foundations-4}. When the result is unchanged, propagation stops and the remaining dependents are never examined. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle.
+
+\subsection{Persistent Trees}\label{sec:foundations-6}
+
+The study of persistent trees begins with a plain observation: most edits touch very little of a dependency graph. The bound is tight, because an adversary can always choose an edit that reaches every dependent entry. The invariant is checked after every step in debug builds and at the end of every test. A single counter would be simpler, but it would mark every later entry as stale after an insertion. An update is sound when it yields the same result as a complete rebuild from the edited source. The idea goes back to earlier work \cite{wagner1998efficient}.
+
+For persistent trees, the recorded inputs are few, so the check costs less than the work that it avoids. Relative positions solve this problem, since an insertion changes one offset and leaves the others alone. Where two rules conflict, the rule that preserves the visible page wins. The same argument applies to a dependency graph, where a local change should remain local.
+
+\begin{equation}\label{eq:foundations-6}
+H_{6} = \frac{1}{m} \sum_{j=1}^{m} \sqrt{x_j^2 + y_j^2}
+\end{equation}
+
+Equation \eqref{eq:foundations-6} gives the cost of persistent trees. The bound is tight, because an adversary can always choose an edit that reaches every dependent entry. The invariant is checked after every step in debug builds and at the end of every test. Every table in this chapter was produced by the same harness with a fixed seed.
+
+\begin{table}[htbp]
+\centering
+\caption{Measured cost of persistent trees by input size.}
+\label{tab:foundations}
+\begin{tabular}{lrr}
+\toprule
+Input & Warm (ms) & Cold (ms) \\
+\midrule
+Short & 3.2 & 7.1 \\
+Medium & 0.6 & 8.2 \\
+Long & 2.4 & 9.1 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table \ref{tab:foundations} compares a warm update with a complete rebuild. For persistent trees, the recorded inputs are few, so the check costs less than the work that it avoids. No clock or random source is consulted, so two runs over the same input produce identical bytes.
+
+A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. For persistent trees, the recorded inputs are few, so the check costs less than the work that it avoids. The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. The same argument applies to a dependency graph, where a local change should remain local. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result. We call an entry stale when at least one of its recorded inputs has changed since it was stored.
+
+In summary, persistent trees preserves the soundness of a dependency graph. It builds on Section \ref{sec:foundations-5}. The design keeps persistent trees separate from policy, so either can be replaced without touching the other. For persistent trees, the recorded inputs are few, so the check costs less than the work that it avoids.
+
+\subsection{Edit Scripts}\label{sec:foundations-7}
+
+This section treats edit scripts, which decides how much of a dependency graph must be visited after an edit. The worst case is linear in the length of the chapter, and the common case is constant. Where two rules conflict, the rule that preserves the visible page wins. No clock or random source is consulted, so two runs over the same input produce identical bytes. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle. The idea goes back to earlier work \cite{bayer1972organization}.
+
+Where two rules conflict, the rule that preserves the visible page wins. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. An update is sound when it yields the same result as a complete rebuild from the edited source.\footnote{The exception is an edit to the preamble, which affects every block.}
+
+\begin{equation}\label{eq:foundations-7}
+R_{7}(t) = \int_{0}^{t} \lambda(s) \, ds + \epsilon
+\end{equation}
+
+Equation \eqref{eq:foundations-7} gives the cost of edit scripts. We call an entry stale when at least one of its recorded inputs has changed since it was stored. When the result is unchanged, propagation stops and the remaining dependents are never examined. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result.
+
+This choice trades a little space for a much simpler proof. For edit scripts, the recorded inputs are few, so the check costs less than the work that it avoids. When the result is unchanged, propagation stops and the remaining dependents are never examined. Readers who are interested only in the results may continue with the summary at the end of the section. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. Relative positions solve this problem, since an insertion changes one offset and leaves the others alone. We call an entry stale when at least one of its recorded inputs has changed since it was stored.
+
+In summary, edit scripts preserves the soundness of a dependency graph. It builds on Section \ref{sec:foundations-6}. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing.
+
+\subsection{Stable Identity}\label{sec:foundations-8}
+
+A careful account of stable identity is needed before a dependency graph can be updated safely. For stable identity, the recorded inputs are few, so the check costs less than the work that it avoids. The invariant is checked after every step in debug builds and at the end of every test. Relative positions solve this problem, since an insertion changes one offset and leaves the others alone. No clock or random source is consulted, so two runs over the same input produce identical bytes. The idea goes back to earlier work \cite{merkle1988signature}.
+
+When the result is unchanged, propagation stops and the remaining dependents are never examined. We therefore sort by position before hashing, which removes any dependence on allocation order. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result. For stable identity, the recorded inputs are few, so the check costs less than the work that it avoids.
+
+\begin{equation}\label{eq:foundations-8}
+\Phi_{8} = \max_{k \le n} \left( d_k + \frac{w_k}{\gamma} \right)
+\end{equation}
+
+Equation \eqref{eq:foundations-8} gives the cost of stable identity. An implementation may batch several edits, provided that the final state is the same. The same argument applies to a dependency graph, where a local change should remain local. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence.
+
+\begin{itemize}
+  \item Record the inputs of each result when it is computed.
+  \item Compare the new inputs with the stored ones before any work is done.
+  \item Stop as soon as the recomputed result equals the old one.
+  \item Reuse the stored result when all inputs agree.
+\end{itemize}
+
+An update is sound when it yields the same result as a complete rebuild from the edited source. When the result is unchanged, propagation stops and the remaining dependents are never examined. Where two rules conflict, the rule that preserves the visible page wins. Relative positions solve this problem, since an insertion changes one offset and leaves the others alone. We therefore sort by position before hashing, which removes any dependence on allocation order. An implementation may batch several edits, provided that the final state is the same. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle.
+
+In summary, stable identity preserves the soundness of a dependency graph. It builds on Section \ref{sec:foundations-7}. A single counter would be simpler, but it would mark every later entry as stale after an insertion. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives.
+
+\subsection{Cost Accounting}\label{sec:foundations-9}
+
+This section treats cost accounting, which decides how much of a dependency graph must be visited after an edit. The structure is immutable, so an older version stays valid while a newer one is being built. For cost accounting, the recorded inputs are few, so the check costs less than the work that it avoids. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. We call an entry stale when at least one of its recorded inputs has changed since it was stored. The idea goes back to earlier work \cite{tarjan1985amortized}.
+
+This choice trades a little space for a much simpler proof. The invariant is checked after every step in debug builds and at the end of every test. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. The worst case is linear in the length of the chapter, and the common case is constant.
+
+\begin{equation}\label{eq:foundations-9}
+P_{9} = \prod_{i=1}^{r} \left( 1 - \frac{p_i}{q} \right)
+\end{equation}
+
+Equation \eqref{eq:foundations-9} gives the cost of cost accounting. The design keeps cost accounting separate from policy, so either can be replaced without touching the other. An update is sound when it yields the same result as a complete rebuild from the edited source. The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing.
+
+Relative positions solve this problem, since an insertion changes one offset and leaves the others alone. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. No clock or random source is consulted, so two runs over the same input produce identical bytes. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. An update is sound when it yields the same result as a complete rebuild from the edited source. An implementation may batch several edits, provided that the final state is the same. The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing.
+
+In summary, cost accounting preserves the soundness of a dependency graph. It builds on Section \ref{sec:foundations-8}. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing.

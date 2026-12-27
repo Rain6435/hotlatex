@@ -1,0 +1,105 @@
+\documentclass[10pt,twocolumn]{article}
+\usepackage{amsmath,amssymb,booktabs,graphicx,geometry,hyperref}
+\geometry{letterpaper,margin=0.75in}
+
+\title{Delta-Bounded Document Compilation: Incremental Typesetting with Append-Only Page Updates}
+\author{Mara Ellison \and Tomas Rehnquist \and Ines Okafor}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Batch typesetting systems recompute a whole document for every keystroke. We describe a compiler whose work is proportional to the size of an edit rather than to the size of the manuscript. Paragraph layouts are memoised on content hashes, pages are compared as canonical scene trees, and the output file is only ever extended by a compact revision. On a sixty-page thesis the median warm update completes in a few milliseconds and appends less than four kilobytes.
+\end{abstract}
+
+\section{Introduction}\label{sec:intro}
+The classical line-breaking algorithm of Knuth and Plass \cite{knuth1981breaking} optimises one paragraph at a time, yet the systems built around it rerun every paragraph after each change. Interactive editors therefore show a stale preview while a batch job runs in the background. Incremental computation offers a principled alternative \cite{acar2006adaptive,hammer2014adapton}: record what each result depended on, and recompute only what an edit can reach.
+
+This paper applies that idea to the complete path from source text to a paginated file. Our contributions are threefold:
+\begin{itemize}
+  \item a scene representation whose hashes are stable under edits elsewhere in the document;
+  \item a bound on update cost, stated in Section \ref{sec:model} and proved from Equation \eqref{eq:cost};
+  \item an evaluation on realistic manuscripts, summarised in Table \ref{tab:latency}.
+\end{itemize}
+
+\section{System Model}\label{sec:model}
+A document is a sequence of blocks $b_1, \ldots, b_n$. Layout is a pure function of a block, the column width $w$ and the resolved references $\rho$. An edit replaces one block and may change $\rho$.
+
+\subsection{Update Cost}\label{sec:cost}
+Let $D$ be the set of dirty blocks and let $N$ be the number of pages. The cost of an update separates into a layout term and a file term:
+\begin{align}
+T(D, N) &= \sum_{b \in D} \left( \alpha \, |b| + \beta \right) + \gamma \log_{16} N \label{eq:cost} \\
+S(D, N) &\le \kappa \, |P(D)| + \lambda \left( 1 + \log_{16} N \right) \label{eq:size}
+\end{align}
+where $P(D)$ is the set of pages that contain a dirty block. The logarithmic terms come from the balanced page tree \cite{bayer1972organization}. Equation \eqref{eq:size} shows that the appended revision does not depend on the length of the file.
+
+\subsection{Coordinate Transforms}\label{sec:transforms}
+Every scene item carries an affine placement. Composing a parent placement with a child placement is a matrix product in homogeneous coordinates:
+\begin{align}
+\begin{pmatrix} x' \\ y' \\ 1 \end{pmatrix} &=
+\begin{pmatrix} a & c & e \\ b & d & f \\ 0 & 0 & 1 \end{pmatrix}
+\begin{pmatrix} x \\ y \\ 1 \end{pmatrix} \label{eq:affine}
+\end{align}
+The inverse of the linear part exists whenever $ad - bc \neq 0$, and is used to map a click in Equation \eqref{eq:affine} back to a source location.
+
+\subsection{Reference Convergence}\label{sec:refs}
+Labels and citations form a fixed-point problem. Writing $\rho_k$ for the reference table after pass $k$, iteration stops once
+\begin{equation}\label{eq:fixpoint}
+\left\| \rho_{k+1} - \rho_k \right\| = \sum_{i=1}^{m} \left| \rho_{k+1}(i) - \rho_k(i) \right| = 0 .
+\end{equation}
+In practice two passes suffice, because a typical edit moves no label across a page boundary.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.9\textwidth]{figures/pipeline.png}
+\caption{The update pipeline. An edit flows from the source through memoised layout and scene comparison to an appended revision; unchanged stages are skipped.}
+\label{fig:pipeline}
+\end{figure*}
+
+\section{Implementation}\label{sec:impl}
+Figure \ref{fig:pipeline} shows the stages. The parser keeps a persistent syntax tree, so an edit invalidates only the nodes on one root path \cite{wagner1998efficient}. Each paragraph is keyed by its content hash, its measure and the references that it uses. Pages are assembled from cached lines, which makes pagination cheap even when a paragraph grows by a line and every later page shifts.
+
+The writer never rewrites earlier bytes. It appends the changed objects and a cross-reference stream that points back to the previous one, as the file format standard permits \cite{iso32000}. A reader that opens the file at any moment sees a complete document, and the history can be compacted when the editor is idle.
+
+\subsection{Balanced Page Tree}\label{sec:tree}
+A flat page array would force every update to rewrite one entry per page. We keep pages in a tree of fan-out sixteen instead. Changing one leaf rewrites that leaf and its ancestors, which is the source of the logarithm in Equation \eqref{eq:cost}.
+
+\subsection{Selective Rasterisation}\label{sec:raster}
+The viewer receives the rectangles that changed between two scenes. Only the tiles that intersect those rectangles are drawn again. Correctness requires that a tile drawn alone matches the same region of a full page, so glyph positions are never snapped to a tile origin.
+
+\section{Evaluation}\label{sec:eval}
+We replayed editing traces against three manuscripts. Table \ref{tab:latency} reports the median of one thousand edits for each stage. Layout dominates for short documents, and serialisation is almost constant.
+
+\begin{table}[t]
+\centering
+\caption{Median warm update cost by stage.}
+\label{tab:latency}
+\begin{tabular}{p{1.1in}rr}
+\toprule
+ & \multicolumn{2}{c}{Pages} \\
+\cmidrule{2-3}
+Stage & 6 & 60 \\
+\midrule
+Parse (ms) & 0.3 & 0.4 \\
+Layout (ms) & 1.1 & 1.9 \\
+Compare (ms) & 0.2 & 0.8 \\
+Append (KB) & 2.4 & 3.1 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The gap between six and sixty pages is small, which agrees with the bound in Equation \eqref{eq:cost}. Edits that change a citation key are slower, since the bibliography must be sorted again and its labels renumbered. Even then, only the pages that cite a renumbered work are written.
+
+\subsection{Threats to Validity}\label{sec:threats}
+The traces were recorded from a small group of authors. Documents dominated by large vector drawings would shift cost from layout to serialisation. We also exclude the first compilation, which must still visit every block.
+
+\section{Related Work}\label{sec:related}
+Self-adjusting computation \cite{acar2006adaptive} and demand-driven variants \cite{hammer2014adapton} provide the general theory. Incremental parsing has a long history in programming environments \cite{wagner1998efficient}. Our work differs in carrying the dependency information through pagination and into the bytes of the output file.
+
+\section{Conclusion}\label{sec:conclusion}
+Typesetting is well suited to incremental computation, because most edits are local and most layout is independent of its neighbours. Treating the output file as an append-only log removes the last batch step. Future work includes concurrent editing and finer reuse inside display mathematics.
+
+\bibliographystyle{plain}
+\bibliography{refs}
+\end{document}

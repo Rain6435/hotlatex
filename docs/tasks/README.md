@@ -80,7 +80,7 @@ flowchart TD
 | **T15** | [T15-interactive-web-editor-and-viewer.md](T15-interactive-web-editor-and-viewer.md) | `web/` | T14 |
 | **T16** | [T16-hlx-cli-and-release-workflow.md](T16-hlx-cli-and-release-workflow.md) | `hlx-cli`, `.github/workflows/release.yml` | T10, T12, T14 |
 
-### Milestone 6: Production LaTeX Parity — Deep Pure-Rust Engine (6B) & Real XeTeX/Tectonic Worker (6A)
+### Milestone 6: Production LaTeX Parity — Deep Pure-Rust Engine (6B) & Real XeTeX/Tectonic Worker (6A) *(Complete)*
 | ID | File | Track | Crate(s) / Dir | Depends On |
 | :--- | :--- | :---: | :--- | :--- |
 | **T17** | [T17-advanced-math-layout.md](T17-advanced-math-layout.md) | 6B | `hlx-backend` | T08, T13 |
