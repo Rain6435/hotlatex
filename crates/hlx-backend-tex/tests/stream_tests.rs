@@ -151,3 +151,41 @@ fn text_from_other_files_has_no_source_in_the_root_file() {
     assert!(!span.is_detached());
     assert!(host.backend.span_table(host.root).is_some());
 }
+
+#[test]
+fn a_rewind_replaces_pages_that_were_never_taken() {
+    // Rewinds to a checkpoint that still waits in the queue, and to one from before it.
+    for (rewind_to, kept) in [(2, vec![10.0, 11.0]), (1, vec![10.0])] {
+        let mut host = Host::new();
+        host.ship(1, 10.0);
+        host.stream.checkpoint();
+        host.converge();
+        host.ship(2, 11.0);
+        host.stream.checkpoint();
+        host.ship(3, 12.0);
+        host.stream.rewind(rewind_to);
+        let mut heights = kept;
+        for height in [20.0, 21.0] {
+            heights.push(height);
+            host.ship(i32::try_from(heights.len()).unwrap(), height);
+        }
+        host.stream.finish(String::new());
+        let edited = host.converge();
+
+        let mut fresh = Host::new();
+        for (number, height) in (1..).zip(heights) {
+            fresh.ship(number, height);
+        }
+        fresh.stream.finish(String::new());
+        let expected = fresh.converge();
+        let hashes = |output: &CompileOutput| -> Vec<_> {
+            output
+                .pages
+                .iter()
+                .map(|page| page.content_hash())
+                .collect()
+        };
+        assert_eq!(hashes(&edited), hashes(&expected), "rewind to {rewind_to}");
+        assert!(edited.converged);
+    }
+}

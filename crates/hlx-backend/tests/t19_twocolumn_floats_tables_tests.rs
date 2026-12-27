@@ -114,9 +114,9 @@ This abstract spans across the full text width before dual-column body flow begi
         out.diagnostics
     );
     assert!(
-        out.document.pages.len() >= 2,
+        out.pages.len() >= 2,
         "expected multi-page two-column document, got {} pages",
-        out.document.pages.len()
+        out.pages.len()
     );
 
     // US Letter default: width=612, margins=72 -> text_w=468, col_sep=18, col_w=225.
@@ -130,7 +130,7 @@ This abstract spans across the full text width before dual-column body flow begi
     let col2_max_x = margin_l + text_w;
 
     // 1) Verify `\maketitle` spans across the center gutter (`> col1_max_x` and centered in text_w).
-    let p0 = &out.document.pages[0];
+    let p0 = &out.pages[0];
     let mut p0_runs = Vec::new();
     collect_glyph_runs(p0, &mut p0_runs);
     let title_run = p0_runs
@@ -146,7 +146,7 @@ This abstract spans across the full text width before dual-column body flow begi
     // 2) Verify body paragraphs occupy the two non-overlapping column x-ranges.
     let mut saw_col1 = false;
     let mut saw_col2 = false;
-    for page in &out.document.pages {
+    for page in &out.pages {
         let mut runs = Vec::new();
         collect_glyph_runs(page, &mut runs);
         for (item, run) in runs {
@@ -178,7 +178,6 @@ This abstract spans across the full text width before dual-column body flow begi
 
     // 3) Verify `figure*` spans full width at the top of its page without overlapping either column.
     let (fig_page_idx, fig_page, fig_item) = out
-        .document
         .pages
         .iter()
         .enumerate()
@@ -234,7 +233,7 @@ This abstract spans across the full text width before dual-column body flow begi
     }
 
     // Verify \ref{fig:banner} and \pageref{fig:banner} resolved accurately.
-    let all_text: String = out.document.pages.iter().map(page_text).collect();
+    let all_text: String = out.pages.iter().map(|page| page_text(page)).collect();
     let expected_page = fig_page_idx + 1;
     assert!(
         all_text.contains(&format!("Figure 1 on page {expected_page}")),
@@ -311,7 +310,6 @@ Text in section two after clearpage referencing Figure~\ref{fig:bot}.
 
     // Locate tall.png and verify it landed at the top of column 2 (or top of next page), never overlapping!
     let (tall_page_idx, tall_page, tall_item) = out
-        .document
         .pages
         .iter()
         .enumerate()
@@ -357,7 +355,6 @@ Text in section two after clearpage referencing Figure~\ref{fig:bot}.
 
     // Verify \clearpage pushed "Post Clearpage" onto a subsequent page after the tall figure's page (or after flushing).
     let post_clearpage_idx = out
-        .document
         .pages
         .iter()
         .position(|p| page_text(p).contains("Post Clearpage"))
@@ -368,7 +365,7 @@ Text in section two after clearpage referencing Figure~\ref{fig:bot}.
     );
 
     // Verify accurate \ref resolution for both Figure 1 and Figure 2.
-    let full_text: String = out.document.pages.iter().map(page_text).collect();
+    let full_text: String = out.pages.iter().map(|page| page_text(page)).collect();
     assert!(
         full_text.contains(&format!("Figure 1 on page {}", tall_page_idx + 1)),
         "expected Figure 1 ref + pageref, got: {full_text}"
@@ -423,7 +420,7 @@ Results are summarized in Table~\ref{tab:rich}.
         out.diagnostics
     );
 
-    let p0 = &out.document.pages[0];
+    let p0 = &out.pages[0];
     let text = page_text(p0);
     assert!(
         text.contains("Table 1:"),
@@ -579,7 +576,7 @@ After oversized float.
         "expected OverfullVBox warning for oversized float, got {:?}",
         out.diagnostics
     );
-    let all_txt: String = out.document.pages.iter().map(page_text).collect();
+    let all_txt: String = out.pages.iter().map(|page| page_text(page)).collect();
     assert!(all_txt.contains("Before oversized") && all_txt.contains("After oversized"));
 
     // 2) Dynamic \twocolumn / \onecolumn / \setlength{\columnsep} + \balance + memoization key check.
@@ -610,13 +607,13 @@ Final one-column conclusion paragraph back at full width again.
     let res1 = b2.converge_background(&vfs2, &CancelToken::new()).unwrap();
 
     assert!(
-        res1.document.pages.len() >= 3,
+        res1.pages.len() >= 3,
         "expected >= 3 pages across 1-col -> 2-col -> 1-col switches, got {}",
-        res1.document.pages.len()
+        res1.pages.len()
     );
 
     // On page 1 (the two-column balanced section with columnsep=24pt -> col_w=(468-24)/2=222pt):
-    let p_two = &res1.document.pages[1];
+    let p_two = &res1.pages[1];
     let mut two_runs = Vec::new();
     collect_glyph_runs(p_two, &mut two_runs);
     let in_left = two_runs
@@ -643,7 +640,7 @@ Final one-column conclusion paragraph back at full width again.
     b2.notify_edit(&sum, &vfs2);
     let res2 = b2.converge_background(&vfs2, &CancelToken::new()).unwrap();
     let mut p0_runs = Vec::new();
-    collect_glyph_runs(&res2.document.pages[0], &mut p0_runs);
+    collect_glyph_runs(&res2.pages[0], &mut p0_runs);
     for (it, r) in p0_runs {
         if r.unicode_text().contains("One-column introductory") {
             assert!(
@@ -658,8 +655,8 @@ Final one-column conclusion paragraph back at full width again.
     let mut b3 = RustIncrementalBackend::new().unwrap();
     b3.open_root(root2, &vfs2).unwrap();
     let res3 = b3.converge_background(&vfs2, &CancelToken::new()).unwrap();
-    assert_eq!(res2.document.pages.len(), res3.document.pages.len());
-    for (pa, pb) in res2.document.pages.iter().zip(res3.document.pages.iter()) {
+    assert_eq!(res2.pages.len(), res3.pages.len());
+    for (pa, pb) in res2.pages.iter().zip(res3.pages.iter()) {
         assert_eq!(pa.visual_hash, pb.visual_hash);
         assert_eq!(pa.pdf_hash, pb.pdf_hash);
     }
@@ -692,12 +689,12 @@ K & Long description inside 0.4 linewidth column that wraps properly \\
         .unwrap();
 
     assert_eq!(
-        out.document.pages.len(),
+        out.pages.len(),
         1,
         "\\newpage in column 1 of twocolumn mode should advance to column 2 on the same page"
     );
 
-    let p0 = &out.document.pages[0];
+    let p0 = &out.pages[0];
     let mut runs = Vec::new();
     collect_glyph_runs(p0, &mut runs);
     let left_run = runs
@@ -777,7 +774,7 @@ See Figure~\ref{fig:exacth}, Figure~\ref{fig:botb}, and Table~\ref{tab:wide}.
         out.diagnostics
     );
 
-    let p0 = &out.document.pages[0];
+    let p0 = &out.pages[0];
     let mut p0_items = Vec::new();
     collect_items(p0, &mut p0_items);
 
@@ -809,8 +806,8 @@ See Figure~\ref{fig:exacth}, Figure~\ref{fig:botb}, and Table~\ref{tab:wide}.
     );
 
     // Verify `table*` placed at top of page 2 (`pages[1]`) with vertical rules `|`.
-    assert!(out.document.pages.len() >= 2, "expected table* on page 2");
-    let p1 = &out.document.pages[1];
+    assert!(out.pages.len() >= 2, "expected table* on page 2");
+    let p1 = &out.pages[1];
     let mut p1_items = Vec::new();
     collect_items(p1, &mut p1_items);
     let vrule_count = p1_items
@@ -827,7 +824,7 @@ See Figure~\ref{fig:exacth}, Figure~\ref{fig:botb}, and Table~\ref{tab:wide}.
         "expected vertical rules from |...| table spec, got {vrule_count}"
     );
 
-    let full_text: String = out.document.pages.iter().map(page_text).collect();
+    let full_text: String = out.pages.iter().map(|page| page_text(page)).collect();
     assert!(
         full_text.contains("Figure 1")
             && full_text.contains("Figure 2")

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use comemo::Track;
-use hlx_scene::{DocumentScene, PageScene, ResourceRegistry, SceneKind};
+use hlx_scene::{PageScene, ResourceRegistry, SceneKind};
 use hlx_span::{LineIndex, SpanId, SpanTable};
 use hlx_vfs::{DependencyRecorder, EditSummary, FileId, Vfs, VfsSnapshot};
 
@@ -264,6 +264,7 @@ impl RustIncrementalBackend {
         cancel.check()?;
         let layout_start = Clock::now();
 
+        self.eval_cache.start_run(self.config.cache_max_age);
         let mut eval = evaluate_document(
             root,
             &self.parsed_files,
@@ -535,18 +536,6 @@ impl RustIncrementalBackend {
         let layout_us = layout_start.elapsed_us();
         let pages_built = final_pages.len() as u32;
         let resources_arc = Arc::new(self.resources.clone());
-        let doc_pages = if stop_after_page.is_none() {
-            final_pages.iter().map(|p| (**p).clone()).collect()
-        } else {
-            updated_pages
-                .iter()
-                .filter_map(|&idx| final_pages.get(idx as usize).map(|p| (**p).clone()))
-                .collect()
-        };
-        let document = DocumentScene {
-            resources: (*resources_arc).clone(),
-            pages: doc_pages,
-        };
 
         // Bound comemo cache memory across long editing sessions.
         comemo::evict(self.config.cache_max_age);
@@ -565,7 +554,6 @@ impl RustIncrementalBackend {
         Ok(CompileOutput {
             font_data: BTreeMap::new(),
             image_data: BTreeMap::new(),
-            document,
             pages: final_pages,
             updated_pages,
             resources: resources_arc,
@@ -670,5 +658,37 @@ impl CompilerBackend for RustIncrementalBackend {
         self.parsed_files
             .get(&file_id)
             .map(|pf| pf.line_index.snapshot())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_editing_sessions_drop_old_versions_of_paragraphs() {
+        let text = |edit: usize| {
+            format!("\\begin{{document}}\nStays.\n\nEdit {edit}.\n\\end{{document}}\n")
+        };
+        let mut vfs = Vfs::new();
+        let file = vfs
+            .mount_file("main.tex", text(0).into_bytes())
+            .expect("mounts");
+        let mut backend = RustIncrementalBackend::new().expect("fonts load");
+        backend.open_root(file, &vfs).expect("opens");
+        for edit in 1..50 {
+            let edited = vfs
+                .set_overlay(file, text(edit).into_bytes())
+                .expect("replaces");
+            backend.notify_edit(&edited, &vfs);
+            backend
+                .converge_background(&vfs, &CancelToken::new())
+                .expect("compiles");
+        }
+        let kept = backend.eval_cache.entries.len();
+        assert!(
+            (2..=backend.config.cache_max_age + 2).contains(&kept),
+            "{kept}"
+        );
     }
 }

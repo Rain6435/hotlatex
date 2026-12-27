@@ -119,7 +119,7 @@ impl WasmHotLatexEngine {
 
     /// Applies an incremental UTF-8 edit to `file_id`, runs fast-path viewport compile + spatial
     /// update + ISO 32000-2 incremental PDF patch + tile invalidation, and returns the patch
-    /// payload `{ changed, converged, revision, baseOffset, patchBytes, dirtyRects, invalidatedTiles, diagnostics, pageCount, latencyMs, compacted }`.
+    /// payload `{ changed, converged, revision, baseOffset, patchBytes, dirtyRects, invalidatedTiles, diagnostics, pageCount, pageSizes, latencyMs, compacted }`.
     pub fn apply_edit(
         &mut self,
         file_id: u32,

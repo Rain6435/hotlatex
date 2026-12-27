@@ -523,7 +523,8 @@ impl<V: VfsRead> EvalCtx<'_, V> {
             self.macros.fingerprint,
             style,
         );
-        if is_pure && let Some(cached) = self.cache.entries.get(&key) {
+        if is_pure && let Some(cached) = self.cache.entries.get_mut(&key) {
+            cached.last_run = self.cache.run;
             self.cited_uses.extend(cached.cited_uses.iter().cloned());
             self.cite_all |= cached.cite_all;
             self.blocks.push(DocBlock::Paragraph {
@@ -563,6 +564,7 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                     end_style,
                     cited_uses: Arc::new(self.cited_uses[cited_before..].to_vec()),
                     cite_all,
+                    last_run: self.cache.run,
                 },
             );
         }

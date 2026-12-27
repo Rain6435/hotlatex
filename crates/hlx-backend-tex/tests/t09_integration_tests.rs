@@ -255,16 +255,8 @@ Magnification:1000\n\
 
     let mut spans = SourceSpanStore::new();
     for (idx, (page, sheet)) in pages.iter_mut().zip(sheets.iter()).enumerate() {
-        correlate_page_with_synctex(
-            page,
-            sheet,
-            st.inputs(),
-            &vfs,
-            Some(root),
-            &mut spans,
-            &resources,
-        )
-        .expect("correlate");
+        correlate_page_with_synctex(page, sheet, st.inputs(), &vfs, Some(root), &mut spans)
+            .expect("correlate");
         assert!(!page.items[0].span.is_detached());
         let table = spans.span_table(root).expect("table");
         let line_idx = spans.line_index(root).expect("line_idx");

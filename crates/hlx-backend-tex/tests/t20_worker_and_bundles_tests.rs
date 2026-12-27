@@ -1034,11 +1034,11 @@ Second page initial text.
         session.provide_font_bytes(hash, bytes.to_vec());
     }
     let rev0 = session
-        .initialize(&out1.document, &out1.resources)
+        .initialize(&out1.to_document_scene(), &out1.resources)
         .expect("initialize rev0");
-    let diff = hlx_scene::diff_documents(&out1.document, &out2.document);
+    let diff = hlx_scene::diff_documents(&out1.to_document_scene(), &out2.to_document_scene());
     let _patch = session
-        .apply_diff(&diff, &out2.document, &out2.resources)
+        .apply_diff(&diff, &out2.to_document_scene(), &out2.resources)
         .expect("apply diff rev1");
     let pdf_bytes = session.full_bytes();
     assert!(!rev0.appended_bytes.is_empty() && !pdf_bytes.is_empty());

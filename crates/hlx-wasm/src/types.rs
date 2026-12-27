@@ -401,6 +401,8 @@ pub struct PatchResult {
     pub diagnostics: Vec<WasmDiagnostic>,
     /// Total page count of the current committed document.
     pub page_count: u32,
+    /// Dimensions of every page, if any of them changed since the last result.
+    pub page_sizes: Option<Vec<WasmPageSize>>,
     /// Measured latency in milliseconds.
     pub latency_ms: f32,
     /// `true` when automatic compaction rewrote the session PDF in place.

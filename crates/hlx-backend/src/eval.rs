@@ -630,6 +630,8 @@ pub(crate) struct EvalCacheValue {
     pub(crate) end_style: TextStyle,
     pub(crate) cited_uses: Arc<Vec<CitedKeyUse>>,
     pub(crate) cite_all: bool,
+    /// Run that last used the entry, see [`EvalCache::start_run`].
+    pub(crate) last_run: u64,
 }
 
 /// Persistent cache of lowered inline paragraphs keyed by `(SpanId, content_hash, macro_fp,
@@ -637,9 +639,20 @@ pub(crate) struct EvalCacheValue {
 #[derive(Debug, Default)]
 pub(crate) struct EvalCache {
     pub(crate) entries: BTreeMap<EvalCacheKey, EvalCacheValue>,
+    pub(crate) run: u64,
 }
 
 impl EvalCache {
+    /// Starts an evaluation and drops the paragraphs that the last `max_age` ones didn't use, so
+    /// that a long editing session doesn't keep every version of every paragraph.
+    pub(crate) fn start_run(&mut self, max_age: usize) {
+        self.run += 1;
+        let oldest = self
+            .run
+            .saturating_sub(u64::try_from(max_age).unwrap_or(u64::MAX));
+        self.entries.retain(|_, entry| entry.last_run >= oldest);
+    }
+
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
     }

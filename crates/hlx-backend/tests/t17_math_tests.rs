@@ -166,15 +166,15 @@ p = q
     );
 
     // Determinism and PageScene validation.
-    assert_eq!(out1.document.pages.len(), out2.document.pages.len());
-    for (p1, p2) in out1.document.pages.iter().zip(out2.document.pages.iter()) {
+    assert_eq!(out1.pages.len(), out2.pages.len());
+    for (p1, p2) in out1.pages.iter().zip(out2.pages.iter()) {
         p1.validate(&out1.resources)
             .expect("valid PageScene geometry and resource refs");
         assert_eq!(p1.visual_hash, p2.visual_hash);
         assert_eq!(p1.pdf_hash, p2.pdf_hash);
     }
 
-    let all_text: String = out1.document.pages.iter().map(page_text).collect();
+    let all_text: String = out1.pages.iter().map(|page| page_text(page)).collect();
     assert!(
         all_text.contains("for all"),
         "expected \\text{{for all }} rendered in upright text: {all_text}"
@@ -195,7 +195,7 @@ p = q
     // Verify all math items have StructTag::Formula and non-detached SpanIds.
     let mut formula_item_count = 0usize;
     let mut path_count = 0usize;
-    for page in &out1.document.pages {
+    for page in &out1.pages {
         let mut items = Vec::new();
         collect_items(page, &mut items);
         for item in items {
@@ -229,7 +229,7 @@ fn t17_exact_stretchy_delimiter_matrix_limits_and_align_geometry() {
 \end{document}
 "#;
     let out = compile_doc(delim_doc);
-    let page = &out.document.pages[0];
+    let page = &out.pages[0];
     let mut items = Vec::new();
     collect_items(page, &mut items);
 
@@ -305,7 +305,7 @@ x & x > 0 \\
 \end{document}
 "#;
     let m_out = compile_doc(matrix_doc);
-    let m_page = &m_out.document.pages[0];
+    let m_page = &m_out.pages[0];
     let mut m_runs = Vec::new();
     collect_glyph_runs(m_page, &mut m_runs);
 
@@ -370,7 +370,7 @@ Inline sum $\sum_{k=1}^{m} k$.
 \end{document}
 "#;
     let ops_out = compile_doc(ops_doc);
-    let ops_page = &ops_out.document.pages[0];
+    let ops_page = &ops_out.pages[0];
     let mut ops_runs = Vec::new();
     collect_glyph_runs(ops_page, &mut ops_runs);
 
@@ -474,7 +474,7 @@ w &= 3333 \label{eq:third}
 \end{document}
 "#;
     let a_out = compile_doc(align_doc);
-    let a_page = &a_out.document.pages[0];
+    let a_page = &a_out.pages[0];
     let a_text = page_text(a_page);
     assert!(
         a_text.contains("Recall (1) and (2)"),
@@ -554,7 +554,7 @@ w &= 3333 \label{eq:third}
 \end{document}
 "#;
     let acc_out = compile_doc(acc_doc);
-    let acc_page = &acc_out.document.pages[0];
+    let acc_page = &acc_out.pages[0];
     let mut acc_items = Vec::new();
     collect_items(acc_page, &mut acc_items);
     let acc_paths: Vec<_> = acc_items
@@ -594,14 +594,14 @@ Valid trailing paragraph renders cleanly.
 "#;
 
     let out = compile_doc(broken);
-    assert!(!out.document.pages.is_empty());
+    assert!(!out.pages.is_empty());
 
-    for page in &out.document.pages {
+    for page in &out.pages {
         page.validate(&out.resources)
             .expect("recovered pages must still pass PageScene validation");
     }
 
-    let all_text: String = out.document.pages.iter().map(page_text).collect();
+    let all_text: String = out.pages.iter().map(|page| page_text(page)).collect();
     assert!(
         all_text.contains("Valid leading paragraph renders first"),
         "expected leading paragraph: {all_text}"

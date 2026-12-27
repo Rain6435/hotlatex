@@ -956,6 +956,7 @@ dependencies = [
 name = "hlx-wasm"
 version = "0.2.0"
 dependencies = [
+ "blake3",
  "hayro-syntax",
  "hlx-backend-tex",
  "hlx-engine",

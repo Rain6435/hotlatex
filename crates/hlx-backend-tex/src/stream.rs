@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use hlx_backend::{
     BackendError, CancelToken, CompileMetrics, CompileOutput, CompilerBackend, Diagnostic, Severity,
 };
-use hlx_scene::{DocumentScene, PageScene, ResourceRegistry};
+use hlx_scene::{PageScene, ResourceRegistry};
 use hlx_span::{LineIndex, SpanTable};
 use hlx_vfs::{BundleProvider, FileId, Vfs};
 
@@ -18,7 +18,7 @@ use crate::asset_resolver::TexAssetResolver;
 use crate::backend::TexBridgeConfig;
 use crate::error::TexBridgeError;
 use crate::log_parser::parse_tex_log;
-use crate::specials::{DestinationTable, resolve_named_links};
+use crate::specials::{DestinationTable, has_named_links, links_are_current, resolve_named_links};
 use crate::synctex::{SourceSpanStore, SyncTexStream, correlate_page_with_synctex};
 use crate::xdv::XdvTranslator;
 
@@ -33,7 +33,35 @@ enum Event {
 /// Output of a running TeX engine on its way to a [`StreamedTexBackend`]. Clones share one stream.
 #[derive(Debug, Clone, Default)]
 pub struct TexPageStream {
-    events: Arc<Mutex<Vec<Event>>>,
+    queue: Arc<Mutex<EventQueue>>,
+}
+
+#[derive(Debug, Default)]
+struct EventQueue {
+    events: Vec<Event>,
+    /// Pages of the engine's current run, including those whose events were taken already.
+    page_count: usize,
+}
+
+impl EventQueue {
+    /// Adds a rewind, or just forgets what followed if the checkpoint is still in the queue.
+    fn rewind(&mut self, page_count: usize) {
+        let mut pages_before = self.page_count;
+        self.page_count = page_count;
+        for (index, event) in self.events.iter().enumerate().rev() {
+            match event {
+                Event::Checkpoint | Event::Rewind(_) if pages_before == page_count => {
+                    self.events.truncate(index + 1);
+                    return;
+                }
+                Event::Page { .. } => pages_before = pages_before.saturating_sub(1),
+                Event::Checkpoint | Event::Rewind(_) | Event::Finished { .. } => {}
+            }
+        }
+        // The checkpoint is older than everything in the queue.
+        self.events.clear();
+        self.events.push(Event::Rewind(page_count));
+    }
 }
 
 impl TexPageStream {
@@ -45,28 +73,30 @@ impl TexPageStream {
 
     /// Adds the next page, as the bytes that the engine appended to its XDV and SyncTeX output.
     pub fn push_page(&self, xdv: Vec<u8>, synctex: Vec<u8>) {
-        self.events().push(Event::Page { xdv, synctex });
+        let mut queue = self.queue();
+        queue.events.push(Event::Page { xdv, synctex });
+        queue.page_count += 1;
     }
 
     /// Notes that the engine saved its state, so that [`Self::rewind`] may return to this point.
     pub fn checkpoint(&self) {
-        self.events().push(Event::Checkpoint);
+        self.queue().events.push(Event::Checkpoint);
     }
 
     /// Drops all pages after the first `page_count`, because the engine typesets them again.
     ///
     /// `page_count` must be zero or the number of pages at an earlier [`Self::checkpoint`].
     pub fn rewind(&self, page_count: usize) {
-        self.events().push(Event::Rewind(page_count));
+        self.queue().rewind(page_count);
     }
 
     /// Notes that the engine reached the end of the document or gave up, with its complete log.
     pub fn finish(&self, log: String) {
-        self.events().push(Event::Finished { log });
+        self.queue().events.push(Event::Finished { log });
     }
 
-    fn events(&self) -> MutexGuard<'_, Vec<Event>> {
-        self.events.lock().unwrap_or_else(PoisonError::into_inner)
+    fn queue(&self) -> MutexGuard<'_, EventQueue> {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -99,6 +129,14 @@ pub struct StreamedTexBackend {
     diagnostics: Vec<Diagnostic>,
     last_destinations: DestinationTable,
     last_pages: Vec<Arc<PageScene>>,
+    linked_pages: Vec<LinkedPage>,
+}
+
+/// A page as it came from TeX, next to the same page with resolved links.
+struct LinkedPage {
+    raw: Arc<PageScene>,
+    linked: Arc<PageScene>,
+    has_named_links: bool,
 }
 
 impl std::fmt::Debug for StreamedTexBackend {
@@ -139,11 +177,12 @@ impl StreamedTexBackend {
             diagnostics: Vec::new(),
             last_destinations: DestinationTable::new(),
             last_pages: Vec::new(),
+            linked_pages: Vec::new(),
         }
     }
 
     fn receive_events(&mut self, vfs: &Vfs) -> Result<(), TexBridgeError> {
-        let events = std::mem::take(&mut *self.stream.events());
+        let events = std::mem::take(&mut self.stream.queue().events);
         for event in events {
             match event {
                 Event::Page { xdv, synctex } => self.receive_page(&xdv, &synctex, vfs)?,
@@ -187,7 +226,6 @@ impl StreamedTexBackend {
                     vfs,
                     self.root_file,
                     &mut self.spans,
-                    &self.resources,
                 )?;
             }
             self.pages.push(Arc::new(page));
@@ -245,13 +283,35 @@ impl StreamedTexBackend {
             self.last_destinations.extend(fresh);
         }
         let page_count = u32::try_from(pages.len().max(self.last_pages.len())).unwrap_or(u32::MAX);
-        for page in &mut pages {
+        for (index, page) in pages.iter_mut().enumerate() {
             let destinations = &self.last_destinations;
+            // Most pages and their links are as they were in the last output.
+            if let Some(known) = self.linked_pages.get(index)
+                && Arc::ptr_eq(&known.raw, page)
+                && (!known.has_named_links
+                    || links_are_current(&known.raw, &known.linked, destinations, page_count))
+            {
+                *page = Arc::clone(&known.linked);
+                continue;
+            }
+            let raw = Arc::clone(page);
             if let Some(resolved) =
                 resolve_named_links(page, destinations, page_count, &self.resources)?
             {
                 *page = Arc::new(resolved);
             }
+            let entry = LinkedPage {
+                has_named_links: has_named_links(&raw),
+                raw,
+                linked: Arc::clone(page),
+            };
+            match self.linked_pages.get_mut(index) {
+                Some(known) => *known = entry,
+                None => self.linked_pages.push(entry),
+            }
+        }
+        if viewport_page.is_none() {
+            self.linked_pages.truncate(pages.len());
         }
 
         let updated_pages: Vec<u32> = (0u32..)
@@ -284,14 +344,6 @@ impl StreamedTexBackend {
         };
         metrics.finalize_hit_rate();
         Ok(CompileOutput {
-            document: DocumentScene {
-                resources: self.resources.clone(),
-                pages: updated_pages
-                    .iter()
-                    .filter_map(|&index| pages.get(index as usize))
-                    .map(|page| (**page).clone())
-                    .collect(),
-            },
             updated_pages,
             resources: Arc::new(self.resources.clone()),
             font_data: self.embeddable_fonts(),
@@ -347,7 +399,7 @@ impl CompilerBackend for StreamedTexBackend {
     }
 
     fn has_pending_work(&self) -> bool {
-        !self.stream.events().is_empty()
+        !self.stream.queue().events.is_empty()
     }
 
     fn span_table(&self, file_id: FileId) -> Option<SpanTable> {

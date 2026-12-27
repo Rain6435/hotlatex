@@ -131,7 +131,7 @@ fn warm_hot_reload_latency_and_cache_hit_rate_50_pages() {
     let cold = backend.converge_background(&vfs, &cancel).unwrap();
     eprintln!(
         "cold compile: pages={}, passes={}, converged={}, parse_us={}, layout_us={}, hits={}, misses={}, hit_rate={:.4}",
-        cold.document.pages.len(),
+        cold.pages.len(),
         cold.metrics.passes,
         cold.converged,
         cold.metrics.parse_us,
@@ -141,9 +141,9 @@ fn warm_hot_reload_latency_and_cache_hit_rate_50_pages() {
         cold.metrics.cache_hit_rate
     );
     assert!(
-        cold.document.pages.len() >= 40,
+        cold.pages.len() >= 40,
         "expected ~50 pages, got {}",
-        cold.document.pages.len()
+        cold.pages.len()
     );
     assert!(
         !cold
@@ -158,7 +158,6 @@ fn warm_hot_reload_latency_and_cache_hit_rate_50_pages() {
     let target_needle = "Paragraph 3 of section 40 discusses incremental typesetting";
     let replacement = "Paragraph 3 of section 40 discusses EDITED incremental typesetting";
     let viewport_page = cold
-        .document
         .pages
         .iter()
         .position(|p| page_text(p).contains("Paragraph 3 of section 40"))
@@ -306,7 +305,7 @@ Typo command: \\textbg{hello}.
     let out = backend
         .converge_background(&vfs, &CancelToken::new())
         .unwrap();
-    assert!(!out.document.pages.is_empty());
+    assert!(!out.pages.is_empty());
 
     assert!(
         out.diagnostics
@@ -359,7 +358,7 @@ Initial results text.
         .unwrap();
     assert!(out1.converged);
     assert!(out1.metrics.passes <= 3);
-    let p1 = page_text(&out1.document.pages[0]);
+    let p1 = page_text(&out1.pages[0]);
     assert!(
         p1.contains("Section 1 on page 2") || (p1.contains("1") && p1.contains("2")),
         "expected resolved ref 1 and page 2 on page 1, got: {p1}"
@@ -381,7 +380,7 @@ Initial results text.
         "expected convergence in <= 3 passes, took {}",
         out2.metrics.passes
     );
-    let p1_after = page_text(&out2.document.pages[0]);
+    let p1_after = page_text(&out2.pages[0]);
     assert!(
         p1_after.contains("Section") && p1_after.contains("2") && p1_after.contains("3"),
         "expected updated ref '2' and page '3', got: {p1_after}"
@@ -436,7 +435,7 @@ A & B & C \\\\
     let mut mapped = 0usize;
     let src_lines: Vec<&str> = src.lines().collect();
 
-    for page in &out.document.pages {
+    for page in &out.pages {
         let mut runs = Vec::new();
         collect_glyph_runs(page, &mut runs);
         for (item, run) in runs {
@@ -565,8 +564,8 @@ g(x) &= \\sum_{k=0}^{n} \\alpha_k x^k \\leq \\infty
     let out2 = b2.converge_background(&vfs, &CancelToken::new()).unwrap();
 
     // Determinism: identical inputs produce identical visual_hash and pdf_hash on every page.
-    assert_eq!(out1.document.pages.len(), out2.document.pages.len());
-    for (p1, p2) in out1.document.pages.iter().zip(out2.document.pages.iter()) {
+    assert_eq!(out1.pages.len(), out2.pages.len());
+    for (p1, p2) in out1.pages.iter().zip(out2.pages.iter()) {
         assert_eq!(p1.visual_hash, p2.visual_hash);
         assert_eq!(p1.pdf_hash, p2.pdf_hash);
     }
@@ -577,7 +576,7 @@ g(x) &= \\sum_{k=0}^{n} \\alpha_k x^k \\leq \\infty
     let mut has_formula = false;
     let mut has_path = false;
     let mut has_artifact = false;
-    for page in &out1.document.pages {
+    for page in &out1.pages {
         for item in &page.items {
             if matches!(item.struct_tag, Some(StructTag::Formula { .. })) {
                 has_formula = true;
@@ -599,7 +598,7 @@ g(x) &= \\sum_{k=0}^{n} \\alpha_k x^k \\leq \\infty
     assert!(has_path, "expected PathItem for fraction/radical/rules");
     assert!(has_artifact, "expected StructTag::Artifact on page number");
 
-    let all_text: String = out1.document.pages.iter().map(page_text).collect();
+    let all_text: String = out1.pages.iter().map(|page| page_text(page)).collect();
     assert!(all_text.contains("Hello World!"), "expected expanded macro");
     assert!(
         all_text.contains("Included Chapter"),
