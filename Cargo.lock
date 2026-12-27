@@ -836,9 +836,13 @@ dependencies = [
  "clap",
  "ctrlc",
  "hlx-backend",
+ "hlx-backend-tex",
  "hlx-engine",
  "hlx-pdf-inc",
+ "hlx-render",
+ "hlx-scene",
  "hlx-span",
+ "hlx-spatial",
  "hlx-vfs",
  "thiserror",
 ]

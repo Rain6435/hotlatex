@@ -140,16 +140,22 @@ type PageMatchKey = (SceneHash, SceneHash);
 /// Computes a minimal structural and per-item [`DocumentDiff`] between `old` and `new`.
 #[must_use]
 pub fn diff_documents(old: &DocumentScene, new: &DocumentScene) -> DocumentDiff {
-    let old_keys: Vec<PageMatchKey> = old
-        .pages
-        .iter()
-        .map(|p| (p.pdf_hash, p.visual_hash))
-        .collect();
-    let new_keys: Vec<PageMatchKey> = new
-        .pages
-        .iter()
-        .map(|p| (p.pdf_hash, p.visual_hash))
-        .collect();
+    let old_pages: Vec<&PageScene> = old.pages.iter().collect();
+    let new_pages: Vec<&PageScene> = new.pages.iter().collect();
+    diff_page_lists(&old_pages, &old.resources, &new_pages, &new.resources)
+}
+
+/// Same as [`diff_documents`] for pages that are borrowed from different owners, so a caller can
+/// compare revisions without assembling (and deep-copying) a second [`DocumentScene`].
+#[must_use]
+pub fn diff_page_lists(
+    old: &[&PageScene],
+    old_resources: &ResourceRegistry,
+    new: &[&PageScene],
+    new_resources: &ResourceRegistry,
+) -> DocumentDiff {
+    let old_keys: Vec<PageMatchKey> = old.iter().map(|p| (p.pdf_hash, p.visual_hash)).collect();
+    let new_keys: Vec<PageMatchKey> = new.iter().map(|p| (p.pdf_hash, p.visual_hash)).collect();
 
     let mut unchanged_pages = Vec::new();
     let mut modified_pages = Vec::new();
@@ -194,8 +200,8 @@ pub fn diff_documents(old: &DocumentScene, new: &DocumentScene) -> DocumentDiff 
         let oi = prefix + oi_rel;
         let ni = prefix + ni_rel;
         emit_gap(
-            old,
-            new,
+            (old, old_resources),
+            (new, new_resources),
             old_cursor..oi,
             new_cursor..ni,
             &mut modified_pages,
@@ -208,8 +214,8 @@ pub fn diff_documents(old: &DocumentScene, new: &DocumentScene) -> DocumentDiff 
     }
 
     emit_gap(
-        old,
-        new,
+        (old, old_resources),
+        (new, new_resources),
         old_cursor..old_mid_end,
         new_cursor..new_mid_end,
         &mut modified_pages,
@@ -222,7 +228,7 @@ pub fn diff_documents(old: &DocumentScene, new: &DocumentScene) -> DocumentDiff 
     removed_pages.sort_unstable();
     modified_pages.sort_by_key(|m| m.page_index);
 
-    let (new_fonts, new_images) = diff_resources(old, new);
+    let (new_fonts, new_images) = diff_resources((old, old_resources), (new, new_resources));
 
     DocumentDiff {
         unchanged_pages,
@@ -235,8 +241,8 @@ pub fn diff_documents(old: &DocumentScene, new: &DocumentScene) -> DocumentDiff 
 }
 
 fn emit_gap(
-    old: &DocumentScene,
-    new: &DocumentScene,
+    (old, old_resources): (&[&PageScene], &ResourceRegistry),
+    (new, new_resources): (&[&PageScene], &ResourceRegistry),
     old_range: std::ops::Range<usize>,
     new_range: std::ops::Range<usize>,
     modified_pages: &mut Vec<PageModification>,
@@ -251,10 +257,10 @@ fn emit_gap(
         let oi = old_range.start + offset;
         let ni = new_range.start + offset;
         modified_pages.push(diff_page_items(
-            &old.pages[oi],
-            &old.resources,
-            &new.pages[ni],
-            &new.resources,
+            old[oi],
+            old_resources,
+            new[ni],
+            new_resources,
             oi as u32,
             ni as u32,
         ));
@@ -437,17 +443,20 @@ fn index_items(items: &[SceneItem]) -> BTreeMap<(ItemId, u32), &SceneItem> {
     indexed
 }
 
-fn diff_resources(old: &DocumentScene, new: &DocumentScene) -> (Vec<FontId>, Vec<ImageId>) {
-    let (old_fonts, old_images) = collect_doc_resource_ids(old);
-    let (new_all_fonts, new_all_images) = collect_doc_resource_ids(new);
+fn diff_resources(
+    (old, old_resources): (&[&PageScene], &ResourceRegistry),
+    (new, new_resources): (&[&PageScene], &ResourceRegistry),
+) -> (Vec<FontId>, Vec<ImageId>) {
+    let (old_fonts, old_images) = collect_doc_resource_ids(old, old_resources);
+    let (new_all_fonts, new_all_images) = collect_doc_resource_ids(new, new_resources);
 
     let mut new_fonts = Vec::new();
     for font_id in new_all_fonts {
         let is_new_or_changed = if !old_fonts.contains(&font_id) {
             true
         } else {
-            let old_hash = old.resources.font(font_id).map(|f| f.content_hash);
-            let new_hash = new.resources.font(font_id).map(|f| f.content_hash);
+            let old_hash = old_resources.font(font_id).map(|f| f.content_hash);
+            let new_hash = new_resources.font(font_id).map(|f| f.content_hash);
             old_hash != new_hash
         };
         if is_new_or_changed {
@@ -460,8 +469,8 @@ fn diff_resources(old: &DocumentScene, new: &DocumentScene) -> (Vec<FontId>, Vec
         let is_new_or_changed = if !old_images.contains(&image_id) {
             true
         } else {
-            let old_hash = old.resources.image(image_id).map(|i| i.content_hash);
-            let new_hash = new.resources.image(image_id).map(|i| i.content_hash);
+            let old_hash = old_resources.image(image_id).map(|i| i.content_hash);
+            let new_hash = new_resources.image(image_id).map(|i| i.content_hash);
             old_hash != new_hash
         };
         if is_new_or_changed {
@@ -472,10 +481,13 @@ fn diff_resources(old: &DocumentScene, new: &DocumentScene) -> (Vec<FontId>, Vec
     (new_fonts, new_images)
 }
 
-fn collect_doc_resource_ids(doc: &DocumentScene) -> (BTreeSet<FontId>, BTreeSet<ImageId>) {
-    let mut fonts: BTreeSet<FontId> = doc.resources.font_ids().collect();
-    let mut images: BTreeSet<ImageId> = doc.resources.image_ids().collect();
-    for page in &doc.pages {
+fn collect_doc_resource_ids(
+    pages: &[&PageScene],
+    resources: &ResourceRegistry,
+) -> (BTreeSet<FontId>, BTreeSet<ImageId>) {
+    let mut fonts: BTreeSet<FontId> = resources.font_ids().collect();
+    let mut images: BTreeSet<ImageId> = resources.image_ids().collect();
+    for page in pages {
         collect_item_resource_ids(&page.items, &mut fonts, &mut images);
     }
     (fonts, images)

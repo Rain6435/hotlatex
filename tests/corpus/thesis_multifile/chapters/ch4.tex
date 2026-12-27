@@ -1,0 +1,185 @@
+\section{Output and Revision}\label{ch:output}
+
+Chapter \ref{ch:layout} prepared the ground for this one. This chapter develops output and revision in nine steps and closes each step with the property that later chapters rely on. The central object is a file revision.
+
+\subsection{Object Allocation}\label{sec:output-1}
+
+This section treats object allocation, which decides how much of a file revision must be visited after an edit. An update is sound when it yields the same result as a complete rebuild from the edited source. The invariant is checked after every step in debug builds and at the end of every test. Relative positions solve this problem, since an insertion changes one offset and leaves the others alone. Every table in this chapter was produced by the same harness with a fixed seed. The idea goes back to earlier work \cite{knuth1981breaking}.
+
+For object allocation, the recorded inputs are few, so the check costs less than the work that it avoids. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle. We call an entry stale when at least one of its recorded inputs has changed since it was stored. The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing.\footnote{The constant depends on the hash width, which is fixed at 256 bits.}
+
+\begin{equation}\label{eq:output-1}
+\Phi_{28} = \max_{k \le n} \left( d_k + \frac{w_k}{\gamma} \right)
+\end{equation}
+
+Equation \eqref{eq:output-1} gives the cost of object allocation. An implementation may batch several edits, provided that the final state is the same. Where two rules conflict, the rule that preserves the visible page wins. The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing.
+
+This choice trades a little space for a much simpler proof. The worst case is linear in the length of the chapter, and the common case is constant. No clock or random source is consulted, so two runs over the same input produce identical bytes. Relative positions solve this problem, since an insertion changes one offset and leaves the others alone. A single counter would be simpler, but it would mark every later entry as stale after an insertion. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle. The same argument applies to a file revision, where a local change should remain local.
+
+In summary, object allocation preserves the soundness of a file revision. This choice trades a little space for a much simpler proof. The bound is tight, because an adversary can always choose an edit that reaches every dependent entry.
+
+\subsection{Page Trees}\label{sec:output-2}
+
+This section treats page trees, which decides how much of a file revision must be visited after an edit. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. The design keeps page trees separate from policy, so either can be replaced without touching the other. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. An update is sound when it yields the same result as a complete rebuild from the edited source. The idea goes back to earlier work \cite{driscoll1989persistent}.
+
+The design keeps page trees separate from policy, so either can be replaced without touching the other. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. We call an entry stale when at least one of its recorded inputs has changed since it was stored. An update is sound when it yields the same result as a complete rebuild from the edited source.
+
+\begin{equation}\label{eq:output-2}
+P_{29} = \prod_{i=1}^{r} \left( 1 - \frac{p_i}{q} \right)
+\end{equation}
+
+Equation \eqref{eq:output-2} gives the cost of page trees. Readers who are interested only in the results may continue with the summary at the end of the section. A single counter would be simpler, but it would mark every later entry as stale after an insertion. The structure is immutable, so an older version stays valid while a newer one is being built.
+
+\begin{itemize}
+  \item Release entries that are no longer reachable.
+  \item Report the outcome through a structured event.
+  \item Reuse the stored result when all inputs agree.
+  \item Record the inputs of each result when it is computed.
+\end{itemize}
+
+The bound is tight, because an adversary can always choose an edit that reaches every dependent entry. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. No clock or random source is consulted, so two runs over the same input produce identical bytes. The design keeps page trees separate from policy, so either can be replaced without touching the other. An update is sound when it yields the same result as a complete rebuild from the edited source. The same argument applies to a file revision, where a local change should remain local. We call an entry stale when at least one of its recorded inputs has changed since it was stored.
+
+In summary, page trees preserves the soundness of a file revision. It builds on Section \ref{sec:output-1}. The invariant is checked after every step in debug builds and at the end of every test. This choice trades a little space for a much simpler proof.
+
+\subsection{Cross-Reference Streams}\label{sec:output-3}
+
+The study of cross-reference streams begins with a plain observation: most edits touch very little of a file revision. The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing. Every table in this chapter was produced by the same harness with a fixed seed. The same argument applies to a file revision, where a local change should remain local. We therefore sort by position before hashing, which removes any dependence on allocation order. The idea goes back to earlier work \cite{myers1986difference}.
+
+We therefore sort by position before hashing, which removes any dependence on allocation order. For cross-reference streams, the recorded inputs are few, so the check costs less than the work that it avoids. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle.
+
+\begin{equation}\label{eq:output-3}
+C_{30}(n) = \sum_{i=1}^{n} \left( \alpha_i + \beta \log n \right)
+\end{equation}
+
+Equation \eqref{eq:output-3} gives the cost of cross-reference streams. The same argument applies to a file revision, where a local change should remain local. For cross-reference streams, the recorded inputs are few, so the check costs less than the work that it avoids. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result.
+
+For cross-reference streams, the recorded inputs are few, so the check costs less than the work that it avoids. Relative positions solve this problem, since an insertion changes one offset and leaves the others alone. No clock or random source is consulted, so two runs over the same input produce identical bytes. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result. We therefore sort by position before hashing, which removes any dependence on allocation order. When the result is unchanged, propagation stops and the remaining dependents are never examined. The structure is immutable, so an older version stays valid while a newer one is being built.
+
+In summary, cross-reference streams preserves the soundness of a file revision. It builds on Section \ref{sec:output-2}. No clock or random source is consulted, so two runs over the same input produce identical bytes. The bound is tight, because an adversary can always choose an edit that reaches every dependent entry.
+
+\subsection{Font Subsets}\label{sec:output-4}
+
+The study of font subsets begins with a plain observation: most edits touch very little of a file revision. Every table in this chapter was produced by the same harness with a fixed seed. An update is sound when it yields the same result as a complete rebuild from the edited source. No clock or random source is consulted, so two runs over the same input produce identical bytes. An implementation may batch several edits, provided that the final state is the same. The idea goes back to earlier work \cite{guttman1984rtrees}.
+
+We therefore sort by position before hashing, which removes any dependence on allocation order. The design keeps font subsets separate from policy, so either can be replaced without touching the other. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result.\footnote{The exception is an edit to the preamble, which affects every block.}
+
+\begin{equation}\label{eq:output-4}
+H_{31} = \frac{1}{m} \sum_{j=1}^{m} \sqrt{x_j^2 + y_j^2}
+\end{equation}
+
+Equation \eqref{eq:output-4} gives the cost of font subsets. An implementation may batch several edits, provided that the final state is the same. For font subsets, the recorded inputs are few, so the check costs less than the work that it avoids. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives.
+
+The design keeps font subsets separate from policy, so either can be replaced without touching the other. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. We call an entry stale when at least one of its recorded inputs has changed since it was stored. This choice trades a little space for a much simpler proof. Where two rules conflict, the rule that preserves the visible page wins. An implementation may batch several edits, provided that the final state is the same.
+
+In summary, font subsets preserves the soundness of a file revision. It builds on Section \ref{sec:output-3}. Every table in this chapter was produced by the same harness with a fixed seed. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle.
+
+\subsection{Content Streams}\label{sec:output-5}
+
+This section treats content streams, which decides how much of a file revision must be visited after an edit. An implementation may batch several edits, provided that the final state is the same. For content streams, the recorded inputs are few, so the check costs less than the work that it avoids. Relative positions solve this problem, since an insertion changes one offset and leaves the others alone. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. The idea goes back to earlier work \cite{acar2006adaptive}.
+
+The structure is immutable, so an older version stays valid while a newer one is being built. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. Where two rules conflict, the rule that preserves the visible page wins. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle.
+
+\begin{equation}\label{eq:output-5}
+R_{32}(t) = \int_{0}^{t} \lambda(s) \, ds + \epsilon
+\end{equation}
+
+Equation \eqref{eq:output-5} gives the cost of content streams. The worst case is linear in the length of the chapter, and the common case is constant. We call an entry stale when at least one of its recorded inputs has changed since it was stored. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result.
+
+\begin{enumerate}
+  \item Stop as soon as the recomputed result equals the old one.
+  \item Report the outcome through a structured event.
+  \item Release entries that are no longer reachable.
+  \item Reuse the stored result when all inputs agree.
+\end{enumerate}
+
+A single counter would be simpler, but it would mark every later entry as stale after an insertion. We call an entry stale when at least one of its recorded inputs has changed since it was stored. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result. Relative positions solve this problem, since an insertion changes one offset and leaves the others alone. For content streams, the recorded inputs are few, so the check costs less than the work that it avoids. The worst case is linear in the length of the chapter, and the common case is constant. Every table in this chapter was produced by the same harness with a fixed seed.
+
+In summary, content streams preserves the soundness of a file revision. It builds on Section \ref{sec:output-4}. This choice trades a little space for a much simpler proof. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives.
+
+\subsection{Revision Chains}\label{sec:output-6}
+
+This section treats revision chains, which decides how much of a file revision must be visited after an edit. Readers who are interested only in the results may continue with the summary at the end of the section. No clock or random source is consulted, so two runs over the same input produce identical bytes. This choice trades a little space for a much simpler proof. A single counter would be simpler, but it would mark every later entry as stale after an insertion. The idea goes back to earlier work \cite{wagner1998efficient}.
+
+Readers who are interested only in the results may continue with the summary at the end of the section. Every table in this chapter was produced by the same harness with a fixed seed. A single counter would be simpler, but it would mark every later entry as stale after an insertion. No clock or random source is consulted, so two runs over the same input produce identical bytes.
+
+\begin{equation}\label{eq:output-6}
+\Phi_{33} = \max_{k \le n} \left( d_k + \frac{w_k}{\gamma} \right)
+\end{equation}
+
+Equation \eqref{eq:output-6} gives the cost of revision chains. No clock or random source is consulted, so two runs over the same input produce identical bytes. We therefore sort by position before hashing, which removes any dependence on allocation order. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle.
+
+\begin{table}[htbp]
+\centering
+\caption{Measured cost of revision chains by input size.}
+\label{tab:output}
+\begin{tabular}{lrr}
+\toprule
+Input & Warm (ms) & Cold (ms) \\
+\midrule
+Short & 1.7 & 8.9 \\
+Medium & 3.2 & 6.4 \\
+Long & 3.3 & 9.8 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table \ref{tab:output} compares a warm update with a complete rebuild. For revision chains, the recorded inputs are few, so the check costs less than the work that it avoids. An implementation may batch several edits, provided that the final state is the same.
+
+Relative positions solve this problem, since an insertion changes one offset and leaves the others alone. Every table in this chapter was produced by the same harness with a fixed seed. The invariant is checked after every step in debug builds and at the end of every test. For revision chains, the recorded inputs are few, so the check costs less than the work that it avoids. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result. The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing. No clock or random source is consulted, so two runs over the same input produce identical bytes.
+
+In summary, revision chains preserves the soundness of a file revision. It builds on Section \ref{sec:output-5}. An implementation may batch several edits, provided that the final state is the same. An update is sound when it yields the same result as a complete rebuild from the edited source.
+
+\subsection{Compaction}\label{sec:output-7}
+
+Earlier systems left compaction implicit, and so rebuilt a file revision from the beginning each time. This choice trades a little space for a much simpler proof. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives. We therefore sort by position before hashing, which removes any dependence on allocation order. The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing. The idea goes back to earlier work \cite{bayer1972organization}.
+
+The structure is immutable, so an older version stays valid while a newer one is being built. We therefore sort by position before hashing, which removes any dependence on allocation order. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result. A single counter would be simpler, but it would mark every later entry as stale after an insertion.\footnote{This matches the behaviour of the reference implementation.}
+
+\begin{equation}\label{eq:output-7}
+P_{34} = \prod_{i=1}^{r} \left( 1 - \frac{p_i}{q} \right)
+\end{equation}
+
+Equation \eqref{eq:output-7} gives the cost of compaction. When the result is unchanged, propagation stops and the remaining dependents are never examined. An update is sound when it yields the same result as a complete rebuild from the edited source. We therefore sort by position before hashing, which removes any dependence on allocation order.
+
+Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. When the result is unchanged, propagation stops and the remaining dependents are never examined. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result. Where two rules conflict, the rule that preserves the visible page wins. An update is sound when it yields the same result as a complete rebuild from the edited source. The same argument applies to a file revision, where a local change should remain local. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives.
+
+In summary, compaction preserves the soundness of a file revision. It builds on Section \ref{sec:output-6}. An update is sound when it yields the same result as a complete rebuild from the edited source. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result.
+
+\subsection{Structure Tags}\label{sec:output-8}
+
+The study of structure tags begins with a plain observation: most edits touch very little of a file revision. The naive approach recomputes everything and is correct by construction, which makes it a useful reference for testing. We call an entry stale when at least one of its recorded inputs has changed since it was stored. An implementation may batch several edits, provided that the final state is the same. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle. The idea goes back to earlier work \cite{merkle1988signature}.
+
+No clock or random source is consulted, so two runs over the same input produce identical bytes. An implementation may batch several edits, provided that the final state is the same. The same argument applies to a file revision, where a local change should remain local. This choice trades a little space for a much simpler proof.
+
+\begin{equation}\label{eq:output-8}
+C_{35}(n) = \sum_{i=1}^{n} \left( \alpha_i + \beta \log n \right)
+\end{equation}
+
+Equation \eqref{eq:output-8} gives the cost of structure tags. The bound is tight, because an adversary can always choose an edit that reaches every dependent entry. The invariant is checked after every step in debug builds and at the end of every test. The same argument applies to a file revision, where a local change should remain local.
+
+\begin{itemize}
+  \item Record the inputs of each result when it is computed.
+  \item Release entries that are no longer reachable.
+  \item Report the outcome through a structured event.
+  \item Reuse the stored result when all inputs agree.
+\end{itemize}
+
+Every table in this chapter was produced by the same harness with a fixed seed. An update is sound when it yields the same result as a complete rebuild from the edited source. We therefore sort by position before hashing, which removes any dependence on allocation order. The design keeps structure tags separate from policy, so either can be replaced without touching the other. When the result is unchanged, propagation stops and the remaining dependents are never examined. We call an entry stale when at least one of its recorded inputs has changed since it was stored. Where two rules conflict, the rule that preserves the visible page wins.
+
+In summary, structure tags preserves the soundness of a file revision. It builds on Section \ref{sec:output-7}. We call an entry stale when at least one of its recorded inputs has changed since it was stored. Where two rules conflict, the rule that preserves the visible page wins.
+
+\subsection{Archival Profiles}\label{sec:output-9}
+
+This section treats archival profiles, which decides how much of a file revision must be visited after an edit. Readers who are interested only in the results may continue with the summary at the end of the section. The same argument applies to a file revision, where a local change should remain local. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. An implementation may batch several edits, provided that the final state is the same. The idea goes back to earlier work \cite{tarjan1985amortized}.
+
+Where two rules conflict, the rule that preserves the visible page wins. The structure is immutable, so an older version stays valid while a newer one is being built. For archival profiles, the recorded inputs are few, so the check costs less than the work that it avoids. The invariant is checked after every step in debug builds and at the end of every test.
+
+\begin{equation}\label{eq:output-9}
+H_{36} = \frac{1}{m} \sum_{j=1}^{m} \sqrt{x_j^2 + y_j^2}
+\end{equation}
+
+Equation \eqref{eq:output-9} gives the cost of archival profiles. Such edits are rare in practice; authors mostly insert or delete a few characters within one sentence. Every table in this chapter was produced by the same harness with a fixed seed. A background pass completes the pages that are not visible, and it yields as soon as another edit arrives.
+
+A single counter would be simpler, but it would mark every later entry as stale after an insertion. The design keeps archival profiles separate from policy, so either can be replaced without touching the other. An update is sound when it yields the same result as a complete rebuild from the edited source. Readers who are interested only in the results may continue with the summary at the end of the section. Memory grows with the number of live entries, and entries that no page refers to are discarded when the editor is idle. Ordering matters here: two traversals that visit the same nodes in a different order must still agree on the result. We therefore sort by position before hashing, which removes any dependence on allocation order.
+
+In summary, archival profiles preserves the soundness of a file revision. It builds on Section \ref{sec:output-8}. The structure is immutable, so an older version stays valid while a newer one is being built. Every table in this chapter was produced by the same harness with a fixed seed.

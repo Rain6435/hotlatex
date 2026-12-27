@@ -26,5 +26,15 @@ hlx-span.workspace = true
 hlx-vfs.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+hlx-backend-tex.workspace = true
+hlx-render.workspace = true
+hlx-scene.workspace = true
+hlx-spatial.workspace = true
+
+[[test]]
+name = "corpus_integration"
+path = "../../tests/corpus_integration.rs"
+
 [lints]
 workspace = true

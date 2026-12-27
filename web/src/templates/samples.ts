@@ -10,9 +10,9 @@ export interface SampleTemplate {
   assets: VirtualAsset[];
 }
 
-const ACADEMIC_PAPER_SOURCE = `\\documentclass[10pt]{article}
-\\usepackage{amsmath,geometry}
-\\geometry{letterpaper,margin=1in}
+const ACADEMIC_PAPER_SOURCE = `\\documentclass[10pt,twocolumn]{article}
+\\usepackage{amsmath,booktabs,geometry}
+\\geometry{letterpaper,margin=0.75in}
 \\title{Incremental LaTeX Typesetting via Spatial Scene Trees}
 \\author{HotLaTeX Research Group}
 \\date{December 2026}
@@ -20,62 +20,131 @@ const ACADEMIC_PAPER_SOURCE = `\\documentclass[10pt]{article}
 \\begin{document}
 \\maketitle
 
+\\begin{abstract}
+Batch typesetting recomputes a whole document for every keystroke. This paper compiles in your browser instead: layout is memoised, pages are compared as scene trees, and each edit appends a small revision to the same PDF file.
+\\end{abstract}
+
 \\section{Introduction}\\label{sec:intro}
-Traditional TeX engines treat every keystroke as a batch compilation from byte zero, forcing full font subsetting and complete PDF regeneration. In contrast, \\textbf{hotlatex} compiles into a canonical \\textit{PageScene} intermediate representation, tracks per-page spatial bounds inside an R-tree, and appends minimal ISO 32000-2 incremental updates.
+Traditional TeX engines treat every keystroke as a batch job that starts from byte zero. The line-breaking algorithm of Knuth and Plass \\cite{knuth1981breaking} works on one paragraph at a time, so most of that work is repeated for nothing. In contrast, \\textbf{hotlatex} records what each result depends on \\cite{acar2006adaptive,hammer2014adapton} and recomputes only what an edit can reach.
 
 Try editing this sentence right here and watch the \\underline{Dirty-Rect Inspector} flash only the changed strip! You can also click anywhere on the PDF page to jump your editor cursor straight back to the source line.
 
-\\subsection{Core Design Principles}\\label{sec:principles}
+\\subsection{Design Principles}\\label{sec:principles}
 Three invariants govern reactive compilation:
 \\begin{enumerate}
-  \\item \\textbf{Stable Span Identity:} Syntax nodes retain cache keys across shifted byte offsets.
-  \\item \\textbf{Balanced Page Tree:} Modifying page $p$ in an $N$-page PDF updates only $O(\\log N)$ internal dictionaries.
-  \\item \\textbf{Pure XRef Streams:} Every revision appends a compact cross-reference stream chained via \\texttt{/Prev}.
+  \\item \\textbf{Stable span identity:} syntax nodes keep their cache keys when byte offsets shift.
+  \\item \\textbf{Balanced page tree:} changing one page of $N$ updates only $O(\\log N)$ dictionaries \\cite{bayer1972organization}.
+  \\item \\textbf{Pure xref streams:} every revision appends one compact stream chained via \\texttt{/Prev}.
 \\end{enumerate}
 
 \\section{Mathematical Model}\\label{sec:math}
-Given a dirty edit affecting content hash $h_k$, the incremental update cost is bounded by the changed subtree and the logarithmic page tree path as shown in Equation \\eqref{eq:latency}:
+Let $D$ be the set of blocks that an edit makes dirty. The time and the size of an update are bounded by
+\\begin{align}
+T(D, N) &= \\sum_{b \\in D} \\left( \\alpha \\, |b| + \\beta \\right) + \\gamma \\log_{16} N \\label{eq:time} \\\\
+S(D, N) &\\le \\kappa \\, |P(D)| + \\lambda \\left( 1 + \\log_{16} N \\right) \\label{eq:size}
+\\end{align}
+where $P(D)$ is the set of pages that contain a dirty block. Equation \\eqref{eq:size} does not depend on the length of the file.
 
-\\begin{equation}\\label{eq:latency}
-T(N, \\Delta) = T_{\\text{parse}}(\\Delta) + \\sum_{i \\in \\text{dirty}} T_{\\text{shape}}(i) + c \\cdot \\log_{16}(N)
+Every scene item carries an affine placement. Clicking the page applies the inverse of the matrix in Equation \\eqref{eq:affine}:
+\\begin{equation}\\label{eq:affine}
+\\begin{pmatrix} x' \\\\ y' \\\\ 1 \\end{pmatrix} =
+\\begin{pmatrix} a & c & e \\\\ b & d & f \\\\ 0 & 0 & 1 \\end{pmatrix}
+\\begin{pmatrix} x \\\\ y \\\\ 1 \\end{pmatrix}
 \\end{equation}
 
-For continuous distributions over viewport visibility $p(x) \\ge 0$, expected first-paint latency satisfies:
+\\section{Measured Cost}\\label{sec:bench}
+Table \\ref{tab:cost} compares a warm edit with a complete rebuild. The bound in Equation \\eqref{eq:time} explains why the left column barely grows with the page count.
 
-\\begin{equation}\\label{eq:expected}
-\\mathbb{E}[T] = \\int_{0}^{1} p(x) \\cdot \\frac{\\sqrt{1 + \\alpha x}}{\\beta} \\, dx
-\\end{equation}
-
-\\subsection{Benchmark Summary}\\label{sec:bench}
-Table in Section \\ref{sec:bench} compares monolithic regeneration against incremental updates on multi-page documents.
-
-\\begin{tabular}{|l|c|r|}
-\\hline
-Pipeline Stage & Strategy & Typical Cost \\\\
-\\hline
-Parse & Incremental Delta & 0.4 ms \\\\
-Layout & Comemo Memoized & 1.8 ms \\\\
-PDF Patch & ISO 32000-2 Append & 2.1 KB \\\\
-Rasterize & Dirty-Rect Tile & 3.2 ms \\\\
-\\hline
+\\begin{table}[t]
+\\centering
+\\caption{Illustrative cost per pipeline stage.}
+\\label{tab:cost}
+\\begin{tabular}{p{1.1in}rr}
+\\toprule
+ & \\multicolumn{2}{c}{Time (ms)} \\\\
+\\cmidrule{2-3}
+Stage & Edit & Rebuild \\\\
+\\midrule
+Parse & 0.4 & 6.1 \\\\
+Layout & 1.9 & 84.0 \\\\
+Compare & 0.8 & 0.0 \\\\
+Append & 0.6 & 19.5 \\\\
+\\bottomrule
 \\end{tabular}
+\\end{table}
 
-\\newpage
 \\section{Bidirectional Synchronization}\\label{sec:sync}
-As established in Section \\ref{sec:intro} and Equation \\eqref{eq:latency}, the spatial index maps source coordinates to page-space bounding boxes without generating an external sidecar file.
-
+As established in Section \\ref{sec:intro}, the spatial index maps source coordinates to page boxes without a sidecar file.
 \\begin{itemize}
-  \\item \\textbf{Forward Sync:} Moving the editor cursor queries the active file and highlights the matching visual rect on the canvas.
-  \\item \\textbf{Backward Sync:} Clicking any pixel on the PDF canvas queries the R-tree and returns exact \\texttt{line:col} offsets.
-  \\item \\textbf{Standards Compliance:} Compaction exports clean single-xref PDF 2.0, PDF/A-4, and PDF/UA-2 files.
+  \\item \\textbf{Forward sync:} moving the editor cursor highlights the matching box on the canvas.
+  \\item \\textbf{Backward sync:} clicking any point on the page returns the exact source line.
 \\end{itemize}
 
-\\subsection{Unicode and Multi-Byte Safety}
-Every JavaScript editor edit converts UTF-16 code-unit indices to exact UTF-8 byte deltas before calling the WebAssembly engine. Greek symbols such as $\\alpha + \\beta = \\gamma$, $\\Sigma$, $\\Omega$, and $\\lambda$ remain aligned at every offset.
+\\subsection{Unicode Safety}\\label{sec:unicode}
+Every editor change converts UTF-16 indices to exact UTF-8 byte offsets before it reaches the WebAssembly engine, so Greek symbols such as $\\alpha + \\beta = \\gamma$ stay aligned.
 
 \\section{Conclusion}\\label{sec:conclusion}
-Combining a pure-Rust incremental layout core, balanced PDF 2.0 page trees, and dirty-rect Canvas2D compositing brings sub-20 ms hot-reloading directly into the browser with zero backend servers.
+Add another key from the mounted \\texttt{refs.bib} to any citation and the numbers below are sorted again at once.
+
+\\bibliographystyle{plain}
+\\bibliography{refs}
 \\end{document}
+`;
+
+const ACADEMIC_PAPER_BIB = `@article{knuth1981breaking,
+  author  = {Donald E. Knuth and Michael F. Plass},
+  title   = {Breaking paragraphs into lines},
+  journal = {Software: Practice and Experience},
+  volume  = {11},
+  number  = {11},
+  pages   = {1119--1184},
+  year    = {1981}
+}
+
+@article{acar2006adaptive,
+  author  = {Umut A. Acar and Guy E. Blelloch and Robert Harper},
+  title   = {Adaptive functional programming},
+  journal = {ACM Transactions on Programming Languages and Systems},
+  volume  = {28},
+  number  = {6},
+  pages   = {990--1034},
+  year    = {2006}
+}
+
+@inproceedings{hammer2014adapton,
+  author    = {Matthew A. Hammer and Khoo Yit Phang and Michael Hicks and Jeffrey S. Foster},
+  title     = {Adapton: Composable, demand-driven incremental computation},
+  booktitle = {Proceedings of the 35th ACM SIGPLAN Conference on Programming Language Design and Implementation},
+  pages     = {156--166},
+  year      = {2014}
+}
+
+@article{wagner1998efficient,
+  author  = {Tim A. Wagner and Susan L. Graham},
+  title   = {Efficient and flexible incremental parsing},
+  journal = {ACM Transactions on Programming Languages and Systems},
+  volume  = {20},
+  number  = {5},
+  pages   = {980--1013},
+  year    = {1998}
+}
+
+@article{bayer1972organization,
+  author  = {Rudolf Bayer and Edward M. McCreight},
+  title   = {Organization and maintenance of large ordered indexes},
+  journal = {Acta Informatica},
+  volume  = {1},
+  number  = {3},
+  pages   = {173--189},
+  year    = {1972}
+}
+
+@misc{iso32000,
+  author       = {{ISO}},
+  title        = {{ISO} 32000-2:2020 Document management: Portable document format, Part 2},
+  howpublished = {International Organization for Standardization},
+  year         = {2020}
+}
 `;
 
 function buildStress50PagesSource(): string {
@@ -167,10 +236,10 @@ export function getSampleTemplates(): SampleTemplate[] {
     {
       id: 'academic-paper',
       name: 'Academic Paper',
-      description: 'Multi-page sections, math equations, table, lists, and cross-references',
+      description: 'Two-column paper with matrices, aligned equations, a booktabs table, and live citations',
       rootPath: 'main.tex',
       source: ACADEMIC_PAPER_SOURCE,
-      assets: [],
+      assets: [{ path: 'refs.bib', bytes: new TextEncoder().encode(ACADEMIC_PAPER_BIB) }],
     },
     {
       id: 'stress-50-pages',

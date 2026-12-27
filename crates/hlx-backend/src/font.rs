@@ -309,6 +309,15 @@ pub fn extract_font_metrics(font_bytes: &[u8]) -> Result<FontMetricsInfo, Backen
     })
 }
 
+/// Returns the glyph that `font_bytes` maps U+0020 to, or `0` when the font has none.
+#[must_use]
+pub(crate) fn space_glyph_id(font_bytes: &[u8]) -> u32 {
+    TtfFace::parse(font_bytes, 0)
+        .ok()
+        .and_then(|face| face.glyph_index(' '))
+        .map_or(0, |gid| u32::from(gid.0))
+}
+
 /// Shapes `text` using `rustybuzz` with kerning and standard ligatures (`fi`, `fl`, `ff`, etc.).
 ///
 /// Returns positioned glyphs in PDF User Space points (`+y` down) with exact Unicode cluster
