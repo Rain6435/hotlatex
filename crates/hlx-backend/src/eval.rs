@@ -2652,6 +2652,10 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                             }
                             pos = src.len();
                         }
+                        "newline" => {
+                            atoms.push(InlineAtom::LineBreak);
+                            pos = next_pos;
+                        }
                         "quad" => {
                             text_buf.push_str("  ");
                             pos = next_pos;

@@ -166,6 +166,7 @@ const KNOWN_COMMANDS: &[&str] = &[
     "nabla",
     "neq",
     "newcommand",
+    "newline",
     "newpage",
     "noindent",
     "normalsize",
