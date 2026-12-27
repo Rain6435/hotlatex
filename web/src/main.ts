@@ -68,7 +68,7 @@ const viewerTitle = document.createElement('span');
 viewerTitle.textContent = 'Incremental Canvas2D Viewer';
 const viewerHint = document.createElement('span');
 viewerHint.className = 'pane-hint';
-viewerHint.textContent = 'Click page to jump to source';
+viewerHint.textContent = 'Click a word or symbol to select its source';
 viewerSubheader.append(viewerTitle, viewerHint);
 
 const viewerScroll = document.createElement('div');
@@ -387,7 +387,7 @@ const viewer = new PdfCanvasViewer({
           return;
         }
         viewer.highlightBackwardSync(pageIndex, hit.pdfRect);
-        editor.jumpTo(hit.line, hit.colUtf16);
+        editor.selectRange(hit.line, hit.colUtf16, hit.endLine, hit.endColUtf16);
       })
       .catch((err: unknown) => {
         showToast(`Backward sync failed: ${formatError(err)}`, 'error');

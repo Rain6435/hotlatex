@@ -312,7 +312,8 @@ export class LatexEditor {
           highlightActiveLine(),
           history(),
           bracketMatching(),
-          highlightSelectionMatches(),
+          // Marking every other `x` would hide the one symbol a click on the page selected.
+          highlightSelectionMatches({ minSelectionLength: 3 }),
           lintGutter(),
           latexLanguage,
           EditorView.lineWrapping,
@@ -387,20 +388,39 @@ export class LatexEditor {
   }
 
   jumpTo(line0: number, colUtf16: number): void {
-    const doc = this.view.state.doc;
-    if (doc.lines === 0) {
-      return;
+    this.selectRange(line0, colUtf16, line0, colUtf16);
+  }
+
+  /**
+   * Selects the source between two positions and scrolls it into view. An empty range only moves
+   * the cursor.
+   */
+  selectRange(
+    startLine0: number,
+    startColUtf16: number,
+    endLine0: number,
+    endColUtf16: number,
+  ): void {
+    // A cursor move still waiting to sync would replace the highlight of the clicked word.
+    if (this.cursorTimer !== null) {
+      window.clearTimeout(this.cursorTimer);
+      this.cursorTimer = null;
     }
-    const lineNum = Math.max(1, Math.min(doc.lines, line0 + 1));
-    const line = doc.line(lineNum);
-    const pos = Math.min(line.to, line.from + Math.max(0, colUtf16));
+    const from = this.positionAt(startLine0, startColUtf16);
+    const to = Math.max(from, this.positionAt(endLine0, endColUtf16));
 
     this.view.dispatch({
-      selection: EditorSelection.cursor(pos),
-      effects: EditorView.scrollIntoView(pos, { y: 'center' }),
+      selection: EditorSelection.range(from, to),
+      effects: EditorView.scrollIntoView(from, { y: 'center' }),
       annotations: externalReloadAnnotation.of(true),
     });
     this.view.focus();
+  }
+
+  private positionAt(line0: number, colUtf16: number): number {
+    const doc = this.view.state.doc;
+    const line = doc.line(Math.max(1, Math.min(doc.lines, line0 + 1)));
+    return Math.min(line.to, line.from + Math.max(0, colUtf16));
   }
 
   dispose(): void {

@@ -33,6 +33,7 @@ pub use crate::font::{
     extract_font_metrics, shape_text_run,
 };
 pub use crate::image::parse_image_header;
+pub use crate::math::command_rendered_text;
 pub use crate::rust_backend::{RustBackendConfig, RustIncrementalBackend};
 pub use crate::world::{
     AuxState, BackendWorld, CitationTarget, EvalWorld, HashedBytes, LabelTarget, TocEntry,

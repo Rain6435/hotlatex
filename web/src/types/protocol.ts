@@ -65,6 +65,11 @@ export interface WasmSourceHit {
   colUtf8: number;
   colUtf16: number;
   byteOffset: number;
+  /** End of the clicked word or symbol; equals the start when only the line is known. */
+  endLine: number;
+  endColUtf8: number;
+  endColUtf16: number;
+  endByteOffset: number;
   pdfRect: WasmRect;
   confidence: WasmMatchConfidence;
 }

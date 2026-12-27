@@ -11,6 +11,7 @@ mod config;
 mod engine;
 mod error;
 mod events;
+mod source_target;
 #[cfg(not(target_arch = "wasm32"))]
 mod worker;
 
@@ -23,6 +24,7 @@ pub use crate::config::{
 pub use crate::engine::HotLatexEngine;
 pub use crate::error::EngineError;
 pub use crate::events::{EditTicket, EngineEvent, EngineMetrics, InitialBuild};
+pub use crate::source_target::SourceTarget;
 
 pub use hlx_backend::{
     CancelToken, CompilerBackend, Diagnostic, DiagnosticCode, RustBackendConfig, Severity,

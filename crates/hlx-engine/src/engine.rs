@@ -16,7 +16,8 @@ use hlx_scene::{
 };
 use hlx_span::{LineIndex, SpanId, SpanTable};
 use hlx_spatial::{
-    DocumentSpatialIndex, ForwardLookupOptions, PdfLocation, SourceHit, compute_dirty_rects,
+    DocumentSpatialIndex, ForwardLookupOptions, MatchConfidence, PdfLocation, SourceHit,
+    compute_dirty_rects,
 };
 use hlx_vfs::{EditSummary, FileId, Vfs};
 
@@ -24,6 +25,7 @@ use crate::clock::Clock;
 use crate::config::{BackendKind, EngineConfig};
 use crate::error::EngineError;
 use crate::events::{EditTicket, EngineEvent, EngineMetrics, InitialBuild};
+use crate::source_target::{self, SourceTarget};
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
@@ -552,6 +554,66 @@ impl HotLatexEngine {
             .backward_lookup(page_index, point, radius_pt, &guard.sources)
             .ok()
             .flatten()
+    }
+
+    /// Performs backward sync like [`Self::backward_sync`], then narrows the result to the word,
+    /// math symbol, or command drawn at that point.
+    ///
+    /// Where the clicked glyph cannot be traced further than its source line, the returned
+    /// selection is empty and `hit` is what [`Self::backward_sync`] returns.
+    #[must_use]
+    pub fn backward_sync_target(
+        &self,
+        page_index: u32,
+        x_pt: f64,
+        y_pt: f64,
+        radius_pt: f64,
+    ) -> Option<SourceTarget> {
+        let hit = self.backward_sync(page_index, x_pt, y_pt, radius_pt)?;
+        let narrowed =
+            self.narrow_source_hit(hit, page_index, Point { x: x_pt, y: y_pt }, radius_pt);
+        Some(narrowed.unwrap_or(SourceTarget {
+            hit,
+            end: hit.location,
+        }))
+    }
+
+    fn narrow_source_hit(
+        &self,
+        hit: SourceHit,
+        page_index: u32,
+        point: Point,
+        radius_pt: f64,
+    ) -> Option<SourceTarget> {
+        let file_id = hit.location.file_id;
+        let pages = &self.current_doc.as_ref()?.pages;
+        let source = self.vfs.read(file_id).ok()?;
+        let text = std::str::from_utf8(&source.bytes).ok()?;
+        let guard = read_unpoison(&self.spatial_snapshot);
+        let (table, line_index) = guard.sources.get(&file_id)?;
+        // The page still shows an older revision while an edit waits to be compiled.
+        if line_index.len() != text.len() {
+            return None;
+        }
+        let found = source_target::locate(pages, page_index, point, radius_pt, table, text)?;
+        // A click inside an image or rule must not select text that merely lies next to it.
+        if hit.confidence == MatchConfidence::Exact
+            && source_target::block_of(table, found.span)
+                != source_target::block_of(table, hit.span)
+        {
+            return None;
+        }
+        Some(SourceTarget {
+            hit: SourceHit {
+                span: found.span,
+                location: line_index
+                    .source_location(file_id, found.range.start)
+                    .ok()?,
+                pdf_rect: found.pdf_rect,
+                confidence: hit.confidence,
+            },
+            end: line_index.source_location(file_id, found.range.end).ok()?,
+        })
     }
 
     /// Returns the complete live incremental PDF byte buffer.

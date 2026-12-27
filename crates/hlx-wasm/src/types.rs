@@ -1,6 +1,6 @@
 //! Serializable data transfer objects shared between [`crate::WasmCore`] and JS bindings.
 
-use hlx_engine::{Diagnostic, DiagnosticCode, PdfLocation, Rect, Severity, SourceHit};
+use hlx_engine::{Diagnostic, DiagnosticCode, PdfLocation, Rect, Severity, SourceTarget};
 use hlx_render::TileKey;
 use hlx_scene::Size;
 use hlx_spatial::MatchConfidence;
@@ -283,20 +283,35 @@ pub struct WasmSourceHit {
     pub col_utf16: u32,
     /// 0-based byte offset from the start of the file.
     pub byte_offset: usize,
-    /// Bounding box of the matched visual item in page-space points.
+    /// 0-based line index where the clicked word or symbol ends.
+    ///
+    /// All four end coordinates equal the start ones when only the source line is known.
+    pub end_line: u32,
+    /// 0-based UTF-8 byte column of the end within `end_line`.
+    pub end_col_utf8: u32,
+    /// 0-based UTF-16 code unit column of the end within `end_line`.
+    pub end_col_utf16: u32,
+    /// 0-based byte offset of the end from the start of the file.
+    pub end_byte_offset: usize,
+    /// Bounding box of the matched word, symbol, or visual item in page-space points.
     pub pdf_rect: WasmRect,
     /// Match confidence level.
     pub confidence: WasmMatchConfidence,
 }
 
-impl From<SourceHit> for WasmSourceHit {
-    fn from(hit: SourceHit) -> Self {
+impl From<SourceTarget> for WasmSourceHit {
+    fn from(target: SourceTarget) -> Self {
+        let SourceTarget { hit, end } = target;
         Self {
             file_id: hit.location.file_id.as_u32(),
             line: hit.location.line,
             col_utf8: hit.location.col_utf8,
             col_utf16: hit.location.col_utf16,
             byte_offset: hit.location.byte_offset,
+            end_line: end.line,
+            end_col_utf8: end.col_utf8,
+            end_col_utf16: end.col_utf16,
+            end_byte_offset: end.byte_offset,
             pdf_rect: hit.pdf_rect.into(),
             confidence: hit.confidence.into(),
         }

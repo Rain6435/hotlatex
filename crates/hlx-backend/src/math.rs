@@ -259,6 +259,22 @@ impl<'a> SpanResolver<'a> {
     }
 }
 
+/// Returns the text that the built-in command `cmd` (without leading `\`) draws by itself, such as
+/// `"α"` for `alpha`, `"∑"` for `sum`, or `"sin"` for `sin`.
+///
+/// Returns `None` for commands that only affect their arguments and for unknown commands.
+#[must_use]
+pub fn command_rendered_text(cmd: &str) -> Option<&'static str> {
+    match cmd {
+        "LaTeX" => Some("LaTeX"),
+        "TeX" => Some("TeX"),
+        "sqrt" => Some("√"),
+        _ => math_symbol_unicode(cmd)
+            .or_else(|| big_op_spec(cmd).map(|(symbol, _, _)| symbol))
+            .or_else(|| upright_word_op(cmd)),
+    }
+}
+
 /// Translates common LaTeX math command names (without leading `\`) to Unicode glyphs.
 pub(crate) fn math_symbol_unicode(cmd: &str) -> Option<&'static str> {
     Some(match cmd {
