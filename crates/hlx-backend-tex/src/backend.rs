@@ -15,7 +15,10 @@ use crate::error::TexBridgeError;
 use crate::protocol::HandshakeMode;
 
 /// Default startup handshake timeout enforced when launching external TeX workers.
-pub const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+///
+/// The first launch of a TeXpresso worker builds the LaTeX format before the handshake, which
+/// takes several seconds. A worker that fails to start closes its socket and is noticed at once.
+pub const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Configuration for [`CheckpointedTexBackend`].
 #[derive(Clone)]
@@ -31,9 +34,10 @@ pub struct TexBridgeConfig {
     pub worker_args: Vec<String>,
     /// Extra environment variables passed to the worker executable.
     pub worker_env: Vec<(String, String)>,
-    /// Environment variable carrying the inherited Unix IPC socket FD number.
+    /// Environment variable carrying the inherited Unix IPC socket FD number. TeXpresso workers
+    /// always use `TEXPRESSO_FD`.
     pub ipc_env_var: String,
-    /// Handshake protocol version negotiated with the worker.
+    /// Wire protocol spoken by the worker.
     pub handshake_mode: HandshakeMode,
     /// Maximum duration to wait for the startup IPC handshake (`TEXPRESSOS01` / `TEXPRESSOC01`).
     pub handshake_timeout: Duration,
@@ -51,13 +55,18 @@ pub struct TexBridgeConfig {
     pub tex_inputs: Vec<PathBuf>,
     /// Optional `texmf.cnf` directory/file override (`TEXMFCNF`).
     pub texmf_cnf: Option<PathBuf>,
-    /// Whether to pass `-interaction=nonstopmode` when launching the worker.
+    /// Whether to pass `-interaction=nonstopmode` when launching a native worker. TeXpresso
+    /// workers never stop for input.
     pub non_interactive: bool,
-    /// Whether to pass `-synctex=1` when launching the worker.
+    /// Whether to pass `-synctex=1` when launching a native worker. TeXpresso workers always
+    /// write SyncTeX.
     pub synctex: bool,
     /// Optional Tier 2 content-addressed package bundle provider (`hlx-vfs::BundleProvider`).
     pub bundle_provider: Option<Arc<dyn BundleProvider>>,
     /// Whether `TexAssetResolver` may search host system TeX trees (`ls-R` / `kpsewhich`).
+    ///
+    /// TeXpresso workers search the host tree themselves, so for them this only matters together
+    /// with `texmf_roots` or `ls_r_paths`.
     pub allow_system_tex_search: bool,
     /// Explicit `texmf` root directories scanned for `ls-R` databases.
     pub texmf_roots: Vec<PathBuf>,

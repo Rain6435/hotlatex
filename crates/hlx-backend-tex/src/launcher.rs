@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 
 use crate::backend::TexBridgeConfig;
 use crate::error::TexBridgeError;
+use crate::protocol::HandshakeMode;
+#[cfg(unix)]
+use crate::texpresso::TEXPRESSO_FD_ENV;
 
 /// Default worker binary name searched on `PATH` and adjacent to the current executable.
 pub const DEFAULT_WORKER_BINARY_NAME: &str = "texpresso-xetex";
@@ -106,10 +109,18 @@ impl WorkerLauncher {
     }
 
     /// Builds deterministic CLI arguments and clean TeX environment variables from `config`.
+    ///
+    /// TeXpresso workers reject the usual TeX options and take the path of the root document.
     #[must_use]
-    pub fn build_launch_spec(binary: PathBuf, config: &TexBridgeConfig) -> WorkerLaunchSpec {
+    pub fn build_launch_spec(
+        binary: PathBuf,
+        config: &TexBridgeConfig,
+        root_path: &str,
+    ) -> WorkerLaunchSpec {
+        let texpresso = config.handshake_mode == HandshakeMode::TeXpresso;
         let mut args = Vec::new();
-        if config.non_interactive
+        if !texpresso
+            && config.non_interactive
             && !config
                 .worker_args
                 .iter()
@@ -117,10 +128,21 @@ impl WorkerLauncher {
         {
             args.push("-interaction=nonstopmode".to_owned());
         }
-        if config.synctex && !config.worker_args.iter().any(|a| a.starts_with("-synctex")) {
+        if !texpresso
+            && config.synctex
+            && !config.worker_args.iter().any(|a| a.starts_with("-synctex"))
+        {
             args.push("-synctex=1".to_owned());
         }
         args.extend(config.worker_args.iter().cloned());
+        if texpresso {
+            args.push("-texpresso".to_owned());
+            args.push(if root_path.starts_with('-') {
+                format!("./{root_path}")
+            } else {
+                root_path.to_owned()
+            });
+        }
 
         let mut env = Vec::new();
         if !config.tex_inputs.is_empty()
@@ -143,18 +165,25 @@ impl WorkerLauncher {
         WorkerLaunchSpec { binary, args, env }
     }
 
-    /// Discovers, spawns, and handshakes a root TeX worker process, reaping the child on any
+    /// Discovers, spawns, and handshakes a worker compiling `root_path`, reaping the child on any
     /// startup or handshake failure so zero zombie processes are ever left behind.
     #[cfg(unix)]
-    pub fn launch(config: &TexBridgeConfig) -> Result<LaunchedWorker, TexBridgeError> {
+    pub fn launch(
+        config: &TexBridgeConfig,
+        root_path: &str,
+    ) -> Result<LaunchedWorker, TexBridgeError> {
         let binary = Self::discover_binary(config)?;
-        let spec = Self::build_launch_spec(binary, config);
+        let spec = Self::build_launch_spec(binary, config, root_path);
+        let ipc_env_var = match config.handshake_mode {
+            HandshakeMode::TeXpresso => TEXPRESSO_FD_ENV,
+            HandshakeMode::HlxTex => &config.ipc_env_var,
+        };
 
         let (pid, mut stream) = crate::unix_ipc::spawn_worker_with_socket(
             &spec.binary,
             &spec.args,
             &spec.env,
-            &config.ipc_env_var,
+            ipc_env_var,
         )?;
 
         if let Err(err) = crate::unix_ipc::server_handshake_with_timeout(

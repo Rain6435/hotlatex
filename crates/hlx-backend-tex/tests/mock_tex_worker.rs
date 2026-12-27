@@ -2,15 +2,15 @@
 //! Deterministic mock checkpointed TeX snapshot worker and Unix end-to-end test suite.
 //!
 //! Because this target uses `harness = false`, invoking the binary with `--hlx-mock-worker` runs a
-//! strictly single-threaded mock worker speaking the exact Unix socket protocol (`TEXPRESSOS01`/
-//! `TEXPRESSOC01`, `OPEN`, `READ -> FORK`, `SEEN`, `CHLD` via `SCM_RIGHTS`, `WRIT`, `SEEK`,
-//! `CLOS`, `SPIC`/`GPIC`, `FLSH`) with real POSIX `fork()` checkpoints and genuine XDV v7 +
-//! SyncTeX + `.log` output. Running the test binary normally executes all Section 5.1 tests
-//! against itself.
+//! strictly single-threaded mock worker with real POSIX `fork()` checkpoints and genuine XDV v7 +
+//! SyncTeX + `.log` output. It speaks both the native protocol and the wire format of real
+//! TeXpresso workers. Running the test binary normally executes all Section 5.1 tests against
+//! itself, once per protocol.
 
 #[cfg(unix)]
 mod unix_suite {
-    use std::io::Write;
+    use std::collections::BTreeMap;
+    use std::io::{Read, Write};
     use std::os::unix::io::AsRawFd;
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
@@ -22,12 +22,14 @@ mod unix_suite {
     };
     use hlx_backend_tex::unix_ipc::{
         ForkOutcome, adopt_unix_stream_from_fd, exit_child_immediately, fork_process,
-        install_sigchld_reaper, is_process_alive, is_zombie_process, send_chld_unix,
-        set_pdeathsig_sigterm, unix_socket_pair,
+        install_sigchld_reaper, is_process_alive, is_zombie_process, send_bytes_with_fd,
+        send_chld_unix, set_pdeathsig_sigterm, try_reap_child, unix_socket_pair,
     };
     use hlx_backend_tex::{CheckpointedTexBackend, TexBridgeConfig, XdvBuilder, pt_to_sp};
     use hlx_scene::{PageScene, SceneKind};
     use hlx_vfs::Vfs;
+
+    type TestFn = fn(HandshakeMode);
 
     const FD_SRC: u32 = 1;
     const FD_XDV: u32 = 2;
@@ -44,7 +46,7 @@ mod unix_suite {
             return;
         }
 
-        let tests: &[(&str, fn())] = &[
+        let tests: &[(&str, TestFn)] = &[
             (
                 "twenty_page_compile_and_page_15_rollback",
                 test_twenty_page_compile_and_page_15_rollback,
@@ -71,38 +73,198 @@ mod unix_suite {
             ),
         ];
 
-        println!("running {} tests (mock_tex_worker)", tests.len());
+        println!("running {} tests (mock_tex_worker)", 2 * tests.len());
         for (name, func) in tests {
-            print!("test {name} ... ");
-            let _ = std::io::stdout().flush();
-            func();
-            println!("ok");
+            for mode in [HandshakeMode::HlxTex, HandshakeMode::TeXpresso] {
+                print!("test {name} ({mode:?}) ... ");
+                let _ = std::io::stdout().flush();
+                func(mode);
+                println!("ok");
+            }
         }
         println!(
             "\ntest result: ok. {} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out",
-            tests.len()
+            2 * tests.len()
         );
+    }
+
+    /// Worker end of the socket, speaking either wire format.
+    struct MockSocket {
+        stream: UnixStream,
+        mode: HandshakeMode,
+        /// Next `READ` offset of each file, which TeXpresso workers send along.
+        read_pos: BTreeMap<u32, u32>,
+    }
+
+    impl MockSocket {
+        fn send(&mut self, msg: &ClientMessage) -> Result<(), Box<dyn std::error::Error>> {
+            if self.mode == HandshakeMode::HlxTex {
+                write_client_message(&mut self.stream, msg)?;
+                return Ok(());
+            }
+            // Written out by hand, so that the test does not share code with the coordinator.
+            let mut frame = Vec::new();
+            let mut start = |tag: &[u8; 4]| {
+                frame.extend_from_slice(tag);
+                frame.extend_from_slice(&1234u32.to_le_bytes());
+            };
+            match msg {
+                ClientMessage::Open {
+                    file_id,
+                    mode,
+                    path,
+                } => {
+                    start(match mode {
+                        OpenMode::Read => b"OPRD",
+                        _ => b"OPWR",
+                    });
+                    frame.extend_from_slice(&file_id.to_le_bytes());
+                    frame.extend_from_slice(path.as_bytes());
+                    frame.extend_from_slice(b"\0OTHR");
+                    self.read_pos.insert(*file_id, 0);
+                }
+                ClientMessage::Read { file_id, max_len } => {
+                    start(b"READ");
+                    let pos = self.read_pos.get(file_id).copied().unwrap_or(0);
+                    for value in [*file_id, pos, *max_len] {
+                        frame.extend_from_slice(&value.to_le_bytes());
+                    }
+                }
+                ClientMessage::Seen { file_id, byte_pos } => {
+                    start(b"SEEN");
+                    frame.extend_from_slice(&file_id.to_le_bytes());
+                    frame.extend_from_slice(&(*byte_pos as u32).to_le_bytes());
+                }
+                ClientMessage::Write { file_id, data } => {
+                    start(b"APND");
+                    frame.extend_from_slice(&file_id.to_le_bytes());
+                    frame.extend_from_slice(&(data.len() as u32).to_le_bytes());
+                    frame.extend_from_slice(data);
+                }
+                ClientMessage::Close { file_id } => {
+                    start(b"CLOS");
+                    frame.extend_from_slice(&file_id.to_le_bytes());
+                }
+                ClientMessage::GetPic { path, kind, page } => {
+                    start(b"GPIC");
+                    frame.extend_from_slice(path.as_bytes());
+                    frame.push(0);
+                    frame.extend_from_slice(&u32::from(*kind).to_le_bytes());
+                    frame.extend_from_slice(&page.to_le_bytes());
+                }
+                ClientMessage::StorePic {
+                    path,
+                    kind,
+                    page,
+                    bounds,
+                } => {
+                    start(b"SPIC");
+                    frame.extend_from_slice(path.as_bytes());
+                    frame.push(0);
+                    frame.extend_from_slice(&u32::from(*kind).to_le_bytes());
+                    frame.extend_from_slice(&page.to_le_bytes());
+                    for bound in bounds {
+                        frame.extend_from_slice(&(*bound as f32).to_le_bytes());
+                    }
+                }
+                // A TeXpresso worker just exits.
+                ClientMessage::Done { .. } => return Ok(()),
+                other => return Err(format!("TeXpresso has no {other:?}").into()),
+            }
+            self.stream.write_all(&frame)?;
+            Ok(())
+        }
+
+        fn recv(&mut self) -> Result<ServerMessage, Box<dyn std::error::Error>> {
+            if self.mode == HandshakeMode::HlxTex {
+                return Ok(read_server_message(&mut self.stream)?);
+            }
+            let mut tag = [0u8; 4];
+            self.stream.read_exact(&mut tag)?;
+            Ok(match &tag {
+                b"DONE" => ServerMessage::Done,
+                b"PASS" => ServerMessage::Pass,
+                b"FORK" => ServerMessage::Fork,
+                b"OPEN" => {
+                    self.recv_bytes()?;
+                    ServerMessage::Done
+                }
+                b"READ" => ServerMessage::Read {
+                    data: self.recv_bytes()?,
+                },
+                b"GPIC" => {
+                    let mut raw = [0u8; 16];
+                    self.stream.read_exact(&mut raw)?;
+                    ServerMessage::PicBounds([0.0; 4])
+                }
+                other => return Err(format!("unexpected tag {other:?}").into()),
+            })
+        }
+
+        fn recv_bytes(&mut self) -> std::io::Result<Vec<u8>> {
+            let mut len = [0u8; 4];
+            self.stream.read_exact(&mut len)?;
+            let mut data = vec![0u8; u32::from_le_bytes(len) as usize];
+            self.stream.read_exact(&mut data)?;
+            Ok(data)
+        }
+    }
+
+    /// Forks like TeXpresso's `texpresso_fork_with_channel`: the parent sleeps until the child
+    /// exits and then expects the answer to `CHLD` on its own socket.
+    fn texpresso_fork(
+        sock: &mut MockSocket,
+        parent_end: UnixStream,
+        child_end: UnixStream,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        match fork_process()? {
+            ForkOutcome::Parent(child_pid) => {
+                let mut frame = b"CHLD\0\0\0\0".to_vec();
+                frame.extend_from_slice(&child_pid.to_le_bytes());
+                send_bytes_with_fd(&sock.stream, &frame, parent_end.as_raw_fd())?;
+                drop(parent_end);
+                drop(child_end);
+                while !try_reap_child(child_pid)? {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                match sock.recv() {
+                    Ok(ServerMessage::Done) => Ok(()),
+                    _ => exit_child_immediately(0),
+                }
+            }
+            ForkOutcome::Child => {
+                sock.stream = child_end;
+                Ok(())
+            }
+        }
     }
 
     fn run_mock_worker() -> Result<(), Box<dyn std::error::Error>> {
         set_pdeathsig_sigterm()?;
-        install_sigchld_reaper()?;
-
-        let raw_fd: i32 = std::env::var("HLX_TEX_IPC_FD")?.parse()?;
-        let mut sock = adopt_unix_stream_from_fd(raw_fd)?;
-        client_handshake(&mut sock, HandshakeMode::TeXpresso)?;
+        let (mode, raw_fd) = match std::env::var("TEXPRESSO_FD") {
+            Ok(fd) => (HandshakeMode::TeXpresso, fd),
+            Err(_) => (HandshakeMode::HlxTex, std::env::var("HLX_TEX_IPC_FD")?),
+        };
+        if mode == HandshakeMode::HlxTex {
+            // A TeXpresso worker waits for each child itself.
+            install_sigchld_reaper()?;
+        }
+        let mut stream = adopt_unix_stream_from_fd(raw_fd.parse()?)?;
+        client_handshake(&mut stream, mode)?;
+        let mut sock = MockSocket {
+            stream,
+            mode,
+            read_pos: BTreeMap::new(),
+        };
 
         // Open root source and virtual output streams.
         let root_path = "main.tex";
-        write_client_message(
-            &mut sock,
-            &ClientMessage::Open {
-                file_id: FD_SRC,
-                mode: OpenMode::Read,
-                path: root_path.to_owned(),
-            },
-        )?;
-        match read_server_message(&mut sock)? {
+        sock.send(&ClientMessage::Open {
+            file_id: FD_SRC,
+            mode: OpenMode::Read,
+            path: root_path.to_owned(),
+        })?;
+        match sock.recv()? {
             ServerMessage::Done => {}
             other => return Err(format!("expected DONE for OPEN src, got {other:?}").into()),
         }
@@ -112,15 +274,12 @@ mod unix_suite {
             (FD_SYNCTEX, "main.synctex"),
             (FD_LOG, "main.log"),
         ] {
-            write_client_message(
-                &mut sock,
-                &ClientMessage::Open {
-                    file_id: fd,
-                    mode: OpenMode::Write,
-                    path: path.to_owned(),
-                },
-            )?;
-            match read_server_message(&mut sock)? {
+            sock.send(&ClientMessage::Open {
+                file_id: fd,
+                mode: OpenMode::Write,
+                path: path.to_owned(),
+            })?;
+            match sock.recv()? {
                 ServerMessage::Done => {}
                 other => return Err(format!("expected DONE for OPEN {path}, got {other:?}").into()),
             }
@@ -154,7 +313,7 @@ Content:
         loop {
             // Pull another chunk whenever we don't yet have a complete line.
             while !input_buf.contains(&b'\n') {
-                let Some(chunk) = read_with_fork_and_flush(&mut sock, FD_SRC, 64)? else {
+                let Some(chunk) = read_with_fork_and_flush(&mut sock, FD_SRC, 16)? else {
                     // EOF reached cleanly.
                     if !input_buf.is_empty() {
                         break;
@@ -163,10 +322,10 @@ Content:
                     xdv_post.post();
                     send_write(&mut sock, FD_XDV, &xdv_post.into_bytes())?;
                     for fd in [FD_SRC, FD_XDV, FD_SYNCTEX, FD_LOG] {
-                        write_client_message(&mut sock, &ClientMessage::Close { file_id: fd })?;
-                        let _ = read_server_message(&mut sock)?;
+                        sock.send(&ClientMessage::Close { file_id: fd })?;
+                        let _ = sock.recv()?;
                     }
-                    write_client_message(&mut sock, &ClientMessage::Done { exit_code: 0 })?;
+                    sock.send(&ClientMessage::Done { exit_code: 0 })?;
                     return Ok(());
                 };
                 if chunk.is_empty() {
@@ -174,6 +333,7 @@ Content:
                 }
                 if chunk == b"\x00FLUSH\x00" {
                     input_buf.clear();
+                    sock.read_pos.insert(FD_SRC, seen_pos as u32);
                     continue;
                 }
                 input_buf.extend_from_slice(&chunk);
@@ -184,10 +344,10 @@ Content:
                 xdv_post.post();
                 send_write(&mut sock, FD_XDV, &xdv_post.into_bytes())?;
                 for fd in [FD_SRC, FD_XDV, FD_SYNCTEX, FD_LOG] {
-                    write_client_message(&mut sock, &ClientMessage::Close { file_id: fd })?;
-                    let _ = read_server_message(&mut sock)?;
+                    sock.send(&ClientMessage::Close { file_id: fd })?;
+                    let _ = sock.recv()?;
                 }
-                write_client_message(&mut sock, &ClientMessage::Done { exit_code: 0 })?;
+                sock.send(&ClientMessage::Done { exit_code: 0 })?;
                 return Ok(());
             }
 
@@ -200,13 +360,10 @@ Content:
             seen_pos = seen_pos.saturating_add(raw_line.len() as u64);
             line_num = line_num.saturating_add(1);
 
-            write_client_message(
-                &mut sock,
-                &ClientMessage::Seen {
-                    file_id: FD_SRC,
-                    byte_pos: seen_pos,
-                },
-            )?;
+            sock.send(&ClientMessage::Seen {
+                file_id: FD_SRC,
+                byte_pos: seen_pos,
+            })?;
 
             let line = String::from_utf8_lossy(&raw_line);
             let trimmed = line.trim();
@@ -224,7 +381,7 @@ Content:
                     "(./main.tex\n! Undefined control sequence.\nl.{line_num} {trimmed}\n)\n"
                 );
                 send_write(&mut sock, FD_LOG, log_msg.as_bytes())?;
-                write_client_message(&mut sock, &ClientMessage::Done { exit_code: 1 })?;
+                sock.send(&ClientMessage::Done { exit_code: 1 })?;
                 return Ok(());
             }
 
@@ -235,56 +392,46 @@ Content:
             {
                 const FD_IMG: u32 = 5;
                 image_path = Some(p.to_owned());
-                write_client_message(
-                    &mut sock,
-                    &ClientMessage::Open {
-                        file_id: FD_IMG,
-                        mode: OpenMode::Read,
-                        path: p.to_owned(),
-                    },
-                )?;
-                if matches!(read_server_message(&mut sock)?, ServerMessage::Done) {
+                sock.send(&ClientMessage::Open {
+                    file_id: FD_IMG,
+                    mode: OpenMode::Read,
+                    path: p.to_owned(),
+                })?;
+                if matches!(sock.recv()?, ServerMessage::Done) {
                     let mut img_pos = 0u64;
                     while let Some(bytes) = read_with_fork_and_flush(&mut sock, FD_IMG, 1024)? {
                         if bytes.is_empty() {
                             break;
                         }
                         if bytes == b"\x00FLUSH\x00" {
+                            input_buf.clear();
+                            sock.read_pos.insert(FD_SRC, seen_pos as u32);
                             continue;
                         }
                         img_pos = img_pos.saturating_add(bytes.len() as u64);
                     }
-                    write_client_message(
-                        &mut sock,
-                        &ClientMessage::Seen {
-                            file_id: FD_IMG,
-                            byte_pos: img_pos,
-                        },
-                    )?;
-                    write_client_message(&mut sock, &ClientMessage::Close { file_id: FD_IMG })?;
-                    let _ = read_server_message(&mut sock)?;
+                    sock.send(&ClientMessage::Seen {
+                        file_id: FD_IMG,
+                        byte_pos: img_pos,
+                    })?;
+                    sock.send(&ClientMessage::Close { file_id: FD_IMG })?;
+                    let _ = sock.recv()?;
                 }
-                write_client_message(
-                    &mut sock,
-                    &ClientMessage::GetPic {
-                        path: p.to_owned(),
-                        kind: 0,
-                        page: 0,
-                    },
-                )?;
-                match read_server_message(&mut sock)? {
+                sock.send(&ClientMessage::GetPic {
+                    path: p.to_owned(),
+                    kind: 0,
+                    page: 0,
+                })?;
+                match sock.recv()? {
                     ServerMessage::PicBounds(_) => {}
                     ServerMessage::Pass => {
-                        write_client_message(
-                            &mut sock,
-                            &ClientMessage::StorePic {
-                                path: p.to_owned(),
-                                kind: 0,
-                                page: 0,
-                                bounds: [0.0, 0.0, 120.0, 80.0],
-                            },
-                        )?;
-                        let _ = read_server_message(&mut sock)?;
+                        sock.send(&ClientMessage::StorePic {
+                            path: p.to_owned(),
+                            kind: 0,
+                            page: 0,
+                            bounds: [0.0, 0.0, 120.0, 80.0],
+                        })?;
+                        let _ = sock.recv()?;
                     }
                     other => {
                         return Err(format!("unexpected GPIC response: {other:?}").into());
@@ -326,18 +473,15 @@ Content:
     }
 
     fn send_write(
-        sock: &mut UnixStream,
+        sock: &mut MockSocket,
         file_id: u32,
         data: &[u8],
     ) -> Result<(), Box<dyn std::error::Error>> {
-        write_client_message(
-            sock,
-            &ClientMessage::Write {
-                file_id,
-                data: data.to_vec(),
-            },
-        )?;
-        match read_server_message(sock)? {
+        sock.send(&ClientMessage::Write {
+            file_id,
+            data: data.to_vec(),
+        })?;
+        match sock.recv()? {
             ServerMessage::Done => Ok(()),
             other => Err(format!("expected DONE after WRIT, got {other:?}").into()),
         }
@@ -346,13 +490,13 @@ Content:
     /// Sends `READ` and transparently handles `FLSH` (flush sentinel) and `FORK` (real POSIX
     /// `fork()` + `SCM_RIGHTS` `CHLD` registration).
     fn read_with_fork_and_flush(
-        sock: &mut UnixStream,
+        sock: &mut MockSocket,
         file_id: u32,
         max_len: u32,
     ) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>> {
         loop {
-            write_client_message(sock, &ClientMessage::Read { file_id, max_len })?;
-            let msg = match read_server_message(sock) {
+            sock.send(&ClientMessage::Read { file_id, max_len })?;
+            let msg = match sock.recv() {
                 Ok(m) => m,
                 Err(_) => return Ok(None),
             };
@@ -362,17 +506,22 @@ Content:
                 }
                 ServerMessage::Fork => {
                     let (parent_end, child_end) = unix_socket_pair()?;
+                    if sock.mode == HandshakeMode::TeXpresso {
+                        texpresso_fork(sock, parent_end, child_end)?;
+                        // Real workers drop their read-ahead after every fork.
+                        return Ok(Some(b"\x00FLUSH\x00".to_vec()));
+                    }
                     match fork_process()? {
                         ForkOutcome::Parent(child_pid) => {
                             // Parent freezes as a snapshot: pass `parent_end` to host via
                             // `CHLD` + `SCM_RIGHTS`, close its own copy of `parent_end` and
                             // `child_end`, and wait for the host to eventually send `FLSH` or
                             // terminate it with `SIGTERM`.
-                            send_chld_unix(sock, child_pid, parent_end.as_raw_fd())?;
+                            send_chld_unix(&sock.stream, child_pid, parent_end.as_raw_fd())?;
                             drop(parent_end);
                             drop(child_end);
                             // Wait until resumed (FLSH) or closed/terminated by host.
-                            match read_server_message(sock) {
+                            match sock.recv() {
                                 Ok(ServerMessage::Flush) => {
                                     return Ok(Some(b"\x00FLUSH\x00".to_vec()));
                                 }
@@ -383,10 +532,11 @@ Content:
                         }
                         ForkOutcome::Child => {
                             // Child continues compilation on `child_end`.
-                            set_pdeathsig_sigterm().ok();
+                            // No parent-death signal here: evicting the parent snapshot must not
+                            // kill the running child.
                             drop(parent_end);
-                            *sock = child_end;
-                            match read_server_message(sock) {
+                            sock.stream = child_end;
+                            match sock.recv() {
                                 Ok(ServerMessage::Done) => continue, // re-issue READ
                                 _ => exit_child_immediately(1),
                             }
@@ -394,6 +544,7 @@ Content:
                     }
                 }
                 ServerMessage::Read { data } => {
+                    *sock.read_pos.entry(file_id).or_default() += data.len() as u32;
                     return Ok(Some(data));
                 }
                 ServerMessage::Done => {
@@ -406,10 +557,11 @@ Content:
         }
     }
 
-    fn self_config(max_snapshots: usize) -> TexBridgeConfig {
+    fn self_config(max_snapshots: usize, mode: HandshakeMode) -> TexBridgeConfig {
         let exe = std::env::current_exe().expect("current_exe");
         let mut cfg = TexBridgeConfig::new(exe);
         cfg.worker_args = vec!["--hlx-mock-worker".to_owned()];
+        cfg.handshake_mode = mode;
         cfg.max_snapshots = max_snapshots;
         cfg.termination_grace_period = Duration::from_millis(500);
         cfg
@@ -462,14 +614,14 @@ Content:
         }
     }
 
-    fn test_twenty_page_compile_and_page_15_rollback() {
+    fn test_twenty_page_compile_and_page_15_rollback(mode: HandshakeMode) {
         let mut vfs = Vfs::new();
         let src = build_twenty_page_doc();
         let root = vfs
             .mount_file("main.tex", src.as_bytes().to_vec())
             .expect("mount");
 
-        let mut backend = CheckpointedTexBackend::new(self_config(16)).expect("new backend");
+        let mut backend = CheckpointedTexBackend::new(self_config(16, mode)).expect("new backend");
         backend.open_root(root, &vfs).expect("open_root");
         let cancel = CancelToken::new();
 
@@ -539,14 +691,14 @@ Content:
         assert!(backend.snapshot_count() <= 16);
     }
 
-    fn test_preamble_edit_invalidates_all_and_restarts() {
+    fn test_preamble_edit_invalidates_all_and_restarts(mode: HandshakeMode) {
         let mut vfs = Vfs::new();
         let src = build_twenty_page_doc();
         let root = vfs
             .mount_file("main.tex", src.as_bytes().to_vec())
             .expect("mount");
 
-        let mut backend = CheckpointedTexBackend::new(self_config(16)).expect("new backend");
+        let mut backend = CheckpointedTexBackend::new(self_config(16, mode)).expect("new backend");
         backend.open_root(root, &vfs).expect("open_root");
         let cancel = CancelToken::new();
 
@@ -578,14 +730,14 @@ Content:
         wait_until_gone(&old_pids);
     }
 
-    fn test_drop_cleans_all_child_processes_zero_zombies() {
+    fn test_drop_cleans_all_child_processes_zero_zombies(mode: HandshakeMode) {
         let mut vfs = Vfs::new();
         let src = build_twenty_page_doc();
         let root = vfs
             .mount_file("main.tex", src.as_bytes().to_vec())
             .expect("mount");
 
-        let mut backend = CheckpointedTexBackend::new(self_config(16)).expect("new backend");
+        let mut backend = CheckpointedTexBackend::new(self_config(16, mode)).expect("new backend");
         backend.open_root(root, &vfs).expect("open_root");
         let cancel = CancelToken::new();
 
@@ -598,14 +750,14 @@ Content:
         wait_until_gone(&pids);
     }
 
-    fn test_error_recovery_preserves_valid_snapshots() {
+    fn test_error_recovery_preserves_valid_snapshots(mode: HandshakeMode) {
         let mut vfs = Vfs::new();
         let src = build_twenty_page_doc();
         let root = vfs
             .mount_file("main.tex", src.as_bytes().to_vec())
             .expect("mount");
 
-        let mut backend = CheckpointedTexBackend::new(self_config(16)).expect("new backend");
+        let mut backend = CheckpointedTexBackend::new(self_config(16, mode)).expect("new backend");
         backend.open_root(root, &vfs).expect("open_root");
         let cancel = CancelToken::new();
 
@@ -661,7 +813,7 @@ Content:
         assert_eq!(backend.last_run_stats().resumed_from_snapshot, Some(14));
     }
 
-    fn test_spic_gpic_cache_and_content_hash_invalidation() {
+    fn test_spic_gpic_cache_and_content_hash_invalidation(mode: HandshakeMode) {
         let mut vfs = Vfs::new();
         let mut doc = String::new();
         doc.push_str("\\documentclass{article}\n");
@@ -676,7 +828,7 @@ Content:
             .mount_file("fig.png", make_minimal_png(120, 80))
             .expect("mount png");
 
-        let mut backend = CheckpointedTexBackend::new(self_config(16)).expect("new backend");
+        let mut backend = CheckpointedTexBackend::new(self_config(16, mode)).expect("new backend");
         backend.open_root(root, &vfs).expect("open_root");
         let cancel = CancelToken::new();
 
@@ -714,14 +866,14 @@ Content:
         assert_eq!(backend.last_run_stats().pic_cache_misses, 2);
     }
 
-    fn test_compile_viewport_early_stop_and_converge() {
+    fn test_compile_viewport_early_stop_and_converge(mode: HandshakeMode) {
         let mut vfs = Vfs::new();
         let src = build_twenty_page_doc();
         let root = vfs
             .mount_file("main.tex", src.as_bytes().to_vec())
             .expect("mount");
 
-        let mut backend = CheckpointedTexBackend::new(self_config(16)).expect("new backend");
+        let mut backend = CheckpointedTexBackend::new(self_config(16, mode)).expect("new backend");
         backend.open_root(root, &vfs).expect("open_root");
         let cancel = CancelToken::new();
 

@@ -16,12 +16,11 @@ pub fn parse_tex_log(
 ) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     let mut file_stack: Vec<String> = Vec::new();
-    let lines: Vec<&str> = log_text.lines().collect();
+    let lines = unwrap_lines(log_text);
     let mut i = 0usize;
 
     while i < lines.len() {
-        let line = lines[i];
-        let trimmed = line.trim();
+        let trimmed = lines[i].trim();
 
         // Update file nesting stack from `(<path>` / `)` markers on non-error lines.
         if !trimmed.starts_with('!') {
@@ -122,6 +121,21 @@ pub fn parse_tex_log(
     }
 
     diagnostics
+}
+
+/// Joins the pieces of lines that TeX broke at `max_print_line`.
+fn unwrap_lines(log_text: &str) -> Vec<String> {
+    const MAX_PRINT_LINE: usize = 79;
+    let mut lines: Vec<String> = Vec::new();
+    let mut continues = false;
+    for piece in log_text.lines() {
+        match lines.last_mut() {
+            Some(line) if continues => line.push_str(piece),
+            _ => lines.push(piece.to_owned()),
+        }
+        continues = piece.len() == MAX_PRINT_LINE || piece.chars().count() == MAX_PRINT_LINE;
+    }
+    lines
 }
 
 fn update_file_stack(line: &str, stack: &mut Vec<String>) {
