@@ -7,7 +7,7 @@ import type { ExportPdfMode, TypesettingEngine, Utf8EditDelta } from './types/pr
 import { DiagnosticsPanel } from './ui/diagnosticsPanel.ts';
 import { LatexEditor } from './ui/editor.ts';
 import { attachSplitPane } from './ui/splitPane.ts';
-import { AppToolbar, formatBytes } from './ui/toolbar.ts';
+import { AppToolbar, formatBytes, type PaneView } from './ui/toolbar.ts';
 import { PdfCanvasViewer } from './ui/viewer.ts';
 import { extractDocumentMetadata } from './utils/metadata.ts';
 import { readProject } from './utils/projectFiles.ts';
@@ -33,6 +33,11 @@ let editQueue: Promise<void> = Promise.resolve();
 let openGeneration = 0;
 const hasXetex = await isTexAvailable(TEX_BASE_URL);
 let activeEngine: TypesettingEngine = hasXetex ? 'xetex' : 'builtin';
+/** Whether there is only room for one pane; the same condition as in styles.css. */
+const smallScreen = window.matchMedia(
+  '(max-width: 760px), (max-height: 500px) and (pointer: coarse)',
+);
+const initialZoom = smallScreen.matches ? 'fit' : 1;
 /** Edits that wait in `editQueue`. */
 let waitingEdits = 0;
 /** Set while the document has never compiled, so that there is nothing to edit yet. */
@@ -66,6 +71,9 @@ const editorHost = document.createElement('div');
 editorHost.className = 'editor-host';
 const diagnosticsHost = document.createElement('div');
 editorPane.append(editorSubheader, editorHost, diagnosticsHost);
+
+const initialView: PaneView = 'pdf';
+workspace.dataset.view = initialView;
 
 const divider = document.createElement('div');
 divider.className = 'split-divider';
@@ -124,6 +132,12 @@ function showToast(
   window.setTimeout(() => {
     el.remove();
   }, durationMs);
+}
+
+/** Chooses the pane that small screens show. */
+function showView(view: PaneView): void {
+  workspace.dataset.view = view;
+  toolbar.setView(view);
 }
 
 function updateHud(): void {
@@ -399,6 +413,10 @@ const toolbar = new AppToolbar({
       void openFiles(files);
     }
   },
+  initialZoom,
+  initialView,
+  onViewChange: showView,
+  getZoom: () => viewer.currentZoom,
   onZoomChange: (zoom) => {
     viewer.setZoom(zoom);
   },
@@ -489,6 +507,7 @@ const viewer = new PdfCanvasViewer({
           return;
         }
         viewer.highlightBackwardSync(pageIndex, hit.pdfRect);
+        showView('code');
         editor.selectRange(hit.line, hit.colUtf16, hit.endLine, hit.endColUtf16);
       })
       .catch((err: unknown) => {
@@ -497,6 +516,7 @@ const viewer = new PdfCanvasViewer({
   },
 });
 
+viewer.setZoom(initialZoom);
 attachSplitPane(workspace, editorPane, divider);
 
 // Boot WASM worker and load initial template.

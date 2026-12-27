@@ -6,6 +6,9 @@ import type {
   WasmRect,
 } from '../types/protocol.ts';
 
+/** A factor, or the width of the viewer. */
+export type Zoom = number | 'fit';
+
 interface PageSlot {
   pageIndex: number;
   card: HTMLDivElement;
@@ -32,7 +35,7 @@ const POINTS_PER_INCH = 72;
  * Multi-page scrollable Canvas2D PDF viewer supporting:
  * - True dirty-rect compositing via `ctx.putImageData` without clearing pages
  * - "Flash Dirty Rects" amber/cyan inspector overlays fading over 400 ms
- * - HiDPI DPR-aware zoom (`75%` - `200%`)
+ * - HiDPI DPR-aware zoom (`75%` - `200%`, or the width of the viewer)
  * - `IntersectionObserver` viewport tracking + lazy page rasterization
  * - Forward & backward sync highlight boxes
  */
@@ -50,6 +53,8 @@ export class PdfCanvasViewer {
   private slots: PageSlot[] = [];
   private defaultPageSize: WasmPageSize = { widthPt: 612, heightPt: 792 };
   private zoom = 1;
+  private fitsWidth = false;
+  private readonly resizeObserver: ResizeObserver;
   private flashDirtyRects = true;
   private observer: IntersectionObserver;
   private visiblePages = new Set<number>();
@@ -73,6 +78,12 @@ export class PdfCanvasViewer {
         threshold: [0, 0.1],
       },
     );
+    this.resizeObserver = new ResizeObserver(() => {
+      if (this.fitsWidth) {
+        this.applyZoom(this.zoomToFit());
+      }
+    });
+    this.resizeObserver.observe(this.container);
   }
 
   get currentDpi(): number {
@@ -88,12 +99,30 @@ export class PdfCanvasViewer {
     this.flashDirtyRects = enabled;
   }
 
-  setZoom(zoom: number): void {
-    const clamped = Math.max(0.75, Math.min(2.0, zoom));
-    if (Math.abs(clamped - this.zoom) < 0.001) {
+  setZoom(zoom: Zoom): void {
+    this.fitsWidth = zoom === 'fit';
+    this.applyZoom(zoom === 'fit' ? this.zoomToFit() : Math.max(0.75, Math.min(2.0, zoom)));
+  }
+
+  /** The factor at which the widest page fills the viewer. */
+  private zoomToFit(): number {
+    const style = getComputedStyle(this.container);
+    const available =
+      this.container.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    const widthPt = this.slots.reduce(
+      (widest, slot) => Math.max(widest, slot.pageSize.widthPt),
+      this.slots.length > 0 ? 0 : this.defaultPageSize.widthPt,
+    );
+    const zoom = (available * POINTS_PER_INCH) / (widthPt * BASE_CSS_DPI);
+    return Math.max(0.1, Math.min(2.0, zoom));
+  }
+
+  private applyZoom(zoom: number): void {
+    if (Math.abs(zoom - this.zoom) < 0.001) {
       return;
     }
-    this.zoom = clamped;
+    const scrollTop = (this.container.scrollTop * zoom) / this.zoom;
+    this.zoom = zoom;
     const dpi = this.currentDpi;
     for (const slot of this.slots) {
       this.applySlotCssSize(slot);
@@ -101,6 +130,7 @@ export class PdfCanvasViewer {
       slot.pendingDpi = null;
       this.clearSyncHighlights(slot);
     }
+    this.container.scrollTop = scrollTop;
     this.requestVisiblePages(dpi);
   }
 
@@ -124,6 +154,10 @@ export class PdfCanvasViewer {
       this.slots.push(slot);
       this.stack.appendChild(slot.card);
       this.observer.observe(slot.card);
+    }
+
+    if (this.fitsWidth) {
+      this.applyZoom(this.zoomToFit());
     }
 
     this.container.scrollTop = 0;
@@ -312,6 +346,7 @@ export class PdfCanvasViewer {
   }
 
   dispose(): void {
+    this.resizeObserver.disconnect();
     this.observer.disconnect();
     this.stack.remove();
   }
