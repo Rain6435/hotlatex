@@ -70,7 +70,8 @@ cached forever. The folder `generated/` is not needed.
 
 ## Licences
 
-Nothing that these scripts download or build is part of this repository. Whoever hosts the result
+The scripts are licensed like the rest of hotlatex. Nothing that they download or build is part of
+this repository. Whoever hosts the result
 distributes it, under the licences of its parts:
 
 - XeTeX is under the X11 licence, but contains image code from dvipdfmx under the GNU GPL, version
