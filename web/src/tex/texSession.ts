@@ -1,3 +1,4 @@
+import { lacksSources } from './bibliography.ts';
 import { EngineHost, WORK, type FileState, type WorkFiles } from './engineHost.ts';
 import type { TexTree } from './texTree.ts';
 
@@ -101,6 +102,8 @@ export class TexSession {
   #passStart = 0;
   #lastCheckpoint = 0;
   #bibliographyInput = '';
+  /** Whether the project came with a `.bbl` file. */
+  readonly #hasBibliography: boolean;
 
   /** Paths of `files` are relative to the project directory, as is `mainPath`. */
   constructor(
@@ -118,6 +121,7 @@ export class TexSession {
     this.#mainPath = `${WORK}/${mainPath}`;
     this.#work = new Map([...files].map(([path, bytes]) => [`${WORK}/${path}`, bytes]));
     this.#main = this.#work.get(this.#mainPath) ?? new Uint8Array();
+    this.#hasBibliography = this.#work.has(this.#outputPath('bbl'));
   }
 
   get pageCount(): number {
@@ -341,6 +345,10 @@ export class TexSession {
       engine.call('_start');
     } catch {
       // A crash leaves the bibliography as it was.
+      return;
+    }
+    const log = new TextDecoder().decode(engine.output(this.#outputPath('blg')));
+    if (this.#hasBibliography && lacksSources(log)) {
       return;
     }
     const bibliography = engine.output(this.#outputPath('bbl'));
