@@ -19,6 +19,7 @@
 
 use std::collections::BTreeSet;
 
+use hlx_backend::{Diagnostic, DiagnosticCode, Severity};
 use hlx_scene::{
     Color, FillRule, FillStyle, GroupItem, ImageItem, ItemId, LineCap, LineJoin, LinkAnnotation,
     LinkTarget, MAX_GROUP_DEPTH, PathCmd, PathItem, Point, Rect, SceneError, SceneItem, SceneKind,
@@ -55,6 +56,19 @@ pub struct XdvWarning {
     pub page_index: u32,
     /// Human-readable description.
     pub message: String,
+}
+
+impl XdvWarning {
+    pub(crate) fn to_diagnostic(&self) -> Diagnostic {
+        Diagnostic::new(
+            Severity::Warning,
+            DiagnosticCode::LayoutWarning,
+            SpanId::DETACHED,
+            None,
+            format!("page {}: {}", self.page_index + 1, self.message),
+            None,
+        )
+    }
 }
 
 /// Snaps `value` to the canonical grid and normalizes `-0.0`.

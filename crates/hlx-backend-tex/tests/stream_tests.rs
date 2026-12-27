@@ -51,11 +51,18 @@ impl Host {
 }
 
 fn page(number: i32, height: f64) -> Vec<u8> {
+    page_with(number, height, &[])
+}
+
+fn page_with(number: i32, height: f64, specials: &[&str]) -> Vec<u8> {
     let mut xdv = XdvBuilder::new();
     if number == 1 {
         xdv.preamble(7, "stream");
     }
     xdv.bop(number).down4(pt_to_sp(100.0));
+    for special in specials {
+        xdv.special(special);
+    }
     xdv.set_rule(pt_to_sp(height), pt_to_sp(50.0)).eop();
     xdv.into_bytes()
 }
@@ -188,4 +195,45 @@ fn a_rewind_replaces_pages_that_were_never_taken() {
         assert_eq!(hashes(&edited), hashes(&expected), "rewind to {rewind_to}");
         assert!(edited.converged);
     }
+}
+
+fn messages(output: &CompileOutput) -> Vec<&str> {
+    output
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect()
+}
+
+#[test]
+fn translator_warnings_follow_the_pages_through_rewinds() {
+    const FORM: &str = "pdf:put @catalog <</AcroForm @aform>>";
+    const OUTLINE: &str = "pdf:outline 1 <</Title(a)>>";
+    const FORMS: &str = "page 2: form fields are not supported yet";
+    const BOOKMARKS: &str = "page 3: PDF bookmarks are not written yet";
+    let mut host = Host::new();
+    let ship = |host: &Host, number, specials: &[&str]| {
+        host.stream
+            .push_page(page_with(number, 10.0, specials), Vec::new());
+    };
+    ship(&host, 1, &[]);
+    host.stream.checkpoint();
+    ship(&host, 2, &[FORM]);
+    ship(&host, 3, &[FORM, OUTLINE]);
+    host.stream.finish(String::new());
+    assert_eq!(messages(&host.converge()), [FORMS, BOOKMARKS]);
+
+    // Typeset again, the same special is reported once.
+    host.stream.rewind(1);
+    ship(&host, 2, &[FORM]);
+    assert_eq!(messages(&host.converge()), [FORMS, BOOKMARKS]);
+
+    // The form is gone from page 2; page 3 is not reached yet.
+    host.stream.rewind(1);
+    ship(&host, 2, &[]);
+    assert_eq!(messages(&host.converge()), [BOOKMARKS]);
+
+    ship(&host, 3, &[]);
+    host.stream.finish(String::new());
+    assert_eq!(messages(&host.converge()), Vec::<&str>::new());
 }

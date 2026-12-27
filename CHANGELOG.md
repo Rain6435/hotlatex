@@ -31,6 +31,7 @@
 - Draws gradients, patterns, soft masks and transparency.
 - Draws smooth `pgfplots` surfaces (`shader=interp`), which were missing.
 - Warns once when a document uses something that is not written yet, such as form fields, comments, bookmarks, document information, page background colours, page rotation or PostScript specials. These were left out without a word.
+- Reports these and its other warnings in the web page too, where they were never shown.
 
 ## v0.2.0
 
