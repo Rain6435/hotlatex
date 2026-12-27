@@ -26,6 +26,7 @@ HLX_XETEX_BIN=/path/to/texpresso-xetex \
 ```
 
 Each test compares the pages after a rollback with a fresh compile of the edited project. The printed
-similarity to `xelatex` stays below 1 because text is drawn in a stand-in font.
+similarity to `xelatex` must stay above 0.99. It is below 1 on pages with links, because `xelatex`
+draws a frame around each link and the PDF writer does not.
 
 Keep the directory under 200 KB; a test enforces this.

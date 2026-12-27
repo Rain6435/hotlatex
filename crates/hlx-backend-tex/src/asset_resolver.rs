@@ -18,6 +18,7 @@ use std::sync::Arc;
 use hlx_vfs::{BundleProvider, ContentHash, FileId, ResolutionTier, Vfs, normalize_virtual_path};
 
 use crate::backend::TexBridgeConfig;
+use crate::fonts::{FontFiles, FontLoader, Loaded, OutlineFont, TexFont};
 use crate::protocol::HandshakeMode;
 
 /// Resolution tier that supplied an asset to the TeX worker.
@@ -185,6 +186,12 @@ pub struct TexAssetResolver {
     kpsewhich_bin: Option<PathBuf>,
     kpsewhich_cache: BTreeMap<String, Option<PathBuf>>,
     system_file_cache: BTreeMap<PathBuf, (ContentHash, Arc<[u8]>)>,
+    /// Whether fonts may be looked up in the host's TeX tree. Unlike other files, the worker does
+    /// not hand over their contents, so this holds for TeXpresso workers too.
+    allow_font_search: bool,
+    /// Environment of the worker, so that `kpsewhich` searches the same trees.
+    kpsewhich_env: Vec<(String, String)>,
+    fonts: FontLoader,
 }
 
 impl std::fmt::Debug for TexAssetResolver {
@@ -222,7 +229,69 @@ impl TexAssetResolver {
             kpsewhich_bin: None,
             kpsewhich_cache: BTreeMap::new(),
             system_file_cache: BTreeMap::new(),
+            allow_font_search: config.allow_system_tex_search,
+            kpsewhich_env: tex_search_env(config),
+            fonts: FontLoader::default(),
         }
+    }
+
+    /// Loads the OpenType font that XDV refers to by `path`.
+    pub(crate) fn load_native_font(
+        &mut self,
+        path: &str,
+        index: u32,
+        vfs: &Vfs,
+    ) -> Loaded<OutlineFont> {
+        self.with_fonts(vfs, |fonts, files| fonts.load_native(path, index, files))
+    }
+
+    /// Loads the TeX font `name`, or returns `None` when its metrics are missing.
+    pub(crate) fn load_tex_font(&mut self, name: &str, vfs: &Vfs) -> Option<Loaded<TexFont>> {
+        self.with_fonts(vfs, |fonts, files| fonts.load_tex(name, files))
+    }
+
+    /// Returns the OpenType bytes to embed for every font loaded so far, keyed by content hash.
+    #[must_use]
+    pub const fn font_data(&self) -> &BTreeMap<ContentHash, Arc<[u8]>> {
+        self.fonts.data()
+    }
+
+    /// Drops loaded fonts, so that changed project files are read again.
+    pub(crate) fn forget_fonts(&mut self) {
+        self.fonts = FontLoader::default();
+    }
+
+    fn with_fonts<T>(
+        &mut self,
+        vfs: &Vfs,
+        load: impl FnOnce(&mut FontLoader, &mut dyn FontFiles) -> T,
+    ) -> T {
+        let mut fonts = std::mem::take(&mut self.fonts);
+        let mut files = ResolverFontFiles {
+            resolver: self,
+            vfs,
+        };
+        let loaded = load(&mut fonts, &mut files);
+        self.fonts = fonts;
+        loaded
+    }
+
+    /// Finds a font file with `kpsewhich`, which knows the search order of the TeX tree.
+    fn find_host_font_file(&mut self, name: &str) -> Option<Arc<[u8]>> {
+        if !self.allow_font_search || name.contains(['/', '\\']) {
+            return None;
+        }
+        let path = match self.kpsewhich_cache.get(name) {
+            Some(cached) => cached.clone(),
+            None => {
+                let bin =
+                    ensure_kpsewhich_bin(&mut self.kpsewhich_checked, &mut self.kpsewhich_bin);
+                let found = bin.and_then(|bin| run_kpsewhich(&bin, name, &self.kpsewhich_env));
+                self.kpsewhich_cache.insert(name.to_owned(), found.clone());
+                found
+            }
+        };
+        self.read_system_file_cached(&path?).map(|(_, bytes)| bytes)
     }
 
     /// Resolves `raw_path` across Tier 1 (`hlx-vfs`), Tier 2 (`BundleProvider`), and Tier 3
@@ -421,7 +490,7 @@ impl TexAssetResolver {
         }
 
         let kpsewhich = ensure_kpsewhich_bin(&mut self.kpsewhich_checked, &mut self.kpsewhich_bin);
-        let found = kpsewhich.and_then(|bin| run_kpsewhich_lookup(&bin, &query));
+        let found = kpsewhich.and_then(|bin| run_kpsewhich(&bin, &query, &self.kpsewhich_env));
         self.kpsewhich_cache.insert(query, found.clone());
         let fs_path = found?;
         let (hash, bytes) = self.read_system_file_cached(&fs_path)?;
@@ -439,6 +508,46 @@ impl TexAssetResolver {
             .insert(fs_path.to_path_buf(), (hash, Arc::clone(&bytes)));
         Some((hash, bytes))
     }
+}
+
+/// Gives the font loader access to every tier of a [`TexAssetResolver`].
+struct ResolverFontFiles<'a> {
+    resolver: &'a mut TexAssetResolver,
+    vfs: &'a Vfs,
+}
+
+impl FontFiles for ResolverFontFiles<'_> {
+    fn find(&mut self, name: &str) -> Option<Arc<[u8]>> {
+        if let Some(asset) = self.resolver.resolve_read(name, None, self.vfs) {
+            return Some(asset.bytes);
+        }
+        self.resolver.find_host_font_file(name)
+    }
+
+    fn read_path(&mut self, path: &str) -> Option<Arc<[u8]>> {
+        // Workers ask for project files first, and otherwise read paths relative to the directory
+        // that they share with this process.
+        if let Some(asset) = self.resolver.resolve_read(path, None, self.vfs) {
+            return Some(asset.bytes);
+        }
+        if path.contains('/') {
+            let found = self.resolver.read_system_file_cached(Path::new(path));
+            return found.map(|(_, bytes)| bytes);
+        }
+        // TeXpresso workers leave out the directory and extension of fonts in the TeX tree.
+        ["", ".otf", ".ttf", ".ttc", ".pfb"]
+            .iter()
+            .find_map(|extension| self.find(&format!("{path}{extension}")))
+    }
+}
+
+fn tex_search_env(config: &TexBridgeConfig) -> Vec<(String, String)> {
+    let mut env = Vec::new();
+    if let Some(cnf) = &config.texmf_cnf {
+        env.push(("TEXMFCNF".to_owned(), cnf.to_string_lossy().into_owned()));
+    }
+    env.extend(config.worker_env.iter().cloned());
+    env
 }
 
 fn normalize_ls_r_dir(raw: &str) -> String {
@@ -545,8 +654,13 @@ fn discover_system_texmf_roots(
     roots
 }
 
-fn run_kpsewhich_lookup(kpsewhich_bin: &Path, query: &str) -> Option<PathBuf> {
-    let out = Command::new(kpsewhich_bin).arg(query).output().ok()?;
+fn run_kpsewhich(kpsewhich_bin: &Path, query: &str, env: &[(String, String)]) -> Option<PathBuf> {
+    let out = Command::new(kpsewhich_bin)
+        .envs(env.iter().map(|(key, value)| (key, value)))
+        .arg("--")
+        .arg(query)
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }

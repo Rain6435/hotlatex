@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-use hlx_backend::{CompilerBackend, FontSlot, builtin_font_bytes};
+use hlx_backend::{CompileOutput, CompilerBackend, FontSlot, builtin_font_bytes};
 use hlx_backend_tex::{CheckpointedTexBackend, HandshakeMode, TexBridgeConfig, XdvTranslator};
 use hlx_engine::{
     CancelToken, CompactionPolicy, DocumentMetadata, EngineConfig, ExportConfig, ExportProfile,
@@ -652,19 +652,13 @@ fn figure_alts(document: &DocumentScene) -> Vec<&str> {
 // XeTeX backend
 // ---------------------------------------------------------------------------
 
-/// Builds a PDF with a built-in font standing in for every TeX font, so drawings are exact and
-/// text only keeps its position and colour.
-fn pdf_with_stand_in_fonts(
-    document: &DocumentScene,
-    images: &[(String, Vec<u8>)],
-) -> IncrementalPdfSession {
+/// Builds a PDF of a recorded XDV file, for which no fonts are at hand. A built-in font stands in for
+/// every TeX font, so drawings are exact and text only keeps its position and colour.
+fn pdf_with_stand_in_fonts(document: &DocumentScene) -> IncrementalPdfSession {
     let mut session = IncrementalPdfSession::new(PdfVersion::Pdf20, [22; 16]);
     let font = builtin_font_bytes(FontSlot::SerifRegular);
     for resource in document.resources.fonts() {
         session.provide_font_bytes(resource.content_hash, font.to_vec());
-    }
-    for (_, bytes) in images {
-        session.provide_image_bytes(ContentHash::hash_bytes(bytes), bytes.clone());
     }
     session
         .initialize(document, &document.resources)
@@ -713,7 +707,7 @@ fn tikz_slides_from_recorded_xdv() {
     assert!(bars.contains(&accent) && bars.contains(&warm), "{bars:?}");
     assert!(has_clip(&pages[2].items));
 
-    let session = pdf_with_stand_in_fonts(&document, &[]);
+    let session = pdf_with_stand_in_fonts(&document);
     assert_qpdf_check(session.full_bytes(), "tikz_slides");
 
     // The second bar of slide 2 is 6 * 0.45 cm tall and centred 3 cm right of the axis.
@@ -774,6 +768,13 @@ fn reference_pdf(project: &str) -> Option<Vec<u8>> {
     pdf
 }
 
+/// Hands the fonts loaded by the backend to the PDF writer.
+fn provide_fonts(session: &mut IncrementalPdfSession, output: &CompileOutput) {
+    for (&hash, bytes) in &output.font_data {
+        session.provide_font_bytes(hash, bytes.to_vec());
+    }
+}
+
 /// Edits `file` of a corpus project under a real worker and checks the result against a fresh
 /// compile of the edited project and, when installed, against plain `xelatex`.
 fn run_xetex_parity(project: &str, file: &str, old: &str, new: &str) {
@@ -804,7 +805,12 @@ fn run_xetex_parity(project: &str, file: &str, old: &str, new: &str) {
         cold.diagnostics
     );
     let before = cold.to_document_scene();
-    let mut session = pdf_with_stand_in_fonts(&before, &files);
+    let mut session = IncrementalPdfSession::new(PdfVersion::Pdf20, [22; 16]);
+    for (_, bytes) in &files {
+        session.provide_image_bytes(ContentHash::hash_bytes(bytes), bytes.clone());
+    }
+    provide_fonts(&mut session, &cold);
+    session.initialize(&before, &before.resources).unwrap();
 
     // A mid-document edit makes the worker roll back to an earlier forked checkpoint.
     let text = std::fs::read_to_string(corpus_dir(project).join(file)).unwrap();
@@ -827,6 +833,7 @@ fn run_xetex_parity(project: &str, file: &str, old: &str, new: &str) {
     let fresh = fresh_backend.converge_background(&vfs, &cancel).unwrap();
     let hashes = |pages: &[Arc<PageScene>]| pages.iter().map(|p| p.pdf_hash).collect::<Vec<_>>();
     assert_eq!(hashes(&warm.pages), hashes(&fresh.pages), "{project}");
+    provide_fonts(&mut session, &warm);
     session
         .apply_diff(&diff_documents(&before, &after), &after, &after.resources)
         .unwrap()
@@ -837,12 +844,12 @@ fn run_xetex_parity(project: &str, file: &str, old: &str, new: &str) {
     );
 
     if let Some(reference) = reference_pdf(project) {
-        print_similarity(project, session.full_bytes(), reference);
+        let lowest = print_similarity(project, session.full_bytes(), reference);
+        assert!(lowest > 0.99, "similarity is only {lowest:.3}");
     }
 }
 
-/// Prints and returns the lowest page similarity. Text uses a stand-in font, so it never matches
-/// exactly.
+/// Prints the similarity of each page and returns the lowest.
 fn print_similarity(project: &str, pdf: &[u8], reference: Vec<u8>) -> f64 {
     let mut ours = IncrementalPdfRenderer::with_defaults();
     ours.load_pdf(pdf.into()).unwrap();
@@ -865,7 +872,7 @@ fn print_similarity(project: &str, pdf: &[u8], reference: Vec<u8>) -> f64 {
 #[ignore = "requires xelatex with TikZ on PATH"]
 fn tikz_slides_match_xelatex() {
     let reference = reference_pdf("tikz_slides").expect("xelatex output");
-    let session = pdf_with_stand_in_fonts(&recorded_tikz_slides(), &[]);
+    let session = pdf_with_stand_in_fonts(&recorded_tikz_slides());
     let lowest = print_similarity("tikz_slides", session.full_bytes(), reference);
     assert!(lowest > 0.97, "similarity is only {lowest:.3}");
 }

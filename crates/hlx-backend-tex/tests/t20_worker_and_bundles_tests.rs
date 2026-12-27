@@ -1030,17 +1030,8 @@ Second page initial text.
     // Emit incremental PDF via hlx-pdf-inc and validate with qpdf --check.
     let mut session =
         hlx_pdf_inc::IncrementalPdfSession::new(hlx_pdf_inc::PdfVersion::Pdf20, [1u8; 16]);
-    let fallback_font =
-        hlx_backend::builtin_font_bytes(hlx_backend::FontSlot::SerifRegular).to_vec();
-    for fid in out1.resources.font_ids() {
-        if let Some(f) = out1.resources.font(fid) {
-            session.provide_font_bytes(f.content_hash, fallback_font.clone());
-        }
-    }
-    for fid in out2.resources.font_ids() {
-        if let Some(f) = out2.resources.font(fid) {
-            session.provide_font_bytes(f.content_hash, fallback_font.clone());
-        }
+    for (&hash, bytes) in out1.font_data.iter().chain(&out2.font_data) {
+        session.provide_font_bytes(hash, bytes.to_vec());
     }
     let rev0 = session
         .initialize(&out1.document, &out1.resources)
