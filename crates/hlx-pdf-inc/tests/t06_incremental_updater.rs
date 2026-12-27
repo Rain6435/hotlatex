@@ -452,6 +452,7 @@ fn make_rich_page(
                 PathCmd::LineTo(Point::new(0.0, 40.0).unwrap()),
                 PathCmd::Close,
             ]),
+            clip_rule: hlx_scene::FillRule::NonZero,
             opacity: 0.75,
             children: vec![group_child],
         },

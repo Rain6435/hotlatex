@@ -727,7 +727,10 @@ impl LowerContext<'_> {
             && !clip.is_empty()
         {
             emit_path_commands(&mut self.content, clip, self.page_height)?;
-            self.content.clip_nonzero();
+            match group.clip_rule {
+                FillRule::NonZero => self.content.clip_nonzero(),
+                FillRule::EvenOdd => self.content.clip_even_odd(),
+            };
             self.content.end_path();
         }
 

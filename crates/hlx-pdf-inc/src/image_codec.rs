@@ -3,6 +3,7 @@ use miniz_oxide::deflate::compress_to_vec_zlib;
 use miniz_oxide::inflate::decompress_to_vec_zlib_with_limit;
 
 use crate::error::PdfError;
+use crate::pdf_import::{ImportedForm, import_first_page, is_pdf_file};
 
 /// Default zlib compression level for embedded raster and content streams.
 const ZLIB_LEVEL: u8 = 6;
@@ -22,7 +23,7 @@ pub(crate) enum ImageColorSpace {
 }
 
 /// Decoded and PDF-ready representation of a scene image payload.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub(crate) enum DecodedImage {
     /// Raw JPEG payload suitable for direct `/DCTDecode` embedding.
     Jpeg {
@@ -47,9 +48,19 @@ pub(crate) enum DecodedImage {
         height: f32,
         compressed_content: Vec<u8>,
     },
+    /// First page of an embedded PDF file together with its resources.
+    ImportedPdf(ImportedForm),
 }
 
 impl DecodedImage {
+    /// Number of additional indirect objects this image emits besides its XObject and `/SMask`.
+    pub(crate) fn dependency_count(&self) -> usize {
+        match self {
+            Self::ImportedPdf(form) => form.dependency_count(),
+            _ => 0,
+        }
+    }
+
     /// Returns `true` when the decoded image carries a separate soft-mask stream.
     pub(crate) fn has_soft_mask(&self) -> bool {
         matches!(
@@ -80,6 +91,14 @@ pub(crate) fn decode_image_for_pdf(
                     reason: "Form XObject intrinsic dimensions must be finite and positive"
                         .to_string(),
                 });
+            }
+            if is_pdf_file(bytes) {
+                return import_first_page(bytes)
+                    .map(DecodedImage::ImportedPdf)
+                    .map_err(|reason| PdfError::InvalidImage {
+                        image_id: Some(resource.id),
+                        reason,
+                    });
             }
             let compressed_content = compress_to_vec_zlib(bytes, ZLIB_LEVEL);
             Ok(DecodedImage::FormXObject {

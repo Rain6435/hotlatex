@@ -22,6 +22,7 @@ use crate::log_parser::parse_tex_log;
 use crate::media::PicBoundsCache;
 use crate::protocol::{ClientMessage, OpenMode, ServerMessage, write_server_message};
 use crate::retention::select_eviction_victim;
+use crate::specials::{DestinationTable, resolve_named_links};
 use crate::synctex::{SourceSpanStore, SyncTexSheet, SyncTexStream, correlate_page_with_synctex};
 use crate::unix_ipc::{read_client_frame_unix, terminate_and_reap};
 use crate::xdv::XdvTranslator;
@@ -211,6 +212,8 @@ struct SinglePassOutcome {
     diagnostics: Vec<Diagnostic>,
     stopped_early: bool,
     written_aux: BTreeMap<String, Vec<u8>>,
+    /// Named destinations of the executed run; `None` when no worker finished.
+    destinations: Option<DestinationTable>,
 }
 
 /// Coordinator managing checkpointed TeX workers, snapshots, 3-tier asset resolution, image
@@ -229,6 +232,7 @@ pub(crate) struct SnapshotCoordinator {
     spans: SourceSpanStore,
     resources: ResourceRegistry,
     last_pages: Vec<Arc<PageScene>>,
+    destinations: DestinationTable,
     last_stats: TexCompileStats,
     needs_recompile: bool,
     root_restarts: u64,
@@ -270,6 +274,7 @@ impl SnapshotCoordinator {
             spans: SourceSpanStore::new(),
             resources: ResourceRegistry::new(),
             last_pages: Vec::new(),
+            destinations: DestinationTable::new(),
             last_stats: TexCompileStats::default(),
             needs_recompile: true,
             root_restarts: 0,
@@ -287,6 +292,7 @@ impl SnapshotCoordinator {
         self.spans.clear();
         self.resources = ResourceRegistry::new();
         self.last_pages.clear();
+        self.destinations.clear();
         self.last_stats = TexCompileStats::default();
         self.needs_recompile = true;
         self.spans.ensure_indexed(root_file, vfs)?;
@@ -449,13 +455,30 @@ impl SnapshotCoordinator {
             diagnostics: Vec::new(),
             stopped_early: false,
             written_aux: BTreeMap::new(),
+            destinations: None,
         });
 
-        let final_pages = outcome.final_pages;
+        let mut final_pages = outcome.final_pages;
         let pages_executed = outcome.pages_executed;
         let resumed_from_snapshot = outcome.resumed_from_snapshot;
         let diagnostics = outcome.diagnostics;
         let stopped_early = outcome.stopped_early;
+
+        // Resolve internal links now that destinations on later pages are known.
+        match outcome.destinations {
+            // A run stopped at the viewport only refreshes the pages it reached.
+            Some(fresh) if stopped_early => self.destinations.extend(fresh),
+            Some(fresh) => self.destinations = fresh,
+            None => {}
+        }
+        let page_count = u32::try_from(final_pages.len()).unwrap_or(u32::MAX);
+        for page in &mut final_pages {
+            let resolved =
+                resolve_named_links(page, &self.destinations, page_count, &self.resources)?;
+            if let Some(resolved) = resolved {
+                *page = Arc::new(resolved);
+            }
+        }
 
         // Compute changed pages against previous compile.
         let mut updated_pages = Vec::new();
@@ -725,6 +748,16 @@ impl SnapshotCoordinator {
         }
 
         if let Some(worker) = self.active_worker.take() {
+            diagnostics.extend(worker.xdv_translator.warnings().iter().map(|warning| {
+                Diagnostic::new(
+                    Severity::Warning,
+                    DiagnosticCode::LayoutWarning,
+                    SpanId::DETACHED,
+                    None,
+                    format!("page {}: {}", warning.page_index + 1, warning.message),
+                    None,
+                )
+            }));
             Ok(SinglePassOutcome {
                 final_pages: worker.pages_in_run,
                 pages_executed: worker.pages_executed_this_run,
@@ -732,6 +765,7 @@ impl SnapshotCoordinator {
                 diagnostics,
                 stopped_early,
                 written_aux: worker.written_aux,
+                destinations: Some(worker.xdv_translator.destinations().clone()),
             })
         } else if let Some(err) = run_error {
             if self.last_pages.is_empty() {
@@ -752,6 +786,7 @@ impl SnapshotCoordinator {
                 diagnostics,
                 stopped_early,
                 written_aux: BTreeMap::new(),
+                destinations: None,
             })
         } else {
             Ok(SinglePassOutcome {
@@ -761,6 +796,7 @@ impl SnapshotCoordinator {
                 diagnostics,
                 stopped_early,
                 written_aux: BTreeMap::new(),
+                destinations: None,
             })
         }
     }

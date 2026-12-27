@@ -355,6 +355,7 @@ fn nested_group_transform_clip_priority_and_degenerate_rules() {
                 PathCmd::LineTo(Point::new(0.0, 50.0).unwrap()),
                 PathCmd::Close,
             ]),
+            clip_rule: hlx_scene::FillRule::NonZero,
             opacity: 1.0,
             children: vec![
                 make_rect_path(ItemId::from_raw(21), local_frame, s_frame, 1.0, None),
@@ -386,6 +387,7 @@ fn nested_group_transform_clip_priority_and_degenerate_rules() {
         GroupItem {
             transform: Transform2D::translate(100.0, 100.0).unwrap(),
             clip: None,
+            clip_rule: hlx_scene::FillRule::NonZero,
             opacity: 1.0,
             children: vec![inner_group],
         },
@@ -827,6 +829,7 @@ fn dirty_rect_precision_and_edge_cases() {
         GroupItem {
             transform: Transform2D::IDENTITY,
             clip: None,
+            clip_rule: hlx_scene::FillRule::NonZero,
             opacity: 1.0,
             children: vec![leaf_a.clone(), leaf_b_old],
         },
@@ -839,6 +842,7 @@ fn dirty_rect_precision_and_edge_cases() {
         GroupItem {
             transform: Transform2D::IDENTITY,
             clip: None,
+            clip_rule: hlx_scene::FillRule::NonZero,
             opacity: 1.0,
             children: vec![leaf_a, leaf_b_new],
         },
@@ -937,6 +941,7 @@ fn dirty_rect_precision_and_edge_cases() {
             kind: SceneKind::Group(GroupItem {
                 transform: Transform2D::IDENTITY,
                 clip: None,
+                clip_rule: hlx_scene::FillRule::NonZero,
                 opacity: 1.0,
                 children: vec![nested],
             }),

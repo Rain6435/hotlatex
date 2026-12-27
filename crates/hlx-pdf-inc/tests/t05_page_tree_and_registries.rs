@@ -824,6 +824,7 @@ fn per_page_glyph_and_image_usage_updates_on_replace_and_remove() {
             GroupItem {
                 transform: Transform2D::IDENTITY,
                 clip: None,
+                clip_rule: hlx_scene::FillRule::NonZero,
                 opacity: 1.0,
                 children,
             },
