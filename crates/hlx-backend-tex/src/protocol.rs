@@ -1,7 +1,7 @@
-//! Cross-platform binary wire protocol for the checkpointed TeX bridge.
+//! Native `hotlatex` binary wire protocol for the checkpointed TeX bridge.
 //!
 //! All multi-byte integers are encoded in little-endian byte order. Every message begins with a
-//! 4-byte ASCII tag.
+//! 4-byte ASCII tag. Real TeXpresso workers use a different layout, see [`crate::texpresso`].
 
 use std::io::{Read, Write};
 
@@ -19,13 +19,13 @@ pub const HLX_TEX_MAGIC: &[u8; 8] = b"HLXTEX01";
 /// Maximum permitted length in bytes for a single variable-length frame payload (64 MiB).
 pub const MAX_FRAME_PAYLOAD: usize = 64 * 1024 * 1024;
 
-/// Handshake version negotiation mode.
+/// Wire protocol spoken with a worker, starting with the handshake.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HandshakeMode {
-    /// TeXpresso-compatible handshake (`TEXPRESSOS01` / `TEXPRESSOC01`).
+    /// Protocol of TeXpresso's `texpresso-xetex` (`TEXPRESSOS01` / `TEXPRESSOC01`).
     #[default]
     TeXpresso,
-    /// Native `hotlatex` handshake (`HLXTEX01` / `HLXTEX01`).
+    /// Native `hotlatex` protocol (`HLXTEX01` / `HLXTEX01`).
     HlxTex,
 }
 

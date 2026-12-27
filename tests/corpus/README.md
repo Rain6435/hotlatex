@@ -13,4 +13,19 @@ and organisations are invented; the bibliography entries are real publications.
 `tikz_slides/main.xdv` is the output of `xelatex -no-pdf main.tex` (TeX Live 2023), so CI can test
 the lowering without a TeX installation. Regenerate it when `main.tex` changes.
 
+## Parity with a real XeTeX worker
+
+`xetex_parity_*` run the first two projects and `tikz_slides` through a real TeXpresso worker. They
+need TeX Live and `texpresso-xetex` from [TeXpresso](https://github.com/let-def/texpresso), which is
+also packaged as `texpresso` in nixpkgs. On Debian or Ubuntu the TeX packages are
+`texlive-xetex texlive-pictures texlive-latex-extra texlive-fonts-recommended lmodern`.
+
+```sh
+HLX_XETEX_BIN=/path/to/texpresso-xetex \
+  cargo test --release -p hlx-cli --test corpus_integration xetex_parity -- --ignored --nocapture
+```
+
+Each test compares the pages after a rollback with a fresh compile of the edited project. The printed
+similarity to `xelatex` stays below 1 because text is drawn in a stand-in font.
+
 Keep the directory under 200 KB; a test enforces this.

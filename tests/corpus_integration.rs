@@ -19,8 +19,8 @@ use hlx_engine::{
 use hlx_pdf_inc::{IncrementalPdfSession, PdfVersion, RevisionPatch, verify_xref_chain};
 use hlx_render::{IncrementalPdfRenderer, RgbaPixmap};
 use hlx_scene::{
-    Color, ContentHash, DocumentScene, Rect, ResourceRegistry, SceneItem, SceneKind, StructTag,
-    diff_documents,
+    Color, ContentHash, DocumentScene, PageScene, Rect, ResourceRegistry, SceneItem, SceneKind,
+    StructTag, diff_documents,
 };
 use hlx_spatial::{DEFAULT_DIRTY_PADDING_PT, compute_dirty_rects};
 use hlx_vfs::{FileId, Vfs};
@@ -755,32 +755,35 @@ fn similarity(ours: &RgbaPixmap, reference: &RgbaPixmap) -> f64 {
     same as f64 / f64::from(width * height)
 }
 
-/// Compiles `project` with plain `xelatex`, or returns `None` when it is not installed.
+/// Compiles `project` with plain `xelatex` often enough to settle references and the table of
+/// contents, or returns `None` when it is not installed.
 fn reference_pdf(project: &str) -> Option<Vec<u8>> {
     let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let out = std::env::temp_dir().join(format!("hlx_t22_ref_{}_{id}", std::process::id()));
     std::fs::create_dir_all(&out).unwrap();
-    let status = Command::new("xelatex")
-        .args(["-interaction=batchmode", "-output-directory"])
-        .arg(&out)
-        .arg("main.tex")
-        .current_dir(corpus_dir(project))
-        .output();
-    let pdf = status
-        .ok()
-        .and_then(|_| std::fs::read(out.join("main.pdf")).ok());
+    for _ in 0..3 {
+        let _ = Command::new("xelatex")
+            .args(["-interaction=batchmode", "-output-directory"])
+            .arg(&out)
+            .arg("main.tex")
+            .current_dir(corpus_dir(project))
+            .output();
+    }
+    let pdf = std::fs::read(out.join("main.pdf")).ok();
     let _ = std::fs::remove_dir_all(&out);
     pdf
 }
 
-fn run_xetex_parity(project: &str, old: &str, new: &str) {
+/// Edits `file` of a corpus project under a real worker and checks the result against a fresh
+/// compile of the edited project and, when installed, against plain `xelatex`.
+fn run_xetex_parity(project: &str, file: &str, old: &str, new: &str) {
     let Some(binary) = std::env::var_os("HLX_XETEX_BIN") else {
         eprintln!("HLX_XETEX_BIN is not set; skipping {project}");
         return;
     };
     let mut config = TexBridgeConfig::new(binary);
     config.handshake_mode = HandshakeMode::TeXpresso;
-    let mut backend = CheckpointedTexBackend::new(config).unwrap();
+    let mut backend = CheckpointedTexBackend::new(config.clone()).unwrap();
 
     let mut vfs = Vfs::new();
     let files = read_tree(&corpus_dir(project));
@@ -804,21 +807,34 @@ fn run_xetex_parity(project: &str, old: &str, new: &str) {
     let mut session = pdf_with_stand_in_fonts(&before, &files);
 
     // A mid-document edit makes the worker roll back to an earlier forked checkpoint.
-    let text = std::fs::read_to_string(corpus_dir(project).join("main.tex")).unwrap();
+    let text = std::fs::read_to_string(corpus_dir(project).join(file)).unwrap();
     let start = text.find(old).unwrap();
-    let summary = vfs.apply_edit(root, start..start + old.len(), new).unwrap();
+    let edited = vfs.file_id(file).unwrap().unwrap();
+    let summary = vfs
+        .apply_edit(edited, start..start + old.len(), new)
+        .unwrap();
     let clock = Instant::now();
     backend.notify_edit(&summary, &vfs);
     let warm = backend.converge_background(&vfs, &cancel).unwrap();
     let rollback_ms = clock.elapsed().as_secs_f64() * 1e3;
     let after = warm.to_document_scene();
     assert_eq!(before.pages.len(), after.pages.len(), "{project}");
+    let resumed = backend.last_run_stats().resumed_from_snapshot;
+    assert!(resumed.is_some(), "{project} restarted from scratch");
+
+    let mut fresh_backend = CheckpointedTexBackend::new(config).unwrap();
+    fresh_backend.open_root(root, &vfs).unwrap();
+    let fresh = fresh_backend.converge_background(&vfs, &cancel).unwrap();
+    let hashes = |pages: &[Arc<PageScene>]| pages.iter().map(|p| p.pdf_hash).collect::<Vec<_>>();
+    assert_eq!(hashes(&warm.pages), hashes(&fresh.pages), "{project}");
     session
         .apply_diff(&diff_documents(&before, &after), &after, &after.resources)
         .unwrap()
         .expect("the edit changes the PDF");
     assert_qpdf_check(session.full_bytes(), project);
-    println!("{project}: cold {cold_ms:.0} ms, rollback and recompile {rollback_ms:.0} ms");
+    println!(
+        "{project}: cold {cold_ms:.0} ms, rollback to page {resumed:?} and recompile {rollback_ms:.0} ms"
+    );
 
     if let Some(reference) = reference_pdf(project) {
         print_similarity(project, session.full_bytes(), reference);
@@ -859,6 +875,7 @@ fn tikz_slides_match_xelatex() {
 fn xetex_parity_ieee_twocolumn() {
     run_xetex_parity(
         "ieee_twocolumn",
+        "main.tex",
         "Interactive editors therefore show",
         "Interactive editors still show",
     );
@@ -869,7 +886,19 @@ fn xetex_parity_ieee_twocolumn() {
 fn xetex_parity_tikz_slides() {
     run_xetex_parity(
         "tikz_slides",
+        "main.tex",
         "rectangle (\\x+0.6,\\h)",
         "rectangle (\\x+0.5,\\h)",
+    );
+}
+
+#[test]
+#[ignore = "requires HLX_XETEX_BIN pointing to a checkpointable XeTeX/TeXpresso worker binary"]
+fn xetex_parity_thesis_multifile() {
+    run_xetex_parity(
+        "thesis_multifile",
+        "chapters/ch5.tex",
+        "A careful account of trace collection",
+        "A careful summary of trace collection",
     );
 }

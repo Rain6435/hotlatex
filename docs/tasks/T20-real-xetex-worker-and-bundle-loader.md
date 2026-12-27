@@ -22,7 +22,8 @@ This task wires `hlx-backend-tex` to **real external XeTeX / TeXpresso / Tectoni
   1. `HLX_XETEX_BIN` environment variable.
   2. `texpresso-xetex` on `PATH` (exact TeXpresso protocol compatibility!).
   3. Sibling binary next to `hlx` executable.
-- Pass clean environment/arguments (`.fmt` search paths, `TEXINPUTS`, `TEXMFCNF`, non-interactive mode, `-synctex=1`) and validate the handshake (`TEXPRESSOS01` / `TEXPRESSOC01`) with a configurable startup timeout (default `5 s`) so misconfigured binaries fail fast with an actionable `BackendError::WorkerHandshakeFailed`.
+- `HandshakeMode::TeXpresso` (default) speaks the wire format of real `texpresso-xetex` binaries: `worker_args -texpresso <root>`, socket in `TEXPRESSO_FD`, messages as in TeXpresso's `sprotocol.c`. `HandshakeMode::HlxTex` is the native protocol.
+- For native workers, pass clean environment/arguments (`.fmt` search paths, `TEXINPUTS`, `TEXMFCNF`, non-interactive mode, `-synctex=1`). Validate the handshake (`TEXPRESSOS01` / `TEXPRESSOC01`) with a configurable startup timeout (default `60 s`, because a TeXpresso worker builds its LaTeX format before the first handshake) so misconfigured binaries fail fast with an actionable `BackendError::WorkerHandshakeFailed`.
 
 ### 2.2 Real TeX Asset & Bundle Resolution (`TexAssetResolver`)
 When the worker sends `OPEN(path, "r", file_id)`:

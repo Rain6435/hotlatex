@@ -16,15 +16,16 @@ use hlx_vfs::{ContentHash, EditSummary, FileId, Vfs};
 
 use crate::asset_resolver::{AssetTier, TexAssetResolver};
 use crate::backend::{TexBridgeConfig, TexCompileStats};
+use crate::channel::{WorkerChannel, WorkerRequest};
 use crate::error::TexBridgeError;
 use crate::launcher::WorkerLauncher;
 use crate::log_parser::parse_tex_log;
 use crate::media::PicBoundsCache;
-use crate::protocol::{ClientMessage, OpenMode, ServerMessage, write_server_message};
+use crate::protocol::{ClientMessage, HandshakeMode, OpenMode, ServerMessage};
 use crate::retention::select_eviction_victim;
 use crate::specials::{DestinationTable, resolve_named_links};
 use crate::synctex::{SourceSpanStore, SyncTexSheet, SyncTexStream, correlate_page_with_synctex};
-use crate::unix_ipc::{read_client_frame_unix, terminate_and_reap};
+use crate::unix_ipc::terminate_and_reap;
 use crate::xdv::XdvTranslator;
 
 /// Maximum number of automatic `.aux`/`.toc`/`.bbl` convergence passes during
@@ -100,7 +101,7 @@ enum SnapshotKind {
 struct Snapshot {
     pid: u32,
     is_direct_child: bool,
-    stream: UnixStream,
+    channel: WorkerChannel,
     kind: SnapshotKind,
     pages_completed: u32,
     seen_files: BTreeMap<FileId, SeenFileState>,
@@ -108,6 +109,7 @@ struct Snapshot {
     seen_aux: BTreeMap<String, Option<ContentHash>>,
     open_handles: BTreeMap<u32, OpenHandle>,
     written_aux: BTreeMap<String, Vec<u8>>,
+    log_bytes: Vec<u8>,
     xdv_translator: XdvTranslator,
     synctex_stream: SyncTexStream,
     cached_pages: Vec<Arc<PageScene>>,
@@ -179,7 +181,7 @@ impl Snapshot {
 struct ActiveWorker {
     pid: u32,
     is_direct_child: bool,
-    stream: UnixStream,
+    channel: WorkerChannel,
     seen_files: BTreeMap<FileId, SeenFileState>,
     seen_external: BTreeMap<String, SeenExternalState>,
     seen_aux: BTreeMap<String, Option<ContentHash>>,
@@ -197,6 +199,8 @@ struct ActiveWorker {
     last_checkpointed_page: Option<u32>,
     fork_pending: Option<PendingFork>,
     preserve_on_next_read: bool,
+    /// Whether the worker closed its log, which is the last thing TeX does.
+    log_closed: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -570,10 +574,15 @@ impl SnapshotCoordinator {
         // Resume latest surviving snapshot or spawn a fresh root worker.
         let mut resumed_from_snapshot = None;
         if let Some(surviving_idx) = self.find_best_surviving_snapshot(stop_after_page) {
+            if self.config.handshake_mode == HandshakeMode::TeXpresso {
+                // Later snapshots descend from this one, which sleeps until its child exits.
+                let descendants = self.snapshots.split_off(surviving_idx + 1);
+                self.reap_doomed_snapshots(descendants);
+            }
             let mut snap = self.snapshots.remove(surviving_idx);
             // Send FLSH immediately so worker flushes read-ahead buffers, and rewind every
             // server-side ReadVfs cursor to the snapshot's exact observed `seen_pos`.
-            let _ = write_server_message(&mut snap.stream, &ServerMessage::Flush);
+            let _ = snap.channel.send(ServerMessage::Flush);
             for handle in snap.open_handles.values_mut() {
                 match handle {
                     OpenHandle::ReadVfs {
@@ -604,13 +613,13 @@ impl SnapshotCoordinator {
             let worker = ActiveWorker {
                 pid: snap.pid,
                 is_direct_child: snap.is_direct_child,
-                stream: snap.stream,
+                channel: snap.channel,
                 seen_files: snap.seen_files,
                 seen_external: snap.seen_external,
                 seen_aux: snap.seen_aux,
                 open_handles: snap.open_handles,
                 written_aux: snap.written_aux,
-                log_bytes: Vec::new(),
+                log_bytes: snap.log_bytes,
                 xdv_translator: snap.xdv_translator,
                 synctex_stream: snap.synctex_stream,
                 pages_completed: snap.pages_completed,
@@ -622,10 +631,11 @@ impl SnapshotCoordinator {
                 last_checkpointed_page: Some(snap.pages_completed),
                 fork_pending: None,
                 preserve_on_next_read: true,
+                log_closed: false,
             };
             self.active_worker = Some(worker);
         } else {
-            let worker = self.spawn_fresh_root_worker()?;
+            let worker = self.spawn_fresh_root_worker(root_file, vfs)?;
             self.root_restarts = self.root_restarts.saturating_add(1);
             self.active_worker = Some(worker);
         }
@@ -645,11 +655,12 @@ impl SnapshotCoordinator {
                 break;
             };
 
-            let frame = read_client_frame_unix(&mut worker.stream);
-            let (msg, child_stream) = match frame {
+            let frame = worker.channel.receive();
+            let (request, child_stream) = match frame {
                 Ok(Some(pair)) => pair,
                 Ok(None) => {
                     // Clean EOF without explicit DONE.
+                    let cut_short = worker.channel.is_texpresso() && !worker.log_closed;
                     let _ = self.pair_ready_pages(&mut worker, vfs, root_file);
                     Self::flush_unpaired_xdv_pages(&mut worker);
                     Self::flush_open_aux_buffers(&mut worker);
@@ -660,6 +671,16 @@ impl SnapshotCoordinator {
                         vfs,
                         &mut self.spans,
                     ));
+                    if cut_short && diagnostics.iter().all(|d| d.severity != Severity::Error) {
+                        diagnostics.push(Diagnostic::new(
+                            Severity::Error,
+                            DiagnosticCode::SyntaxError,
+                            SpanId::DETACHED,
+                            None,
+                            "TeX worker exited before finishing the document",
+                            None,
+                        ));
+                    }
                     let _ = terminate_and_reap(
                         worker.pid,
                         worker.is_direct_child,
@@ -686,7 +707,7 @@ impl SnapshotCoordinator {
                 }
             };
 
-            match self.handle_client_message(&mut worker, msg, child_stream, vfs, root_file) {
+            match self.handle_request(&mut worker, request, child_stream, vfs, root_file) {
                 Ok(LoopControl::Continue) => {
                     if let Some(limit) = stop_after_page
                         && worker.pages_completed > limit
@@ -801,12 +822,16 @@ impl SnapshotCoordinator {
         }
     }
 
-    fn spawn_fresh_root_worker(&self) -> Result<ActiveWorker, TexBridgeError> {
-        let launched = WorkerLauncher::launch(&self.config)?;
+    fn spawn_fresh_root_worker(
+        &self,
+        root_file: FileId,
+        vfs: &Vfs,
+    ) -> Result<ActiveWorker, TexBridgeError> {
+        let launched = WorkerLauncher::launch(&self.config, vfs.path(root_file)?)?;
         Ok(ActiveWorker {
             pid: launched.pid,
             is_direct_child: true,
-            stream: launched.stream,
+            channel: WorkerChannel::new(launched.stream, self.config.handshake_mode),
             seen_files: BTreeMap::new(),
             seen_external: BTreeMap::new(),
             seen_aux: BTreeMap::new(),
@@ -827,6 +852,7 @@ impl SnapshotCoordinator {
             last_checkpointed_page: None,
             fork_pending: None,
             preserve_on_next_read: false,
+            log_closed: false,
         })
     }
 
@@ -929,11 +955,112 @@ impl SnapshotCoordinator {
         for snap in doomed.into_iter().rev() {
             let pid = snap.pid;
             let is_direct = snap.is_direct_child;
-            drop(snap.stream);
+            drop(snap.channel);
             let _ = terminate_and_reap(pid, is_direct, self.config.termination_grace_period);
             killed.push(pid);
         }
         killed
+    }
+
+    /// Replaces the bytes behind an open input whose file changed since the snapshot was taken.
+    fn refresh_read_handle(&mut self, worker: &mut ActiveWorker, worker_fd: u32, vfs: &Vfs) {
+        if let Some(OpenHandle::ReadVfs {
+            file_id,
+            bytes,
+            content_hash,
+            cursor,
+            ..
+        }) = worker.open_handles.get_mut(&worker_fd)
+            && let Ok(resolved) = vfs.read(*file_id)
+            && *content_hash != resolved.hash
+        {
+            *bytes = Arc::clone(&resolved.bytes);
+            *content_hash = resolved.hash;
+            *cursor = (*cursor).min(resolved.bytes.len());
+            if let Some(seen) = worker.seen_files.get_mut(file_id) {
+                seen.content_hash = resolved.hash;
+            }
+            self.last_served_bytes
+                .insert(*file_id, Arc::clone(&resolved.bytes));
+        }
+    }
+
+    fn has_input(
+        &mut self,
+        worker: &ActiveWorker,
+        path: &str,
+        root_file: FileId,
+        vfs: &Vfs,
+    ) -> bool {
+        let key = normalize_aux_key(path);
+        worker.written_aux.contains_key(&key)
+            || self.lookup_aux_buffer(&key).is_some()
+            || self
+                .asset_resolver
+                .resolve_read(path, Some(root_file), vfs)
+                .is_some()
+    }
+
+    fn handle_request(
+        &mut self,
+        worker: &mut ActiveWorker,
+        request: WorkerRequest,
+        child_stream: Option<UnixStream>,
+        vfs: &Vfs,
+        root_file: FileId,
+    ) -> Result<LoopControl, TexBridgeError> {
+        let msg = match request {
+            WorkerRequest::Message(msg) => msg,
+            WorkerRequest::OpenInput {
+                file_id,
+                path,
+                extensions,
+            } => {
+                // The worker only adds extensions when it searches the host tree.
+                let full_name = std::iter::once("")
+                    .chain(extensions.iter().copied())
+                    .map(|extension| format!("{path}{extension}"))
+                    .find(|name| self.has_input(worker, name, root_file, vfs));
+                ClientMessage::Open {
+                    file_id,
+                    mode: OpenMode::Read,
+                    path: full_name.unwrap_or(path),
+                }
+            }
+            WorkerRequest::ReadAt {
+                file_id,
+                pos,
+                max_len,
+            } => {
+                if let Some(
+                    OpenHandle::ReadVfs { cursor, .. } | OpenHandle::ReadExternal { cursor, .. },
+                ) = worker.open_handles.get_mut(&file_id)
+                {
+                    *cursor = pos as usize;
+                }
+                ClientMessage::Read { file_id, max_len }
+            }
+            WorkerRequest::Size { file_id } => {
+                self.refresh_read_handle(worker, file_id, vfs);
+                let size = match worker.open_handles.get(&file_id) {
+                    Some(
+                        OpenHandle::ReadVfs { bytes, .. } | OpenHandle::ReadExternal { bytes, .. },
+                    ) => bytes.len(),
+                    _ => 0,
+                };
+                let size = u32::try_from(size).map_err(|_| {
+                    TexBridgeError::Protocol(format!("file of {size} bytes is too large"))
+                })?;
+                worker.channel.send_size(size)?;
+                return Ok(LoopControl::Continue);
+            }
+            WorkerRequest::ModTime => {
+                // Files in the VFS have no modification time.
+                worker.channel.send_mod_time(0)?;
+                return Ok(LoopControl::Continue);
+            }
+        };
+        self.handle_client_message(worker, msg, child_stream, vfs, root_file)
     }
 
     fn handle_client_message(
@@ -952,8 +1079,26 @@ impl SnapshotCoordinator {
             } => {
                 match mode {
                     OpenMode::Read | OpenMode::ReadWrite => {
-                        if is_aux_path(&path) {
-                            let aux_key = normalize_aux_key(&path);
+                        let aux_key = normalize_aux_key(&path);
+                        if let Some(written) = worker.written_aux.get(&aux_key) {
+                            // LaTeX reads some files back in the run that wrote them.
+                            let bytes: Arc<[u8]> = Arc::from(written.as_slice());
+                            worker.open_handles.insert(
+                                worker_fd,
+                                OpenHandle::ReadExternal {
+                                    key: aux_key,
+                                    track_external: false,
+                                    content_hash: ContentHash::hash_bytes(&bytes),
+                                    bytes,
+                                    cursor: 0,
+                                    is_tex: false,
+                                },
+                            );
+                            worker.channel.send_opened(&path)?;
+                            return Ok(LoopControl::Continue);
+                        }
+
+                        if is_aux_path(&path) || self.lookup_aux_buffer(&aux_key).is_some() {
                             if let Some(aux_entry) = self.lookup_aux_buffer(&aux_key) {
                                 worker
                                     .seen_aux
@@ -969,7 +1114,7 @@ impl SnapshotCoordinator {
                                         is_tex: false,
                                     },
                                 );
-                                write_server_message(&mut worker.stream, &ServerMessage::Done)?;
+                                worker.channel.send_opened(&path)?;
                                 return Ok(LoopControl::Continue);
                             }
 
@@ -977,14 +1122,15 @@ impl SnapshotCoordinator {
                                 self.asset_resolver
                                     .resolve_read(&path, Some(root_file), vfs)
                             {
-                                worker.seen_aux.insert(aux_key.clone(), Some(resolved.hash));
+                                // `seen_files` tracks its content; here only a later buffer matters.
+                                worker.seen_aux.entry(aux_key).or_insert(None);
                                 self.insert_read_handle(worker, worker_fd, &path, resolved);
-                                write_server_message(&mut worker.stream, &ServerMessage::Done)?;
+                                worker.channel.send_opened(&path)?;
                                 return Ok(LoopControl::Continue);
                             }
 
                             worker.seen_aux.entry(aux_key).or_insert(None);
-                            write_server_message(&mut worker.stream, &ServerMessage::Pass)?;
+                            worker.channel.send(ServerMessage::Pass)?;
                             return Ok(LoopControl::Continue);
                         }
 
@@ -993,9 +1139,10 @@ impl SnapshotCoordinator {
                                 .resolve_read(&path, Some(root_file), vfs)
                         {
                             self.insert_read_handle(worker, worker_fd, &path, resolved);
-                            write_server_message(&mut worker.stream, &ServerMessage::Done)?;
+                            worker.channel.send_opened(&path)?;
                         } else {
-                            write_server_message(&mut worker.stream, &ServerMessage::Pass)?;
+                            worker.seen_aux.entry(aux_key).or_insert(None);
+                            worker.channel.send(ServerMessage::Pass)?;
                         }
                     }
                     OpenMode::Write => {
@@ -1010,7 +1157,7 @@ impl SnapshotCoordinator {
                                 cursor: 0,
                             },
                         );
-                        write_server_message(&mut worker.stream, &ServerMessage::Done)?;
+                        worker.channel.send_opened(&path)?;
                     }
                 }
                 Ok(LoopControl::Continue)
@@ -1033,30 +1180,11 @@ impl SnapshotCoordinator {
                         kind,
                         pages_completed: worker.pages_completed,
                     });
-                    write_server_message(&mut worker.stream, &ServerMessage::Fork)?;
+                    worker.channel.send(ServerMessage::Fork)?;
                     return Ok(LoopControl::Continue);
                 }
 
-                // Refresh VFS handle buffer if this file changed since the snapshot was taken.
-                if let Some(OpenHandle::ReadVfs {
-                    file_id,
-                    bytes,
-                    content_hash,
-                    cursor,
-                    ..
-                }) = worker.open_handles.get_mut(&worker_fd)
-                    && let Ok(resolved) = vfs.read(*file_id)
-                    && *content_hash != resolved.hash
-                {
-                    *bytes = Arc::clone(&resolved.bytes);
-                    *content_hash = resolved.hash;
-                    *cursor = (*cursor).min(resolved.bytes.len());
-                    if let Some(seen) = worker.seen_files.get_mut(file_id) {
-                        seen.content_hash = resolved.hash;
-                    }
-                    self.last_served_bytes
-                        .insert(*file_id, Arc::clone(&resolved.bytes));
-                }
+                self.refresh_read_handle(worker, worker_fd, vfs);
 
                 // Emit a Preamble Snapshot right before reading past `\begin{document}`.
                 if !worker.preamble_checkpoint_taken
@@ -1077,7 +1205,7 @@ impl SnapshotCoordinator {
                         kind: SnapshotKind::Preamble,
                         pages_completed: 0,
                     });
-                    write_server_message(&mut worker.stream, &ServerMessage::Fork)?;
+                    worker.channel.send(ServerMessage::Fork)?;
                     return Ok(LoopControl::Continue);
                 }
 
@@ -1093,7 +1221,7 @@ impl SnapshotCoordinator {
                         kind: SnapshotKind::Body,
                         pages_completed: worker.pages_completed,
                     });
-                    write_server_message(&mut worker.stream, &ServerMessage::Fork)?;
+                    worker.channel.send(ServerMessage::Fork)?;
                     return Ok(LoopControl::Continue);
                 }
 
@@ -1126,7 +1254,16 @@ impl SnapshotCoordinator {
                     }
                     _ => Vec::new(),
                 };
-                write_server_message(&mut worker.stream, &ServerMessage::Read { data })?;
+                if data.is_empty()
+                    && max_len > 0
+                    && let Some(OpenHandle::ReadVfs { file_id, bytes, .. }) =
+                        worker.open_handles.get(&worker_fd)
+                    && let Some(seen) = worker.seen_files.get_mut(file_id)
+                {
+                    // The worker now knows where the file ends, so appended text is new to it.
+                    seen.seen_pos = seen.seen_pos.max(bytes.len() as u64 + 1);
+                }
+                worker.channel.send(ServerMessage::Read { data })?;
                 Ok(LoopControl::Continue)
             }
             ClientMessage::Seen {
@@ -1180,11 +1317,19 @@ impl SnapshotCoordinator {
 
                 let parent_pid = worker.pid;
                 let parent_direct = worker.is_direct_child;
-                let parent_stream = std::mem::replace(&mut worker.stream, child_stream);
+                let child_channel = WorkerChannel::new(child_stream, self.config.handshake_mode);
+                let mut parent_channel = std::mem::replace(&mut worker.channel, child_channel);
+                if parent_channel.is_texpresso() {
+                    // The parent sleeps until its child exits and only then reads this answer,
+                    // while the child repeats the `READ` straight away.
+                    parent_channel.send(ServerMessage::Done)?;
+                } else {
+                    worker.channel.send(ServerMessage::Done)?;
+                }
                 let snapshot = Snapshot {
                     pid: parent_pid,
                     is_direct_child: parent_direct,
-                    stream: parent_stream,
+                    channel: parent_channel,
                     kind: pending.kind,
                     pages_completed: pending.pages_completed,
                     seen_files: worker.seen_files.clone(),
@@ -1192,6 +1337,7 @@ impl SnapshotCoordinator {
                     seen_aux: worker.seen_aux.clone(),
                     open_handles: worker.open_handles.clone(),
                     written_aux: worker.written_aux.clone(),
+                    log_bytes: worker.log_bytes.clone(),
                     xdv_translator: worker.xdv_translator.clone(),
                     synctex_stream: worker.synctex_stream.clone(),
                     cached_pages: worker.pages_in_run.clone(),
@@ -1200,7 +1346,6 @@ impl SnapshotCoordinator {
 
                 worker.pid = pid;
                 worker.is_direct_child = false;
-                write_server_message(&mut worker.stream, &ServerMessage::Done)?;
                 Ok(LoopControl::Continue)
             }
             ClientMessage::Write {
@@ -1250,7 +1395,7 @@ impl SnapshotCoordinator {
                     }
                     OutputKind::Aux | OutputKind::Other => {}
                 }
-                write_server_message(&mut worker.stream, &ServerMessage::Done)?;
+                worker.channel.send(ServerMessage::Done)?;
                 Ok(LoopControl::Continue)
             }
             ClientMessage::Seek {
@@ -1268,20 +1413,26 @@ impl SnapshotCoordinator {
                         }
                     }
                 }
-                write_server_message(&mut worker.stream, &ServerMessage::Done)?;
+                worker.channel.send(ServerMessage::Done)?;
                 Ok(LoopControl::Continue)
             }
             ClientMessage::Close { file_id: worker_fd } => {
-                if let Some(OpenHandle::WriteBuffer {
-                    kind: OutputKind::Aux,
-                    aux_key: Some(key),
-                    buffer,
-                    ..
-                }) = worker.open_handles.remove(&worker_fd)
-                {
-                    worker.written_aux.insert(key, buffer);
+                match worker.open_handles.remove(&worker_fd) {
+                    Some(OpenHandle::WriteBuffer {
+                        kind: OutputKind::Aux,
+                        aux_key: Some(key),
+                        buffer,
+                        ..
+                    }) => {
+                        worker.written_aux.insert(key, buffer);
+                    }
+                    Some(OpenHandle::WriteBuffer {
+                        kind: OutputKind::Log,
+                        ..
+                    }) => worker.log_closed = true,
+                    _ => {}
                 }
-                write_server_message(&mut worker.stream, &ServerMessage::Done)?;
+                worker.channel.send(ServerMessage::Done)?;
                 Ok(LoopControl::Continue)
             }
             ClientMessage::StorePic {
@@ -1294,7 +1445,7 @@ impl SnapshotCoordinator {
                     .asset_resolver
                     .content_hash_for_path(&path, Some(root_file), vfs);
                 self.pic_cache.insert(path, hash, kind, page, bounds);
-                write_server_message(&mut worker.stream, &ServerMessage::Done)?;
+                worker.channel.send(ServerMessage::Done)?;
                 Ok(LoopControl::Continue)
             }
             ClientMessage::GetPic { path, kind, page } => {
@@ -1302,9 +1453,9 @@ impl SnapshotCoordinator {
                     .asset_resolver
                     .content_hash_for_path(&path, Some(root_file), vfs);
                 if let Some(bounds) = self.pic_cache.get(&path, hash, kind, page) {
-                    write_server_message(&mut worker.stream, &ServerMessage::PicBounds(bounds))?;
+                    worker.channel.send(ServerMessage::PicBounds(bounds))?;
                 } else {
-                    write_server_message(&mut worker.stream, &ServerMessage::Pass)?;
+                    worker.channel.send(ServerMessage::Pass)?;
                 }
                 Ok(LoopControl::Continue)
             }
@@ -1447,7 +1598,7 @@ impl SnapshotCoordinator {
             .position(|s| s.kind == snapshot.kind && s.pages_completed == snapshot.pages_completed)
         {
             let old = self.snapshots.remove(pos);
-            drop(old.stream);
+            drop(old.channel);
             let _ = terminate_and_reap(
                 old.pid,
                 old.is_direct_child,
@@ -1480,7 +1631,7 @@ impl SnapshotCoordinator {
             };
             let victim_idx = body_indices[victim_rel];
             let victim = self.snapshots.remove(victim_idx);
-            drop(victim.stream);
+            drop(victim.channel);
             let _ = terminate_and_reap(
                 victim.pid,
                 victim.is_direct_child,
@@ -1491,7 +1642,7 @@ impl SnapshotCoordinator {
 
     fn terminate_active_worker(&mut self) {
         if let Some(worker) = self.active_worker.take() {
-            drop(worker.stream);
+            drop(worker.channel);
             let _ = terminate_and_reap(
                 worker.pid,
                 worker.is_direct_child,
@@ -1518,7 +1669,7 @@ impl SnapshotCoordinator {
         self.terminate_active_worker();
         let all = std::mem::take(&mut self.snapshots);
         for snap in all.into_iter().rev() {
-            drop(snap.stream);
+            drop(snap.channel);
             let _ = terminate_and_reap(
                 snap.pid,
                 snap.is_direct_child,
@@ -1576,9 +1727,8 @@ fn classify_output_path(path: &str) -> OutputKind {
         OutputKind::SyncTex
     } else if lower.ends_with(".log") {
         OutputKind::Log
-    } else if lower.ends_with(".aux") || lower.ends_with(".toc") || lower.ends_with(".bbl") {
-        OutputKind::Aux
     } else {
-        OutputKind::Other
+        // Packages read files such as `.out`, `.lof` or `.nav` back in the next run.
+        OutputKind::Aux
     }
 }

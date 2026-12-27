@@ -12,6 +12,8 @@
 pub mod asset_resolver;
 mod backend;
 #[cfg(unix)]
+mod channel;
+#[cfg(unix)]
 mod coordinator;
 mod error;
 mod graphics;
@@ -23,6 +25,7 @@ pub mod protocol;
 pub mod retention;
 mod specials;
 mod synctex;
+pub mod texpresso;
 #[cfg(unix)]
 pub mod unix_ipc;
 mod xdv;

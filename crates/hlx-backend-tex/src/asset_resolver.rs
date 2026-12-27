@@ -18,6 +18,7 @@ use std::sync::Arc;
 use hlx_vfs::{BundleProvider, ContentHash, FileId, ResolutionTier, Vfs, normalize_virtual_path};
 
 use crate::backend::TexBridgeConfig;
+use crate::protocol::HandshakeMode;
 
 /// Resolution tier that supplied an asset to the TeX worker.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -174,6 +175,8 @@ impl LsRDatabase {
 pub struct TexAssetResolver {
     config_bundle_provider: Option<Arc<dyn BundleProvider>>,
     allow_system_tex_search: bool,
+    /// Directories searched on behalf of a worker that ignores `TEXINPUTS`.
+    tex_inputs: Vec<PathBuf>,
     configured_texmf_roots: Vec<PathBuf>,
     configured_ls_r_paths: Vec<PathBuf>,
     system_index_loaded: bool,
@@ -199,9 +202,18 @@ impl TexAssetResolver {
     /// Creates a [`TexAssetResolver`] from `config`.
     #[must_use]
     pub fn from_config(config: &TexBridgeConfig) -> Self {
+        // A TeXpresso worker finds host files itself, with a better ranking of duplicates.
+        let worker_searches_host = config.handshake_mode == HandshakeMode::TeXpresso;
+        let has_explicit_tree = !config.texmf_roots.is_empty() || !config.ls_r_paths.is_empty();
         Self {
             config_bundle_provider: config.bundle_provider.clone(),
-            allow_system_tex_search: config.allow_system_tex_search,
+            allow_system_tex_search: config.allow_system_tex_search
+                && (has_explicit_tree || !worker_searches_host),
+            tex_inputs: if worker_searches_host {
+                config.tex_inputs.clone()
+            } else {
+                Vec::new()
+            },
             configured_texmf_roots: config.texmf_roots.clone(),
             configured_ls_r_paths: config.ls_r_paths.clone(),
             system_index_loaded: false,
@@ -291,6 +303,20 @@ impl TexAssetResolver {
                     });
                 }
             }
+        }
+
+        let query = normalize_query_path(raw_path);
+        let input = self.tex_inputs.iter().map(|dir| dir.join(&query));
+        if !query.is_empty()
+            && let Some(fs_path) = input.into_iter().find(|path| path.is_file())
+            && let Some((hash, bytes)) = self.read_system_file_cached(&fs_path)
+        {
+            return Some(ResolvedAsset {
+                bytes,
+                hash,
+                tier: AssetTier::SystemTex { fs_path },
+                is_tex,
+            });
         }
 
         // Tier 3: System TeX search via pure-Rust `ls-R` database and cached `kpsewhich`.

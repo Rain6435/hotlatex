@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 
 use hlx_backend::{BackendError, CancelToken, CompilerBackend};
 use hlx_backend_tex::{
-    AssetTier, CheckpointedTexBackend, LsRDatabase, PicBoundsCache, TexAssetResolver,
-    TexBridgeConfig, WorkerLauncher, XdvBuilder, XdvTranslator, probe_jpeg, probe_media,
-    probe_pdf_page_bounds, probe_png,
+    AssetTier, CheckpointedTexBackend, HandshakeMode, LsRDatabase, PicBoundsCache,
+    TexAssetResolver, TexBridgeConfig, WorkerLauncher, XdvBuilder, XdvTranslator, probe_jpeg,
+    probe_media, probe_pdf_page_bounds, probe_png,
 };
 use hlx_scene::{ImageFormat, PageScene, ResourceRegistry, SceneKind};
 use hlx_vfs::{MemoryBundleProvider, Vfs};
@@ -606,18 +606,27 @@ fn worker_discovery_fallback_and_missing_error() {
     }
 
     // 6. Launch spec includes clean TeX args and env.
-    let spec_cfg = TexBridgeConfig {
+    let mut spec_cfg = TexBridgeConfig {
+        handshake_mode: HandshakeMode::HlxTex,
         tex_inputs: vec![dir.path().join("inputs")],
         fmt_search_paths: vec![dir.path().join("fmts")],
         texmf_cnf: Some(dir.path().join("texmf.cnf")),
         ..Default::default()
     };
-    let spec = WorkerLauncher::build_launch_spec(explicit_bin, &spec_cfg);
+    let spec = WorkerLauncher::build_launch_spec(explicit_bin.clone(), &spec_cfg, "main.tex");
     assert!(spec.args.contains(&"-interaction=nonstopmode".to_owned()));
     assert!(spec.args.contains(&"-synctex=1".to_owned()));
     assert!(spec.env.iter().any(|(k, _)| k == "TEXINPUTS"));
     assert!(spec.env.iter().any(|(k, _)| k == "TEXFORMATS"));
     assert!(spec.env.iter().any(|(k, _)| k == "TEXMFCNF"));
+
+    // 7. TeXpresso workers reject TeX options and take the root document.
+    spec_cfg.handshake_mode = HandshakeMode::TeXpresso;
+    spec_cfg.worker_args = vec!["-texlive".to_owned()];
+    let spec = WorkerLauncher::build_launch_spec(explicit_bin.clone(), &spec_cfg, "main.tex");
+    assert_eq!(spec.args, ["-texlive", "-texpresso", "main.tex"]);
+    let spec = WorkerLauncher::build_launch_spec(explicit_bin, &spec_cfg, "-odd.tex");
+    assert_eq!(spec.args.last().map(String::as_str), Some("./-odd.tex"));
 }
 
 #[cfg(unix)]
@@ -803,9 +812,9 @@ def xdv_post():
     return bytes([248])
 
 # Handshake
-srv_magic = read_exact(12)
-assert srv_magic == b"TEXPRESSOS01", srv_magic
-write_all(b"TEXPRESSOC01")
+srv_magic = read_exact(8)
+assert srv_magic == b"HLXTEX01", srv_magic
+write_all(b"HLXTEX01")
 
 assert open_file(1, 0, "main.tex")
 src = read_all_file(1).decode("utf-8")
@@ -891,6 +900,7 @@ fn three_tier_open_and_aux_two_pass_convergence_e2e() {
     vfs.set_overlay(ov_fid, b"overlay\n".to_vec()).unwrap();
 
     let mut cfg = TexBridgeConfig::new(&worker_path);
+    cfg.handshake_mode = HandshakeMode::HlxTex;
     cfg.non_interactive = false;
     cfg.synctex = false;
     cfg.worker_env = vec![("HLX_PY_WORKER_MODE".to_owned(), "open_tiers".to_owned())];
@@ -911,6 +921,7 @@ fn three_tier_open_and_aux_two_pass_convergence_e2e() {
 
     // 2. Test 2-pass .aux convergence and viewport reuse.
     let mut cfg_aux = TexBridgeConfig::new(&worker_path);
+    cfg_aux.handshake_mode = HandshakeMode::HlxTex;
     cfg_aux.non_interactive = false;
     cfg_aux.synctex = false;
     cfg_aux.worker_env = vec![("HLX_PY_WORKER_MODE".to_owned(), "aux".to_owned())];
@@ -935,6 +946,7 @@ fn three_tier_open_and_aux_two_pass_convergence_e2e() {
 
     // 3. Test 5-pass convergence cap on perpetually changing .aux.
     let mut cfg_div = TexBridgeConfig::new(&worker_path);
+    cfg_div.handshake_mode = HandshakeMode::HlxTex;
     cfg_div.non_interactive = false;
     cfg_div.synctex = false;
     cfg_div.worker_env = vec![("HLX_PY_WORKER_MODE".to_owned(), "divergent_aux".to_owned())];
@@ -947,6 +959,22 @@ fn three_tier_open_and_aux_two_pass_convergence_e2e() {
     assert_eq!(out_div.metrics.passes, 5);
     assert!(!out_div.converged);
     assert_eq!(page_text(&out_div.pages[0]), "Pass 5");
+}
+
+#[test]
+fn log_lines_wrapped_by_tex_keep_their_line_number() {
+    let mut vfs = Vfs::new();
+    let root = vfs
+        .mount_file("main.tex", "text\n".repeat(30).into_bytes())
+        .unwrap();
+    let message =
+        "LaTeX Warning: Citation `knuth1981breaking' on page 1 undefined on input line 17.";
+    let log = format!("(./main.tex\n{}\n{}\n)\n", &message[..79], &message[79..]);
+    let mut spans = hlx_backend_tex::SourceSpanStore::new();
+    let diagnostics = hlx_backend_tex::parse_tex_log(&log, Some(root), &vfs, &mut spans);
+    assert_eq!(diagnostics.len(), 1);
+    assert!(diagnostics[0].message.ends_with("on input line 17."));
+    assert_eq!(diagnostics[0].location.map(|l| l.line), Some(16));
 }
 
 #[cfg(unix)]
@@ -1037,4 +1065,81 @@ Second page initial text.
         "qpdf --check failed: {}",
         String::from_utf8_lossy(&qpdf.stderr)
     );
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires HLX_XETEX_BIN pointing to a checkpointable XeTeX/TeXpresso worker binary"]
+fn real_xetex_worker_edits_and_errors() {
+    let Ok(bin) = std::env::var("HLX_XETEX_BIN") else {
+        return;
+    };
+    let body: String = (1..=30)
+        .map(|n| format!("Body of page {n}.\n\\newpage\n"))
+        .collect();
+    let main = format!(
+        "\\documentclass{{article}}\n\\begin{{document}}\n{body}\\input{{chapter}}\n\\end{{document}}\n"
+    );
+    let mut vfs = Vfs::new();
+    let root = vfs.mount_file("main.tex", main.into_bytes()).unwrap();
+    let chapter = vfs
+        .mount_file("chapter.tex", b"Chapter text.\n".to_vec())
+        .unwrap();
+    let mut backend = CheckpointedTexBackend::new(TexBridgeConfig::new(bin)).unwrap();
+    backend.open_root(root, &vfs).unwrap();
+    let cancel = CancelToken::new();
+
+    // Stopping at a page leaves checkpoints from which the rest can be compiled.
+    let out = backend.compile_viewport(&vfs, 2, &cancel).unwrap();
+    assert_eq!(out.pages.len(), 3);
+    let out = backend.converge_background(&vfs, &cancel).unwrap();
+    assert!(out.converged, "{:?}", out.diagnostics);
+    assert_eq!(out.pages.len(), 31);
+
+    // Going back to an early page discards later checkpoints instead of waiting for them.
+    let out = backend.compile_viewport(&vfs, 2, &cancel).unwrap();
+    assert_eq!(out.pages.len(), 3);
+    let out = backend.converge_background(&vfs, &cancel).unwrap();
+    assert_eq!(out.pages.len(), 31);
+
+    // Text appended after the end of a file that was already read to its end.
+    let last_page = out.pages[30].pdf_hash;
+    let end = vfs.read_bytes(chapter).unwrap().len();
+    let edit = vfs.apply_edit(chapter, end..end, "Appendix.\n").unwrap();
+    backend.notify_edit(&edit, &vfs);
+    let out = backend.converge_background(&vfs, &cancel).unwrap();
+    assert_ne!(out.pages[30].pdf_hash, last_page);
+    assert_eq!(backend.last_run_stats().pages_executed_this_run, [30]);
+
+    // An error is reported where it is, and fixing it recovers.
+    let source = String::from_utf8(vfs.read_bytes(root).unwrap().to_vec()).unwrap();
+    let good = "Body of page 20.";
+    let start = source.find(good).unwrap();
+    let bad = "Body \\undefinedcmd{} 20.";
+    let edit = vfs
+        .apply_edit(root, start..start + good.len(), bad)
+        .unwrap();
+    backend.notify_edit(&edit, &vfs);
+    let out = backend.converge_background(&vfs, &cancel).unwrap();
+    let error = out
+        .diagnostics
+        .iter()
+        .find(|d| d.severity == hlx_backend::Severity::Error)
+        .expect("an error");
+    assert_eq!(error.code, hlx_backend::DiagnosticCode::UnknownCommand);
+    let line = source[..start].lines().count() as u32;
+    assert_eq!(error.location.map(|l| l.line), Some(line));
+    let edit = vfs
+        .apply_edit(root, start..start + bad.len(), good)
+        .unwrap();
+    backend.notify_edit(&edit, &vfs);
+    let out = backend.converge_background(&vfs, &cancel).unwrap();
+    assert!(out.converged, "{:?}", out.diagnostics);
+    assert_eq!(out.pages.len(), 31);
+
+    let pids = backend.snapshot_pids();
+    drop(backend);
+    for pid in pids {
+        wait_until_pid_reaped(pid);
+    }
 }
