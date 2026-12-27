@@ -8,12 +8,13 @@ An embeddable **Rust** (with a stable **C ABI**) hot-reloading LaTeX-to-PDF engi
 - **Live Spatial Location Tracking (`hlx-spatial`):** Per-page R\*-tree index providing instant bidirectional source ↔ PDF coordinate mapping (`forward_lookup` & `backward_lookup`) and sub-page `DirtyRect` tile invalidation—even mid-edit or on partial compiles.
 - **Dual-Track Pluggable Compiler Backends (`hlx-backend`):**
   1. **Pure-Rust Incremental Frontend (`hlx-backend-rust`):** `tree-sitter-latex` + `comemo` constrained memoization for sub-20 ms cross-platform & WASM-ready hot-reloading.
-  2. **Checkpointed TeX Bridge (`hlx-backend-tex`):** TeXpresso-style `fork()`/CoW snapshot orchestration + XDV-to-Scene translation for 100% legacy LaTeX/TikZ/journal-template compatibility on Unix.
+  2. **Checkpointed TeX Bridge (`hlx-backend-tex`):** TeXpresso-style `fork()`/CoW snapshot orchestration + XDV-to-Scene translation, for documents that need real LaTeX packages, TikZ or journal templates. Runs on Linux and macOS, and needs a TeX installation with TeXpresso's `texpresso-xetex`.
 - **Standards-Compliant Export (`hlx-pdf-inc`):** Compacted single-xref export supporting **ISO 32000-2 (PDF 2.0)**, **PDF/A-4 (ISO 19005-4)**, and **PDF/UA-2 (ISO 14289-2)** Tagged PDFs with proper font subsetting.
 - **Embeddable C SDK (`hlx-ffi`):** Opaque-handle C ABI with auto-generated `include/hotlatex.h` for embedding in C/C++, Swift, Electron/Node, Python, or custom native viewers.
 
 ## Documentation & Agent Roadmap
 
+- **[CHANGELOG.md](CHANGELOG.md):** What each release adds, and the known limits of each backend.
 - **[ARCHITECTURE.md](ARCHITECTURE.md):** Full technical architecture, backend trade-off analysis, PDF standards & regulatory contracts, and system data flow.
 - **[docs/tasks/README.md](docs/tasks/README.md):** Master sequential backlog of **12 detailed engineering specifications** (`T01`–`T12`) designed for autonomous coding agents to implement one after the other (mirrored 1:1 in GitHub Issues and Milestones).
 

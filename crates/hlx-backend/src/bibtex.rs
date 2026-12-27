@@ -1040,7 +1040,7 @@ pub(crate) fn decode_latex_accents(input: &str) -> String {
     out
 }
 
-fn decode_latex_escape(after_bs: &str) -> Option<(String, usize)> {
+pub(crate) fn decode_latex_escape(after_bs: &str) -> Option<(String, usize)> {
     let first = after_bs.chars().next()?;
     match first {
         '{' | '}' | '$' | '%' | '&' | '#' | '_' => {
@@ -1320,10 +1320,32 @@ fn apply_diacritic(kind: char, base_raw: &str) -> String {
     };
 
     if let Some(ch) = mapped {
-        ch.to_string()
-    } else {
-        decode_latex_accents(base)
+        return ch.to_string();
     }
+    // Font shaping composes a base letter and a combining mark into the accented glyph.
+    let mut out = decode_latex_accents(base);
+    let mark = match kind {
+        '"' => '\u{0308}',
+        '\'' => '\u{0301}',
+        '`' => '\u{0300}',
+        '^' => '\u{0302}',
+        '~' => '\u{0303}',
+        '=' => '\u{0304}',
+        '.' => '\u{0307}',
+        'c' => '\u{0327}',
+        'u' => '\u{0306}',
+        'v' => '\u{030C}',
+        'H' => '\u{030B}',
+        'k' => '\u{0328}',
+        'r' => '\u{030A}',
+        'd' => '\u{0323}',
+        'b' => '\u{0331}',
+        _ => return out,
+    };
+    if let Some(first) = out.chars().next() {
+        out.insert(first.len_utf8(), mark);
+    }
+    out
 }
 
 /// Parses a BibTeX `author` or `editor` string (`Last, First` & `First Last`, `and`, `others`).

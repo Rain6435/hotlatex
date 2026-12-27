@@ -39,6 +39,8 @@ pub enum DiagnosticCode {
     LayoutWarning,
     /// Overfull vertical box warning (e.g., float exceeding column/page height).
     OverfullVBox,
+    /// Recognized content that this backend cannot draw, or draws in a simplified form.
+    Unsupported,
 }
 
 /// Compiler-grade diagnostic linking an issue back to its source span and line/column.
@@ -300,6 +302,17 @@ const KNOWN_COMMANDS: &[&str] = &[
     "setlength",
     "toprule",
     "twocolumn",
+    "bfseries",
+    "centering",
+    "itshape",
+    "mathfrak",
+    "newenvironment",
+    "newtheorem",
+    "operatorname",
+    "paragraph",
+    "textsuperscript",
+    "varnothing",
+    "verb",
 ];
 
 /// Returns a spelling suggestion (e.g., `"did you mean \\textbf?"`) if `name` is within

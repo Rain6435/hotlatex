@@ -25,7 +25,7 @@ use crate::clock::Clock;
 use crate::config::{BackendKind, EngineConfig};
 use crate::error::EngineError;
 use crate::events::{EditTicket, EngineEvent, EngineMetrics, InitialBuild};
-use crate::source_target::{self, SourceTarget};
+use crate::source_target::{self, Layout, SourceTarget};
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
@@ -524,6 +524,51 @@ impl HotLatexEngine {
         self.forward_sync_with_options(file_id, line, col, ForwardLookupOptions::default())
     }
 
+    /// Performs forward sync like [`Self::forward_sync`], narrowed to the word, math symbol, or
+    /// command at that position, with one rectangle per line it occupies.
+    ///
+    /// Where the position touches nothing that can be traced further than its source line, returns
+    /// what [`Self::forward_sync`] does.
+    #[must_use]
+    pub fn forward_sync_target(&self, file_id: FileId, line: u32, col: u32) -> Vec<PdfLocation> {
+        self.narrow_forward_sync(file_id, line, col)
+            .filter(|locations| !locations.is_empty())
+            .unwrap_or_else(|| self.forward_sync(file_id, line, col))
+    }
+
+    fn narrow_forward_sync(
+        &self,
+        file_id: FileId,
+        line: u32,
+        col: u32,
+    ) -> Option<Vec<PdfLocation>> {
+        let pages = &self.current_doc.as_ref()?.pages;
+        let source = self.vfs.read(file_id).ok()?;
+        let text = std::str::from_utf8(&source.bytes).ok()?;
+        let guard = read_unpoison(&self.spatial_snapshot);
+        let (table, line_index) = guard.sources.get(&file_id)?;
+        // The page still shows an older revision while an edit waits to be compiled.
+        if line_index.len() != text.len() {
+            return None;
+        }
+        let offset = line_index.line_col_utf8_to_offset(line, col).ok()?;
+        let layout = Layout {
+            pages,
+            index: &guard.index,
+            table,
+            text,
+        };
+        let locations = source_target::locate_drawn(layout, offset)
+            .into_iter()
+            .map(|(page_index, rect)| PdfLocation {
+                page_index,
+                rect,
+                confidence: MatchConfidence::Exact,
+            })
+            .collect();
+        Some(locations)
+    }
+
     /// Performs immediate forward sync with explicit [`ForwardLookupOptions`].
     #[must_use]
     pub fn forward_sync_with_options(
@@ -598,7 +643,13 @@ impl HotLatexEngine {
         if line_index.len() != text.len() {
             return None;
         }
-        let found = source_target::locate(pages, page_index, point, radius_pt, table, text)?;
+        let layout = Layout {
+            pages,
+            index: &guard.index,
+            table,
+            text,
+        };
+        let found = source_target::locate(layout, page_index, point, radius_pt)?;
         // A click inside an image or rule must not select text that merely lies next to it.
         if hit.confidence == MatchConfidence::Exact
             && source_target::block_of(table, found.span)

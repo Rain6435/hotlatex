@@ -8,15 +8,26 @@ use hlx_vfs::{FileId, VfsRead};
 
 use crate::bibtex::{BibStyle, decode_latex_accents};
 use crate::diagnostics::{Diagnostic, DiagnosticCode, Severity, suggest_command};
+use crate::flow::FlowState;
 use crate::font::FontSlot;
 use crate::image::{register_resolved_image, resolve_image_in_vfs};
+use crate::macros::{
+    ArgReader, MAX_MACRO_DEPTH, MacroEnv, control_word, expand_macro, group_len, parse_definition,
+};
 use crate::parser::{ParsedFile, RawBlock, RawBlockKind};
+use crate::text::{
+    decode_escape, ignored_command_args, is_ignored_command, ligature, space_after_command,
+    verb_argument,
+};
 
-/// Maximum permitted recursive `\newcommand` expansion depth.
-pub(crate) const MAX_MACRO_DEPTH: usize = 64;
+/// Macro expansions allowed per compile in running text, against macros that double at every level.
+const MAX_MACRO_EXPANSIONS: usize = 200_000;
 
 /// Maximum permitted `\input` / `\include` nesting depth.
 pub(crate) const MAX_INCLUDE_DEPTH: usize = 16;
+
+/// Document classes whose layout this backend approximates.
+const KNOWN_CLASSES: &[&str] = &["article", "report", "book"];
 
 /// Known LaTeX packages recognized without emitting a warning.
 const KNOWN_PACKAGES: &[&str] = &[
@@ -56,6 +67,12 @@ const KNOWN_PACKAGES: &[&str] = &[
     "balance",
     "stfloats",
     "dblfloatfix",
+    "siunitx",
+    "bm",
+    "lmodern",
+    "textcomp",
+    "enumerate",
+    "xspace",
 ];
 
 /// Paper, margin, typography, and metadata configuration collected from the preamble.
@@ -106,80 +123,15 @@ impl DocumentConfig {
     }
 }
 
-/// User-defined macro stored inside the scoped macro environment.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct MacroDef {
-    pub(crate) name: String,
-    pub(crate) argc: u8,
-    pub(crate) default_opt: Option<String>,
-    pub(crate) body: String,
-}
-
-/// Scoped stack of macro definitions supporting `\newcommand` / `\renewcommand` / `\providecommand`.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct MacroEnv {
-    scopes: Vec<BTreeMap<String, MacroDef>>,
-    /// Cheap fingerprint updated whenever any macro is added or redefined.
-    pub(crate) fingerprint: u64,
-}
-
-impl MacroEnv {
-    pub(crate) fn new() -> Self {
-        Self {
-            scopes: vec![BTreeMap::new()],
-            fingerprint: 0,
-        }
-    }
-
-    pub(crate) fn define(&mut self, def: MacroDef, force: bool, only_if_missing: bool) {
-        if only_if_missing && self.get(&def.name).is_some() {
-            return;
-        }
-        let _ = force;
-        if let Some(scope) = self.scopes.last_mut() {
-            scope.insert(def.name.clone(), def);
-            self.recompute_fingerprint();
-        }
-    }
-
-    pub(crate) fn get(&self, name: &str) -> Option<&MacroDef> {
-        for scope in self.scopes.iter().rev() {
-            if let Some(m) = scope.get(name) {
-                return Some(m);
-            }
-        }
-        None
-    }
-
-    fn recompute_fingerprint(&mut self) {
-        let mut h = blake3::Hasher::new();
-        for scope in &self.scopes {
-            h.update(&[0xFF]);
-            for (k, v) in scope {
-                h.update(k.as_bytes());
-                h.update(&[v.argc]);
-                if let Some(d) = &v.default_opt {
-                    h.update(&[1]);
-                    h.update(d.as_bytes());
-                } else {
-                    h.update(&[0]);
-                }
-                h.update(v.body.as_bytes());
-            }
-        }
-        let digest = h.finalize();
-        let b = digest.as_bytes();
-        self.fingerprint = u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
-    }
-}
-
 /// Active text formatting state attached to inline atoms.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct TextStyle {
     pub(crate) bold: bool,
     pub(crate) italic: bool,
     pub(crate) mono: bool,
     pub(crate) underline: bool,
+    /// Lowercase letters drawn as smaller capitals.
+    pub(crate) small_caps: bool,
     /// Font size scaled to tenths of a point (`100` = `10.0 pt`).
     pub(crate) size_dp: u32,
     /// RGBA color packed as `[r, g, b, a]`.
@@ -193,6 +145,7 @@ impl TextStyle {
             italic: false,
             mono: false,
             underline: false,
+            small_caps: false,
             size_dp: (base_size_pt * 10.0).round().max(40.0) as u32,
             color: [0, 0, 0, 255],
         }
@@ -293,6 +246,35 @@ pub(crate) enum InlineAtom {
     },
     /// Explicit line break (`\\` inside text).
     LineBreak,
+    /// Horizontal space that takes up what is left of the line (`\hfill`).
+    Fill,
+    /// End of a list label. The item text starts at the paragraph's hanging indent.
+    LabelEnd {
+        /// The label ends next to the text, instead of starting at the left edge.
+        right_aligned: bool,
+    },
+    /// Framed note in place of content that this backend cannot draw.
+    Placeholder {
+        text: String,
+        style: TextStyle,
+        span: SpanId,
+    },
+}
+
+/// Hashes `value` with BLAKE3 through its `Hash` implementation.
+pub(crate) fn hash_of<T: Hash + ?Sized>(value: &T) -> [u8; 32] {
+    struct Adapter(blake3::Hasher);
+    impl Hasher for Adapter {
+        fn finish(&self) -> u64 {
+            0
+        }
+        fn write(&mut self, bytes: &[u8]) {
+            self.0.update(bytes);
+        }
+    }
+    let mut hasher = Adapter(blake3::Hasher::new());
+    value.hash(&mut hasher);
+    *hasher.0.finalize().as_bytes()
 }
 
 /// Paragraph content paired with its stable `SpanId` and deterministic content hash for `O(1)`
@@ -303,6 +285,18 @@ pub(crate) struct HashedParagraph {
     pub(crate) content_hash: [u8; 32],
     pub(crate) atoms: Arc<Vec<InlineAtom>>,
     pub(crate) labels: Arc<Vec<LabelDef>>,
+}
+
+impl HashedParagraph {
+    /// Hashes the atoms themselves, so a changed macro, counter, or style is a changed paragraph.
+    pub(crate) fn new(span_id: SpanId, atoms: Vec<InlineAtom>, labels: Vec<LabelDef>) -> Self {
+        Self {
+            span_id,
+            content_hash: hash_of(&atoms),
+            atoms: Arc::new(atoms),
+            labels: Arc::new(labels),
+        }
+    }
 }
 
 impl PartialEq for HashedParagraph {
@@ -524,6 +518,21 @@ pub(crate) enum DocBlock {
     },
     Paragraph {
         para: HashedParagraph,
+        centered: bool,
+    },
+    /// First paragraph of a list item, starting with its label and a [`InlineAtom::LabelEnd`].
+    ListItem {
+        para: HashedParagraph,
+        /// Distance from the left edge to the item text.
+        hang: f64,
+    },
+    /// Block set in a narrower column, as inside a list item or a quotation.
+    Inset {
+        left: f64,
+        right: f64,
+        /// Width of a `minipage`, applied before `left` and `right`.
+        width: Option<TableDim>,
+        block: Box<DocBlock>,
     },
     DisplayMath {
         kind: DisplayMathKind,
@@ -532,13 +541,6 @@ pub(crate) enum DocBlock {
         span_id: SpanId,
         content_hash: [u8; 32],
         labels: Vec<LabelDef>,
-    },
-    List {
-        ordered: bool,
-        items: Vec<HashedParagraph>,
-    },
-    Quote {
-        para: HashedParagraph,
     },
     Verbatim {
         lines: Arc<Vec<String>>,
@@ -591,9 +593,10 @@ pub(crate) struct BibEntryBlock {
 impl DocBlock {
     pub(crate) fn labels(&self) -> &[LabelDef] {
         match self {
-            Self::Heading { para, .. } | Self::Paragraph { para } | Self::Quote { para } => {
-                &para.labels
-            }
+            Self::Heading { para, .. }
+            | Self::Paragraph { para, .. }
+            | Self::ListItem { para, .. } => &para.labels,
+            Self::Inset { block, .. } => block.labels(),
             Self::DisplayMath { labels, .. } => labels,
             Self::Float(f) => &f.labels,
             _ => &[],
@@ -619,19 +622,21 @@ pub(crate) struct CitedKeyUse {
     pub(crate) location: Option<SourceLocation>,
 }
 
-type EvalCacheKey = (SpanId, [u8; 32], u64);
+type EvalCacheKey = (SpanId, [u8; 32], u64, TextStyle);
 #[derive(Debug, Clone)]
-struct EvalCacheValue {
-    atoms: Arc<Vec<InlineAtom>>,
-    labels: Arc<Vec<LabelDef>>,
-    cited_uses: Arc<Vec<CitedKeyUse>>,
-    cite_all: bool,
+pub(crate) struct EvalCacheValue {
+    pub(crate) para: HashedParagraph,
+    /// Text style in effect after the paragraph.
+    pub(crate) end_style: TextStyle,
+    pub(crate) cited_uses: Arc<Vec<CitedKeyUse>>,
+    pub(crate) cite_all: bool,
 }
 
-/// Persistent cache of lowered inline paragraphs keyed by `(SpanId, content_hash, macro_fp)`.
+/// Persistent cache of lowered inline paragraphs keyed by `(SpanId, content_hash, macro_fp,
+/// style)`.
 #[derive(Debug, Default)]
 pub(crate) struct EvalCache {
-    entries: BTreeMap<EvalCacheKey, EvalCacheValue>,
+    pub(crate) entries: BTreeMap<EvalCacheKey, EvalCacheValue>,
 }
 
 impl EvalCache {
@@ -650,17 +655,19 @@ pub(crate) struct EvalResult {
     pub(crate) cited_uses: Vec<CitedKeyUse>,
     pub(crate) cite_all: bool,
     pub(crate) has_bibliography: bool,
+    /// Lowercased keys and labels of the document's own `\bibitem`s.
+    pub(crate) bib_items: Vec<(String, String)>,
 }
 
-struct Counters {
-    section: u32,
-    subsection: u32,
-    subsubsection: u32,
-    equation: u32,
-    figure: u32,
-    table: u32,
-    footnote: u32,
-    last_label_num: String,
+pub(crate) struct Counters {
+    pub(crate) section: u32,
+    pub(crate) subsection: u32,
+    pub(crate) subsubsection: u32,
+    pub(crate) equation: u32,
+    pub(crate) figure: u32,
+    pub(crate) table: u32,
+    pub(crate) footnote: u32,
+    pub(crate) last_label_num: String,
 }
 
 impl Default for Counters {
@@ -701,6 +708,7 @@ pub(crate) fn evaluate_document(
         cited_uses: Vec::new(),
         cite_all: false,
         has_bibliography: false,
+        flow: FlowState::default(),
     };
 
     ctx.eval_file(root_file, 0);
@@ -714,28 +722,30 @@ pub(crate) fn evaluate_document(
         cited_uses: ctx.cited_uses,
         cite_all: ctx.cite_all,
         has_bibliography: ctx.has_bibliography,
+        bib_items: ctx.flow.bib_items,
     }
 }
 
-struct EvalCtx<'a, V: VfsRead> {
-    parsed_files: &'a BTreeMap<FileId, ParsedFile>,
-    vfs: &'a V,
-    resources: &'a mut ResourceRegistry,
-    cache: &'a mut EvalCache,
-    config: DocumentConfig,
-    macros: MacroEnv,
-    counters: Counters,
-    blocks: Vec<DocBlock>,
-    diagnostics: Vec<Diagnostic>,
-    bib_style: BibStyle,
-    bib_resources: Vec<BibResourceRequest>,
-    cited_uses: Vec<CitedKeyUse>,
-    cite_all: bool,
-    has_bibliography: bool,
+pub(crate) struct EvalCtx<'a, V: VfsRead> {
+    pub(crate) parsed_files: &'a BTreeMap<FileId, ParsedFile>,
+    pub(crate) vfs: &'a V,
+    pub(crate) resources: &'a mut ResourceRegistry,
+    pub(crate) cache: &'a mut EvalCache,
+    pub(crate) config: DocumentConfig,
+    pub(crate) macros: MacroEnv,
+    pub(crate) counters: Counters,
+    pub(crate) blocks: Vec<DocBlock>,
+    pub(crate) diagnostics: Vec<Diagnostic>,
+    pub(crate) bib_style: BibStyle,
+    pub(crate) bib_resources: Vec<BibResourceRequest>,
+    pub(crate) cited_uses: Vec<CitedKeyUse>,
+    pub(crate) cite_all: bool,
+    pub(crate) has_bibliography: bool,
+    pub(crate) flow: FlowState,
 }
 
 impl<V: VfsRead> EvalCtx<'_, V> {
-    fn eval_file(&mut self, file_id: FileId, depth: usize) {
+    pub(crate) fn eval_file(&mut self, file_id: FileId, depth: usize) {
         if depth > MAX_INCLUDE_DEPTH {
             self.diagnostics.push(Diagnostic::new(
                 Severity::Error,
@@ -765,39 +775,37 @@ impl<V: VfsRead> EvalCtx<'_, V> {
             .text
             .get(block.range.start..block.range.end)
             .unwrap_or("");
+        self.eval_block_slice(parsed, block, slice, depth);
+    }
 
+    /// Evaluates `block`, whose source is `slice`. The two differ inside expanded environments.
+    pub(crate) fn eval_block_slice(
+        &mut self,
+        parsed: &ParsedFile,
+        block: &RawBlock,
+        slice: &str,
+        depth: usize,
+    ) {
+        if !matches!(
+            block.kind,
+            RawBlockKind::Paragraph | RawBlockKind::Preamble | RawBlockKind::Environment
+        ) {
+            self.flush_pending(block.span_id);
+        }
         match block.kind {
             RawBlockKind::Preamble => self.eval_preamble_block(parsed, block, slice),
             RawBlockKind::Command => self.eval_command_block(parsed, block, slice, depth),
             RawBlockKind::Heading => self.eval_heading_block(parsed, block, slice),
             RawBlockKind::DisplayMath => self.eval_display_math_block(parsed, block, slice),
-            RawBlockKind::Environment => self.eval_environment_block(parsed, block, slice),
+            RawBlockKind::Environment => {
+                self.eval_environment_block(parsed, block, slice, depth);
+            }
             RawBlockKind::Paragraph => {
                 if !block.in_document_body {
-                    let tr = slice.trim_start();
-                    // Check for stray preamble commands inside text before \begin{document}.
-                    if tr.starts_with("\\newcommand")
-                        || tr.starts_with("\\renewcommand")
-                        || tr.starts_with("\\providecommand")
-                        || tr.starts_with("\\date")
-                        || tr.starts_with("\\geometry")
-                        || tr.starts_with("\\usepackage")
-                        || tr.starts_with("\\bibliographystyle")
-                        || tr.starts_with("\\addbibresource")
-                        || tr.starts_with("\\bibliography")
-                        || tr.starts_with("\\nocite")
-                        || tr.starts_with("\\setlength")
-                        || tr.starts_with("\\columnsep")
-                        || tr.starts_with("\\twocolumn")
-                        || tr.starts_with("\\onecolumn")
-                    {
-                        self.eval_preamble_block(parsed, block, slice);
-                        return;
-                    }
-                    // If the document has no preamble, still render; otherwise ignore stray comments.
+                    self.eval_preamble_text(parsed, block, slice);
                     return;
                 }
-                self.eval_paragraph_block(parsed, block, slice);
+                self.eval_paragraph_block(parsed, block, slice, depth);
             }
         }
     }
@@ -910,12 +918,29 @@ impl<V: VfsRead> EvalCtx<'_, V> {
         }
     }
 
-    fn eval_preamble_block(&mut self, parsed: &ParsedFile, block: &RawBlock, slice: &str) {
+    pub(crate) fn eval_preamble_block(
+        &mut self,
+        parsed: &ParsedFile,
+        block: &RawBlock,
+        slice: &str,
+    ) {
         let trimmed = slice.trim();
         if let Some(rest) = trimmed.strip_prefix("\\documentclass") {
             let (opts, arg) = parse_opt_and_braced(rest);
             if let Some(cls) = arg {
-                self.config.is_report = cls.trim() == "report" || cls.trim() == "book";
+                let class = cls.trim();
+                self.config.is_report = class == "report" || class == "book";
+                if !KNOWN_CLASSES.contains(&class) {
+                    self.warn(
+                        parsed,
+                        block,
+                        block.range.start,
+                        DiagnosticCode::Unsupported,
+                        format!(
+                            "document class `{class}` is not supported; using the `article` layout"
+                        ),
+                    );
+                }
             }
             if let Some(o) = opts {
                 for opt in o.split(',') {
@@ -947,6 +972,9 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                         && let Some(o) = opts.as_deref()
                     {
                         apply_geometry_options(&mut self.config, o);
+                    }
+                    if matches!(pkg, "amsthm" | "ntheorem" | "thmtools") {
+                        self.flow.theorem_heads_end_with_period = true;
                     }
                     if pkg == "balance" {
                         self.config.balance_columns = true;
@@ -1036,10 +1064,10 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                     d
                 };
             }
-        } else if let Some(def) = parse_newcommand(trimmed) {
-            let force = trimmed.starts_with("\\renewcommand");
-            let only_missing = trimmed.starts_with("\\providecommand");
-            self.macros.define(def, force, only_missing);
+        } else if let Some((definition, _)) = parse_definition(trimmed, &self.macros) {
+            self.macros.define(definition);
+        } else if !trimmed.starts_with("\\definecolor") {
+            self.warn_ignored_definition(parsed, block, block.range.start, trimmed);
         }
     }
 
@@ -1052,17 +1080,17 @@ impl<V: VfsRead> EvalCtx<'_, V> {
     ) {
         let trimmed = slice.trim();
         if trimmed.starts_with("\\maketitle") {
-            let mut h = blake3::Hasher::new();
-            h.update(self.config.title.as_bytes());
-            h.update(&[0]);
-            h.update(self.config.author.as_bytes());
-            h.update(&[0]);
-            h.update(self.config.date.as_bytes());
-            let content_hash = *h.finalize().as_bytes();
+            let [title, author, date] = [
+                self.config.title.clone(),
+                self.config.author.clone(),
+                self.config.date.clone(),
+            ]
+            .map(|source| self.plain_text(parsed, block, &source));
+            let content_hash = hash_of(&(&title, &author, &date));
             self.blocks.push(DocBlock::TitleBlock {
-                title: self.config.title.clone(),
-                author: self.config.author.clone(),
-                date: self.config.date.clone(),
+                title,
+                author,
+                date,
                 span_id: block.span_id,
                 content_hash,
             });
@@ -1093,12 +1121,7 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                         &mut labels,
                         0,
                     );
-                    Some(HashedParagraph {
-                        span_id: block.span_id,
-                        content_hash: block.content_hash,
-                        atoms: Arc::new(atoms),
-                        labels: Arc::new(labels),
-                    })
+                    Some(HashedParagraph::new(block.span_id, atoms, labels))
                 });
                 self.blocks.push(DocBlock::SetColumns {
                     two_column: true,
@@ -1277,26 +1300,20 @@ impl<V: VfsRead> EvalCtx<'_, V> {
             .map(str::to_owned)
             .unwrap_or_else(|| extract_plain_text(&atoms));
 
-        // Include section number in content_hash so renumbering invalidates memoized heading layout!
-        let mut h = blake3::Hasher::new();
-        h.update(&block.content_hash);
-        h.update(number.as_bytes());
-        let content_hash = *h.finalize().as_bytes();
-
         self.blocks.push(DocBlock::Heading {
             level,
             number,
             plain_title,
-            para: HashedParagraph {
-                span_id: block.span_id,
-                content_hash,
-                atoms: Arc::new(atoms),
-                labels: Arc::new(labels),
-            },
+            para: HashedParagraph::new(block.span_id, atoms, labels),
         });
     }
 
-    fn eval_display_math_block(&mut self, parsed: &ParsedFile, block: &RawBlock, slice: &str) {
+    pub(crate) fn eval_display_math_block(
+        &mut self,
+        parsed: &ParsedFile,
+        block: &RawBlock,
+        slice: &str,
+    ) {
         let lead_ws = slice.len() - slice.trim_start().len();
         let trimmed = slice.trim();
         let trimmed_abs = block.range.start + lead_ws;
@@ -1305,12 +1322,15 @@ impl<V: VfsRead> EvalCtx<'_, V> {
         let raw_body = trimmed.get(body_start..body_end).unwrap_or("");
         let body_abs_start = trimmed_abs + body_start;
 
+        let math = self.macros.expand_math(raw_body);
+        self.report_runaway_macro(parsed, block, body_abs_start, &math);
+
         let mut rows_out: Vec<DisplayMathRow> = Vec::new();
         let mut labels = Vec::new();
 
         let raw_rows: Vec<(usize, &str)> = match kind {
             DisplayMathKind::Align | DisplayMathKind::Gather => {
-                let split = crate::math::split_top_level_rows(raw_body);
+                let split = crate::math::split_top_level_rows(&math.text);
                 if split.len() > 1 {
                     split.into_iter().filter(|(_, s)| !s.is_empty()).collect()
                 } else {
@@ -1318,20 +1338,19 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                 }
             }
             DisplayMathKind::Equation => {
-                let lead = raw_body.len() - raw_body.trim_start().len();
-                vec![(lead, raw_body.trim())]
+                let lead = math.text.len() - math.text.trim_start().len();
+                vec![(lead, math.text.trim())]
             }
         };
 
         for (rel_off, row_str) in raw_rows {
-            let row_abs_start = body_abs_start + rel_off;
-            let row_len = row_str.len();
+            let row_abs_start = body_abs_start + math.to_source(rel_off);
+            let row_abs_end = body_abs_start + math.to_source(rel_off + row_str.len());
             let row_span = block.span_for_offset(row_abs_start);
             let has_nonumber = has_top_level_nonumber(row_str);
 
             let eq_num = if numbered_env && !has_nonumber {
-                self.counters.equation += 1;
-                let s = format!("{}", self.counters.equation);
+                let s = self.next_equation_number();
                 self.counters.last_label_num = s.clone();
                 Some(s)
             } else {
@@ -1345,14 +1364,17 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                 });
             }
 
-            self.collect_math_diags(parsed, block, row_str, row_abs_start);
+            self.collect_math_diags(parsed, block, row_str, |offset| {
+                body_abs_start + math.to_source(rel_off + offset)
+            });
 
             let row_line_spans: Vec<(usize, SpanId)> = block
                 .line_spans
                 .iter()
                 .filter_map(|&(range, sid)| {
-                    if range.end >= row_abs_start && range.start <= row_abs_start + row_len {
-                        Some((range.start.saturating_sub(row_abs_start), sid))
+                    if range.end >= row_abs_start && range.start <= row_abs_end {
+                        let start = math.to_expanded(range.start.saturating_sub(body_abs_start));
+                        Some((start.saturating_sub(rel_off), sid))
                     } else {
                         None
                     }
@@ -1410,16 +1432,16 @@ impl<V: VfsRead> EvalCtx<'_, V> {
         });
     }
 
-    fn collect_math_diags(
+    pub(crate) fn collect_math_diags(
         &mut self,
         parsed: &ParsedFile,
         block: &RawBlock,
         latex: &str,
-        base_abs_off: usize,
+        absolute_offset: impl Fn(usize) -> usize,
     ) {
         let (_, math_diags) = crate::math::parse_math_with_diags(latex);
         for d in math_diags {
-            let abs_off = base_abs_off.saturating_add(d.offset);
+            let abs_off = absolute_offset(d.offset);
             let span = block.span_for_offset(abs_off);
             let loc = parsed
                 .line_index
@@ -1432,133 +1454,22 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                     && existing.message == d.message
             });
             if !dup {
+                let (severity, suggestion) = if d.code == DiagnosticCode::UnknownCommand {
+                    let name = d.message.split('`').nth(1).unwrap_or("");
+                    (Severity::Warning, suggest_command(name))
+                } else if d.code == DiagnosticCode::Unsupported {
+                    (Severity::Warning, None)
+                } else {
+                    (Severity::Error, None)
+                };
                 self.diagnostics.push(Diagnostic::new(
-                    Severity::Error,
-                    d.code,
-                    span,
-                    loc,
-                    d.message,
-                    None,
+                    severity, d.code, span, loc, d.message, suggestion,
                 ));
             }
         }
     }
 
-    fn eval_environment_block(&mut self, parsed: &ParsedFile, block: &RawBlock, slice: &str) {
-        let trimmed = slice.trim();
-        let Some((env_name, opt_arg, body, body_offset_rel)) = strip_environment_with_opt(trimmed)
-        else {
-            // Unclosed or malformed environment: degrade gracefully as paragraph.
-            self.eval_paragraph_block(parsed, block, slice);
-            return;
-        };
-
-        let body_offset = block.range.start + body_offset_rel;
-
-        match env_name {
-            "comment" => {}
-            "verbatim" | "lstlisting" => {
-                let lines: Vec<String> =
-                    body.trim_matches('\n').lines().map(str::to_owned).collect();
-                self.blocks.push(DocBlock::Verbatim {
-                    lines: Arc::new(lines),
-                    span_id: block.span_id,
-                    content_hash: block.content_hash,
-                });
-            }
-            "abstract" => {
-                self.eval_abstract(parsed, block, body, body_offset);
-            }
-            "quote" | "quotation" => {
-                let style = TextStyle::body(self.config.base_font_size_pt * 0.96);
-                let mut atoms = Vec::new();
-                let mut labels = Vec::new();
-                self.lower_inline_text(
-                    parsed,
-                    block,
-                    body.trim(),
-                    body_offset,
-                    style,
-                    &mut atoms,
-                    &mut labels,
-                    0,
-                );
-                self.blocks.push(DocBlock::Quote {
-                    para: HashedParagraph {
-                        span_id: block.span_id,
-                        content_hash: block.content_hash,
-                        atoms: Arc::new(atoms),
-                        labels: Arc::new(labels),
-                    },
-                });
-            }
-            "itemize" | "enumerate" => {
-                let ordered = env_name == "enumerate";
-                let style = TextStyle::body(self.config.base_font_size_pt);
-                let mut items = Vec::new();
-                let parts: Vec<&str> = body.split("\\item").collect();
-                let mut cursor = body_offset;
-                for (idx, part) in parts.iter().enumerate() {
-                    if idx == 0 {
-                        cursor += part.len() + "\\item".len();
-                        continue;
-                    }
-                    let item_text = part.trim();
-                    let mut atoms = Vec::new();
-                    let mut labels = Vec::new();
-                    self.lower_inline_text(
-                        parsed,
-                        block,
-                        item_text,
-                        cursor,
-                        style,
-                        &mut atoms,
-                        &mut labels,
-                        0,
-                    );
-                    let mut h = blake3::Hasher::new();
-                    h.update(&block.content_hash);
-                    h.update(&(idx as u32).to_le_bytes());
-                    items.push(HashedParagraph {
-                        span_id: block.span_for_offset(cursor),
-                        content_hash: *h.finalize().as_bytes(),
-                        atoms: Arc::new(atoms),
-                        labels: Arc::new(labels),
-                    });
-                    cursor += part.len() + "\\item".len();
-                }
-                self.blocks.push(DocBlock::List { ordered, items });
-            }
-            "tabular" => {
-                let tab = self.parse_tabular_data(parsed, block, body, body_offset);
-                self.blocks.push(DocBlock::Tabular(tab));
-            }
-            "figure" | "figure*" => {
-                let starred = env_name == "figure*";
-                let placement = FloatPlacement::parse(opt_arg);
-                self.eval_figure(parsed, block, body, body_offset, starred, placement);
-            }
-            "table" | "table*" => {
-                let starred = env_name == "table*";
-                let placement = FloatPlacement::parse(opt_arg);
-                self.eval_table_float(parsed, block, body, body_offset, starred, placement);
-            }
-            "center" => {
-                self.eval_paragraph_block(parsed, block, body);
-            }
-            "equation" | "equation*" | "align" | "align*" | "gather" | "gather*" | "eqnarray"
-            | "eqnarray*" | "multline" | "multline*" | "flalign" | "flalign*" | "alignat"
-            | "alignat*" | "displaymath" | "matrix" | "pmatrix" | "bmatrix" | "Bmatrix"
-            | "vmatrix" | "Vmatrix" | "smallmatrix" | "cases" => {
-                self.eval_display_math_block(parsed, block, trimmed);
-            }
-            _ => {
-                self.eval_paragraph_block(parsed, block, body);
-            }
-        }
-    }
-
-    fn eval_abstract(
+    pub(crate) fn eval_abstract(
         &mut self,
         parsed: &ParsedFile,
         block: &RawBlock,
@@ -1573,12 +1484,7 @@ impl<V: VfsRead> EvalCtx<'_, V> {
             style: title_style,
             span: block.span_id,
         }];
-        let title_para = HashedParagraph {
-            span_id: block.span_id,
-            content_hash: *blake3::hash(b"Abstract").as_bytes(),
-            atoms: Arc::new(title_atoms),
-            labels: Arc::new(Vec::new()),
-        };
+        let title_para = HashedParagraph::new(block.span_id, title_atoms, Vec::new());
 
         let body_style = TextStyle::body(self.config.base_font_size_pt * 0.96);
         let mut body_atoms = Vec::new();
@@ -1593,19 +1499,14 @@ impl<V: VfsRead> EvalCtx<'_, V> {
             &mut body_labels,
             0,
         );
-        let body_para = HashedParagraph {
-            span_id: block.span_id,
-            content_hash: block.content_hash,
-            atoms: Arc::new(body_atoms),
-            labels: Arc::new(body_labels),
-        };
+        let body_para = HashedParagraph::new(block.span_id, body_atoms, body_labels);
         self.blocks.push(DocBlock::Abstract {
             title_para,
             body_para,
         });
     }
 
-    fn parse_tabular_data(
+    pub(crate) fn parse_tabular_data(
         &mut self,
         parsed: &ParsedFile,
         block: &RawBlock,
@@ -1713,11 +1614,7 @@ impl<V: VfsRead> EvalCtx<'_, V> {
             }
         }
 
-        let mut h = blake3::Hasher::new();
-        h.update(&block.content_hash);
-        h.update(col_spec_str.as_bytes());
-        h.update(content.as_bytes());
-        let content_hash = *h.finalize().as_bytes();
+        let content_hash = hash_of(&(&col_specs, &vrules, &rows));
 
         TabularData {
             col_specs,
@@ -1728,7 +1625,7 @@ impl<V: VfsRead> EvalCtx<'_, V> {
         }
     }
 
-    fn eval_figure(
+    pub(crate) fn eval_figure(
         &mut self,
         parsed: &ParsedFile,
         block: &RawBlock,
@@ -1795,6 +1692,16 @@ impl<V: VfsRead> EvalCtx<'_, V> {
             }
         }
 
+        if let Some((pos, _)) = body.match_indices("\\includegraphics").nth(1) {
+            self.warn(
+                parsed,
+                block,
+                body_offset + pos,
+                DiagnosticCode::Unsupported,
+                "only the first image of a figure is drawn".to_owned(),
+            );
+        }
+
         if let Some(pos) = body.find("\\caption") {
             let after = &body[pos + "\\caption".len()..];
             let (_, arg) = parse_opt_and_braced(after);
@@ -1812,18 +1719,10 @@ impl<V: VfsRead> EvalCtx<'_, V> {
         }
 
         // Extract optional inner tabular if present inside figure.
-        let tabular = if let Some(tab_pos) = body.find("\\begin{tabular}")
-            && let Some(end_pos) = body.find("\\end{tabular}")
-            && end_pos >= tab_pos
-        {
-            let tab_slice = &body[tab_pos..end_pos + "\\end{tabular}".len()];
-            strip_environment(tab_slice).map(|(_, tab_body)| {
-                let offset = body_offset + offset_in(body, tab_body);
-                self.parse_tabular_data(parsed, block, tab_body, offset)
-            })
-        } else {
-            None
-        };
+        let tabular = find_tabular(body).map(|(_, tab_body)| {
+            let offset = body_offset + offset_in(body, tab_body);
+            self.parse_tabular_data(parsed, block, tab_body, offset)
+        });
 
         // Lower any remaining inline body (e.g. `\rule{...}{...}` or placeholder text) when no image/tabular.
         let body_para = if image.is_none() && tabular.is_none() {
@@ -1848,12 +1747,7 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                 if atoms.is_empty() {
                     None
                 } else {
-                    Some(HashedParagraph {
-                        span_id: block.span_id,
-                        content_hash: *blake3::hash(trimmed.as_bytes()).as_bytes(),
-                        atoms: Arc::new(atoms),
-                        labels: Arc::new(body_labels),
-                    })
+                    Some(HashedParagraph::new(block.span_id, atoms, body_labels))
                 }
             }
         } else {
@@ -1882,15 +1776,7 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                 &mut cap_labels,
                 0,
             );
-            HashedParagraph {
-                span_id: block.span_id,
-                content_hash: caption_hash(
-                    &format!("Figure {fig_num}: {cap}"),
-                    block.span_for_offset(cap_offset),
-                ),
-                atoms: Arc::new(atoms),
-                labels: Arc::new(cap_labels),
-            }
+            HashedParagraph::new(block.span_id, atoms, cap_labels)
         });
 
         let loc = parsed
@@ -1914,7 +1800,7 @@ impl<V: VfsRead> EvalCtx<'_, V> {
         })));
     }
 
-    fn eval_table_float(
+    pub(crate) fn eval_table_float(
         &mut self,
         parsed: &ParsedFile,
         block: &RawBlock,
@@ -1945,19 +1831,12 @@ impl<V: VfsRead> EvalCtx<'_, V> {
             });
         }
 
-        let tab_pos = body.find("\\begin{tabular}");
-        let tabular = if let Some(tp) = tab_pos
-            && let Some(end_pos) = body.find("\\end{tabular}")
-            && end_pos >= tp
-        {
-            let tab_slice = &body[tp..end_pos + "\\end{tabular}".len()];
-            strip_environment(tab_slice).map(|(_, tab_body)| {
-                let offset = body_offset + offset_in(body, tab_body);
-                self.parse_tabular_data(parsed, block, tab_body, offset)
-            })
-        } else {
-            None
-        };
+        let found = find_tabular(body);
+        let tab_pos = found.map(|(pos, _)| pos);
+        let tabular = found.map(|(_, tab_body)| {
+            let offset = body_offset + offset_in(body, tab_body);
+            self.parse_tabular_data(parsed, block, tab_body, offset)
+        });
 
         let caption_above = match (cap_pos, tab_pos) {
             (Some(cp), Some(tp)) => cp < tp,
@@ -1986,12 +1865,7 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                 if atoms.is_empty() {
                     None
                 } else {
-                    Some(HashedParagraph {
-                        span_id: block.span_id,
-                        content_hash: *blake3::hash(trimmed.as_bytes()).as_bytes(),
-                        atoms: Arc::new(atoms),
-                        labels: Arc::new(body_labels),
-                    })
+                    Some(HashedParagraph::new(block.span_id, atoms, body_labels))
                 }
             }
         } else {
@@ -2020,15 +1894,7 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                 &mut cap_labels,
                 0,
             );
-            HashedParagraph {
-                span_id: block.span_id,
-                content_hash: caption_hash(
-                    &format!("Table {tab_num}: {cap}"),
-                    block.span_for_offset(cap_offset),
-                ),
-                atoms: Arc::new(atoms),
-                labels: Arc::new(cap_labels),
-            }
+            HashedParagraph::new(block.span_id, atoms, cap_labels)
         });
 
         let loc = parsed
@@ -2052,78 +1918,9 @@ impl<V: VfsRead> EvalCtx<'_, V> {
         })));
     }
 
-    fn eval_paragraph_block(&mut self, parsed: &ParsedFile, block: &RawBlock, slice: &str) {
-        let style = TextStyle::body(self.config.base_font_size_pt);
-        let cache_key = (block.span_id, block.content_hash, self.macros.fingerprint);
-
-        // Reuse lowered atoms if paragraph text and active macro environment are unchanged
-        // and the paragraph contains no stateful `\footnote` counter increments.
-        if !slice.contains("\\footnote")
-            && !slice.contains("\\newcommand")
-            && !slice.contains("\\renewcommand")
-            && !slice.contains("\\providecommand")
-            && let Some(cached) = self.cache.entries.get(&cache_key)
-        {
-            self.cited_uses.extend(cached.cited_uses.iter().cloned());
-            self.cite_all |= cached.cite_all;
-            self.blocks.push(DocBlock::Paragraph {
-                para: HashedParagraph {
-                    span_id: block.span_id,
-                    content_hash: block.content_hash,
-                    atoms: Arc::clone(&cached.atoms),
-                    labels: Arc::clone(&cached.labels),
-                },
-            });
-            return;
-        }
-
-        let mut atoms = Vec::new();
-        let mut labels = Vec::new();
-        let diag_before = self.diagnostics.len();
-        let cited_before = self.cited_uses.len();
-        let prev_cite_all = self.cite_all;
-        self.cite_all = false;
-        self.lower_inline_text(
-            parsed,
-            block,
-            slice,
-            block.range.start,
-            style,
-            &mut atoms,
-            &mut labels,
-            0,
-        );
-        let para_cite_all = self.cite_all;
-        self.cite_all = prev_cite_all || para_cite_all;
-        let emitted_diags = self.diagnostics.len() > diag_before;
-
-        let atoms_arc = Arc::new(atoms);
-        let labels_arc = Arc::new(labels);
-        let cited_arc = Arc::new(self.cited_uses[cited_before..].to_vec());
-        if !slice.contains("\\footnote") && !emitted_diags {
-            self.cache.entries.insert(
-                cache_key,
-                EvalCacheValue {
-                    atoms: Arc::clone(&atoms_arc),
-                    labels: Arc::clone(&labels_arc),
-                    cited_uses: cited_arc,
-                    cite_all: para_cite_all,
-                },
-            );
-        }
-
-        self.blocks.push(DocBlock::Paragraph {
-            para: HashedParagraph {
-                span_id: block.span_id,
-                content_hash: block.content_hash,
-                atoms: atoms_arc,
-                labels: labels_arc,
-            },
-        });
-    }
-
+    /// Lowers inline LaTeX to atoms and returns the text style in effect at its end.
     #[allow(clippy::too_many_arguments)]
-    fn lower_inline_text(
+    pub(crate) fn lower_inline_text(
         &mut self,
         parsed: &ParsedFile,
         block: &RawBlock,
@@ -2133,23 +1930,14 @@ impl<V: VfsRead> EvalCtx<'_, V> {
         atoms: &mut Vec<InlineAtom>,
         labels: &mut Vec<LabelDef>,
         macro_depth: usize,
-    ) {
+    ) -> TextStyle {
         let mut style_stack: Vec<TextStyle> = vec![initial_style];
         let mut cur_style = initial_style;
         let mut pos = 0usize;
         let mut text_buf = String::new();
         let mut buf_span = block.span_for_offset(base_offset);
 
-        let flush =
-            |buf: &mut String, span: SpanId, style: TextStyle, out: &mut Vec<InlineAtom>| {
-                if !buf.is_empty() {
-                    out.push(InlineAtom::Text {
-                        text: std::mem::take(buf),
-                        style,
-                        span,
-                    });
-                }
-            };
+        let flush = flush_text;
 
         while pos < src.len() {
             let Some(rest) = src.get(pos..) else {
@@ -2186,44 +1974,18 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                 '$' => {
                     flush(&mut text_buf, buf_span, cur_style, atoms);
                     let math_span = block.span_for_offset(abs_off);
-                    if let Some(after) = rest.strip_prefix("$$") {
-                        let raw_inner = if let Some(end) = after.find("$$") {
-                            let s = &after[..end];
-                            pos += 2 + end + 2;
-                            s
-                        } else {
-                            pos = src.len();
-                            after
-                        };
-                        let lead = raw_inner.len() - raw_inner.trim_start().len();
-                        let latex = raw_inner.trim();
-                        self.collect_math_diags(parsed, block, latex, abs_off + 2 + lead);
-                        atoms.push(InlineAtom::InlineMath {
-                            latex: latex.to_owned(),
-                            size_dp: cur_style.size_dp,
-                            color: cur_style.color,
-                            span: math_span,
-                        });
+                    let width = if rest.starts_with("$$") { 2 } else { 1 };
+                    let after = &rest[width..];
+                    let end = if width == 2 {
+                        after.find("$$")
                     } else {
-                        let after = &rest[1..];
-                        let raw_inner = if let Some(end) = find_unescaped_char(after, '$') {
-                            let s = &after[..end];
-                            pos += 1 + end + 1;
-                            s
-                        } else {
-                            pos = src.len();
-                            after
-                        };
-                        let lead = raw_inner.len() - raw_inner.trim_start().len();
-                        let latex = raw_inner.trim();
-                        self.collect_math_diags(parsed, block, latex, abs_off + 1 + lead);
-                        atoms.push(InlineAtom::InlineMath {
-                            latex: latex.to_owned(),
-                            size_dp: cur_style.size_dp,
-                            color: cur_style.color,
-                            span: math_span,
-                        });
-                    }
+                        find_unescaped_char(after, '$')
+                    };
+                    let inner = &after[..end.unwrap_or(after.len())];
+                    let atom =
+                        self.math_atom(parsed, block, inner, abs_off + width, cur_style, math_span);
+                    atoms.push(atom);
+                    pos = end.map_or(src.len(), |end| pos + width + end + width);
                     buf_span = block.span_for_offset(base_offset + pos);
                 }
                 '{' => {
@@ -2235,8 +1997,7 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                 '}' => {
                     flush(&mut text_buf, buf_span, cur_style, atoms);
                     if style_stack.len() > 1 {
-                        style_stack.pop();
-                        cur_style = style_stack.last().copied().unwrap_or(initial_style);
+                        cur_style = style_stack.pop().unwrap_or(initial_style);
                     }
                     pos += 1;
                     buf_span = block.span_for_offset(base_offset + pos);
@@ -2245,7 +2006,25 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                     text_buf.push('\u{00A0}');
                     pos += 1;
                 }
+                '\'' | '`' | '-' if !cur_style.mono && ligature(rest).is_some() => {
+                    if text_buf.is_empty() {
+                        buf_span = block.span_for_offset(abs_off);
+                    }
+                    let (drawn, len) = ligature(rest).unwrap_or(("", 1));
+                    text_buf.push_str(drawn);
+                    pos += len;
+                }
                 '\\' => {
+                    if let Some((text, len)) =
+                        decode_escape(rest, |name| self.macros.get(name).is_some())
+                    {
+                        if text_buf.is_empty() {
+                            buf_span = block.span_for_offset(abs_off);
+                        }
+                        text_buf.push_str(&text);
+                        pos += len;
+                        continue;
+                    }
                     flush(&mut text_buf, buf_span, cur_style, atoms);
                     let cmd_span = block.span_for_offset(abs_off);
                     let after_bs = &rest[1..];
@@ -2258,16 +2037,15 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                     if first == '(' {
                         let inner_start = &after_bs[1..];
                         if let Some(end) = inner_start.find("\\)") {
-                            let raw_inner = &inner_start[..end];
-                            let lead = raw_inner.len() - raw_inner.trim_start().len();
-                            let latex = raw_inner.trim();
-                            self.collect_math_diags(parsed, block, latex, abs_off + 2 + lead);
-                            atoms.push(InlineAtom::InlineMath {
-                                latex: latex.to_owned(),
-                                size_dp: cur_style.size_dp,
-                                color: cur_style.color,
-                                span: cmd_span,
-                            });
+                            let atom = self.math_atom(
+                                parsed,
+                                block,
+                                &inner_start[..end],
+                                abs_off + 2,
+                                cur_style,
+                                cmd_span,
+                            );
+                            atoms.push(atom);
                             pos += 2 + end + 2;
                         } else {
                             pos += 2;
@@ -2277,26 +2055,31 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                     }
                     if first == '\\' {
                         atoms.push(InlineAtom::LineBreak);
-                        pos += 2;
+                        pos += 2 + line_break_options_len(&after_bs[1..]);
+                        pos += leading_space_len(src.get(pos..).unwrap_or(""));
                         buf_span = block.span_for_offset(base_offset + pos);
                         continue;
                     }
                     if !first.is_ascii_alphabetic() {
-                        match first {
-                            '{' | '}' | '$' | '%' | '&' | '#' | '_' => text_buf.push(first),
-                            ' ' | ',' | ';' | ':' => text_buf.push(' '),
-                            _ => {}
-                        }
                         pos += 1 + first.len_utf8();
                         continue;
                     }
 
-                    let cmd_len = after_bs
-                        .char_indices()
-                        .take_while(|&(_, c)| c.is_ascii_alphabetic())
-                        .last()
-                        .map_or(0, |(i, c)| i + c.len_utf8());
-                    let cmd = &after_bs[..cmd_len];
+                    let mut cmd = control_word(after_bs);
+                    let cmd_len = cmd.len();
+                    let mut definition = self.macros.get(cmd).cloned();
+                    // `\let\name\bfseries`: carry on as if the original command were written.
+                    let primitive = definition.take_if(|def| def.primitive).map(|def| def.body);
+                    if let Some(body) = &primitive {
+                        match body.strip_prefix('\\') {
+                            Some(name) => cmd = name,
+                            None => {
+                                text_buf.push_str(body);
+                                pos += 1 + cmd_len;
+                                continue;
+                            }
+                        }
+                    }
                     let mut next_pos = pos + 1 + cmd_len;
                     if src.get(next_pos..).is_some_and(|s| s.starts_with('*')) {
                         next_pos += 1;
@@ -2304,8 +2087,11 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                     let cmd_rest = src.get(next_pos..).unwrap_or("");
 
                     // Inline macro expansion with recursion guard.
-                    if let Some(mdef) = self.macros.get(cmd).cloned() {
-                        if macro_depth >= MAX_MACRO_DEPTH {
+                    if let Some(mdef) = definition {
+                        self.flow.macro_expansions += 1;
+                        if macro_depth >= MAX_MACRO_DEPTH
+                            || self.flow.macro_expansions > MAX_MACRO_EXPANSIONS
+                        {
                             let loc = parsed
                                 .line_index
                                 .source_location(parsed.file_id, abs_off)
@@ -2324,7 +2110,12 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                             continue;
                         }
                         let (expanded, consumed) = expand_macro(&mdef, cmd_rest);
-                        self.lower_inline_text(
+                        let consumed = if mdef.argc == 0 {
+                            space_after_command(cmd_rest)
+                        } else {
+                            consumed
+                        };
+                        cur_style = self.lower_inline_text(
                             parsed,
                             block,
                             &expanded,
@@ -2408,15 +2199,37 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                             );
                             pos = next_pos + consumed;
                         }
-                        "textrm" | "text" | "textsf" | "textsc" => {
-                            let (arg, consumed) = take_braced_or_recover(cmd_rest);
+                        "textrm" | "text" | "textsf" | "textsc" | "textnormal" | "textup"
+                        | "textmd" | "textsl" | "mbox" | "fbox" | "hbox" | "uppercase"
+                        | "MakeUppercase" => {
+                            let (mut arg, consumed) = take_braced_or_recover(cmd_rest);
+                            let mut st = cur_style;
+                            match cmd {
+                                "textsc" => st.small_caps = true,
+                                "textsl" => st.italic = true,
+                                "textup" => st.italic = false,
+                                "textmd" => st.bold = false,
+                                "textnormal" => {
+                                    st = TextStyle {
+                                        bold: false,
+                                        italic: false,
+                                        mono: false,
+                                        small_caps: false,
+                                        ..st
+                                    }
+                                }
+                                "uppercase" | "MakeUppercase" if !arg.contains(['\\', '$']) => {
+                                    arg = arg.to_uppercase();
+                                }
+                                _ => {}
+                            }
                             let arg_off = abs_off + 1 + cmd_len + 1;
                             self.lower_inline_text(
                                 parsed,
                                 block,
                                 &arg,
                                 arg_off,
-                                cur_style,
+                                st,
                                 atoms,
                                 labels,
                                 macro_depth,
@@ -2456,6 +2269,114 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                             cur_style.size_dp = new_dp;
                             pos = skip_ws_bytes(src, next_pos);
                         }
+                        "bfseries" | "bf" | "mdseries" | "itshape" | "it" | "slshape" | "sl"
+                        | "em" | "upshape" | "ttfamily" | "tt" | "scshape" | "sc" | "rmfamily"
+                        | "rm" | "sffamily" | "sf" | "normalfont" => {
+                            cur_style = switch_style(cmd, cur_style);
+                            pos = next_pos + space_after_command(cmd_rest);
+                        }
+                        "paragraph" | "subparagraph" => {
+                            let (arg, consumed) = take_braced_or_recover(cmd_rest);
+                            let mut st = cur_style;
+                            st.bold = true;
+                            self.lower_inline_text(
+                                parsed,
+                                block,
+                                &arg,
+                                abs_off + 1 + cmd_len + 1,
+                                st,
+                                atoms,
+                                labels,
+                                macro_depth,
+                            );
+                            text_buf.push_str("\u{00A0}\u{00A0} ");
+                            pos = next_pos + consumed + space_after_command(&cmd_rest[consumed..]);
+                        }
+                        "verb" => match verb_argument(&after_bs[cmd_len..]) {
+                            Some((text, consumed)) => {
+                                atoms.push(InlineAtom::Text {
+                                    text: text.replace(' ', "\u{00A0}"),
+                                    style: TextStyle {
+                                        mono: true,
+                                        small_caps: false,
+                                        ..cur_style
+                                    },
+                                    span: cmd_span,
+                                });
+                                pos += 1 + cmd_len + consumed;
+                            }
+                            None => pos = next_pos,
+                        },
+                        "textsuperscript" | "textsubscript" | "ensuremath" => {
+                            let (arg, consumed) = take_braced_or_recover(cmd_rest);
+                            let source = match cmd {
+                                "textsuperscript" => format!("^{{\\text{{{arg}}}}}"),
+                                "textsubscript" => format!("_{{\\text{{{arg}}}}}"),
+                                _ => arg,
+                            };
+                            let atom = self
+                                .math_atom(parsed, block, &source, abs_off, cur_style, cmd_span);
+                            atoms.push(atom);
+                            pos = next_pos + consumed;
+                        }
+                        "SI" | "qty" | "si" | "unit" | "num" | "ang" => {
+                            let (source, consumed) =
+                                self.quantity(parsed, block, abs_off, cmd, cmd_rest);
+                            let atom = self
+                                .math_atom(parsed, block, &source, abs_off, cur_style, cmd_span);
+                            atoms.push(atom);
+                            pos = next_pos + consumed;
+                        }
+                        "hfill" | "hrulefill" | "dotfill" => {
+                            atoms.push(InlineAtom::Fill);
+                            pos = next_pos + space_after_command(cmd_rest);
+                        }
+                        "begin" => {
+                            pos += self.lower_inline_environment(
+                                parsed,
+                                block,
+                                rest,
+                                abs_off,
+                                cur_style,
+                                atoms,
+                                labels,
+                                macro_depth,
+                            );
+                        }
+                        "includegraphics" => {
+                            let mut args = ArgReader::new(cmd_rest);
+                            let _ = args.star();
+                            let _ = args.optional();
+                            let path = args.group().unwrap_or("").trim();
+                            let what = format!("Image {path} outside a figure");
+                            self.push_placeholder(parsed, block, abs_off, &what, atoms);
+                            pos = next_pos + args.pos;
+                        }
+                        "tikz" => {
+                            self.push_placeholder(parsed, block, abs_off, "TikZ picture", atoms);
+                            pos = next_pos + inline_tikz_len(cmd_rest);
+                        }
+                        "thanks" => {
+                            let (_, consumed) = take_braced_or_recover(cmd_rest);
+                            self.warn(
+                                parsed,
+                                block,
+                                abs_off,
+                                DiagnosticCode::Unsupported,
+                                "`\\thanks` notes are not drawn".to_owned(),
+                            );
+                            pos = next_pos + consumed;
+                        }
+                        "newtheorem" | "theoremstyle" | "numberwithin" => {
+                            pos = next_pos
+                                + self
+                                    .eval_theorem_command(
+                                        cmd,
+                                        src[pos..next_pos].ends_with('*'),
+                                        cmd_rest,
+                                    )
+                                    .unwrap_or(0);
+                        }
                         "label" => {
                             let (key, consumed) = take_braced_or_recover(cmd_rest);
                             let key = key.trim().to_owned();
@@ -2466,6 +2387,14 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                                 });
                             }
                             pos = next_pos + consumed;
+                            // A label prints nothing, so it must not leave two spaces or an indent.
+                            let after_space = matches!(
+                                atoms.last(),
+                                None | Some(InlineAtom::LabelEnd { .. } | InlineAtom::LineBreak)
+                            );
+                            if after_space {
+                                pos += leading_space_len(src.get(pos..).unwrap_or(""));
+                            }
                         }
                         "ref" | "eqref" => {
                             let (key, consumed) = take_braced_or_recover(cmd_rest);
@@ -2563,6 +2492,7 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                             let mut link_style = cur_style;
                             link_style.color = [0, 74, 173, 255];
                             link_style.underline = true;
+                            let label = self.plain_text(parsed, block, &label);
                             atoms.push(InlineAtom::Link {
                                 uri: uri.trim().to_owned(),
                                 label,
@@ -2635,26 +2565,53 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                             });
                             pos = next_pos + c_total + c1 + c2;
                         }
-                        "noindent" | "centering" | "par" | "vspace" | "hspace" => {
-                            if matches!(cmd, "vspace" | "hspace") {
-                                let (_, c1) = take_braced_or_recover(cmd_rest);
-                                pos = next_pos + c1;
-                            } else {
-                                pos = next_pos;
-                            }
+                        "par" => {
+                            atoms.push(InlineAtom::LineBreak);
+                            pos = next_pos + space_after_command(cmd_rest);
                         }
-                        "newcommand" | "renewcommand" | "providecommand" => {
-                            let full = src.get(pos..).unwrap_or("");
-                            if let Some(def) = parse_newcommand(full) {
-                                let force = cmd == "renewcommand";
-                                let only_missing = cmd == "providecommand";
-                                self.macros.define(def, force, only_missing);
+                        "centering" => {
+                            self.flow.paragraph_centered = true;
+                            if style_stack.len() == 1 {
+                                self.flow.centered = true;
                             }
-                            pos = src.len();
+                            pos = next_pos + space_after_command(cmd_rest);
                         }
+                        "hspace" => {
+                            let (width, consumed) = take_braced_or_recover(cmd_rest);
+                            let base = self.config.base_font_size_pt;
+                            if let Some(width) = parse_dimension_pt_with_em(&width, base) {
+                                // A space is a little over a quarter of the font size.
+                                let spaces = (width / f64::from(base) / 0.3).round();
+                                for _ in 0..(spaces.clamp(0.0, 100.0) as usize) {
+                                    text_buf.push('\u{00A0}');
+                                }
+                            }
+                            pos = next_pos + consumed;
+                        }
+                        "newcommand"
+                        | "renewcommand"
+                        | "providecommand"
+                        | "def"
+                        | "gdef"
+                        | "edef"
+                        | "xdef"
+                        | "let"
+                        | "DeclareMathOperator"
+                        | "DeclareRobustCommand"
+                        | "newenvironment"
+                        | "renewenvironment" => match parse_definition(rest, &self.macros) {
+                            Some((definition, len)) => {
+                                self.macros.define(definition);
+                                pos += len;
+                            }
+                            None => {
+                                self.warn_ignored_definition(parsed, block, abs_off, rest);
+                                pos = src.len();
+                            }
+                        },
                         "newline" => {
                             atoms.push(InlineAtom::LineBreak);
-                            pos = next_pos;
+                            pos = next_pos + leading_space_len(cmd_rest);
                         }
                         "quad" => {
                             text_buf.push_str("  ");
@@ -2666,15 +2623,26 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                         }
                         "LaTeX" => {
                             text_buf.push_str("LaTeX");
-                            pos = next_pos;
+                            pos = next_pos + space_after_command(cmd_rest);
                         }
                         "TeX" => {
                             text_buf.push_str("TeX");
-                            pos = next_pos;
+                            pos = next_pos + space_after_command(cmd_rest);
                         }
                         "today" => {
                             text_buf.push_str("2026");
-                            pos = next_pos;
+                            pos = next_pos + space_after_command(cmd_rest);
+                        }
+                        _ if is_ignored_command(cmd) => {
+                            pos = next_pos + space_after_command(cmd_rest);
+                        }
+                        _ if ignored_command_args(cmd).is_some() => {
+                            let mut args = ArgReader::new(cmd_rest);
+                            let _ = args.optional();
+                            for _ in 0..ignored_command_args(cmd).unwrap_or(0) {
+                                let _ = args.token();
+                            }
+                            pos = next_pos + args.pos;
                         }
                         _ => {
                             let loc = parsed
@@ -2729,6 +2697,7 @@ impl<V: VfsRead> EvalCtx<'_, V> {
         }
 
         flush(&mut text_buf, buf_span, cur_style, atoms);
+        cur_style
     }
 }
 
@@ -2931,21 +2900,96 @@ fn parse_opt_and_braced(src: &str) -> (Option<String>, Option<String>) {
     (opt, arg)
 }
 
+/// Appends the text collected so far as an atom, with small capitals as separate, smaller runs.
+fn flush_text(buf: &mut String, span: SpanId, style: TextStyle, out: &mut Vec<InlineAtom>) {
+    if buf.is_empty() {
+        return;
+    }
+    let text = std::mem::take(buf);
+    if !style.small_caps {
+        out.push(InlineAtom::Text { text, style, span });
+        return;
+    }
+    let small = TextStyle {
+        size_dp: (style.size_dp * 4 / 5).max(40),
+        ..style
+    };
+    let mut rest = text.as_str();
+    while let Some(first) = rest.chars().next() {
+        let lower = first.is_lowercase();
+        let len = rest
+            .find(|c: char| c.is_lowercase() != lower)
+            .unwrap_or(rest.len());
+        out.push(InlineAtom::Text {
+            text: if lower {
+                rest[..len].to_uppercase()
+            } else {
+                rest[..len].to_owned()
+            },
+            style: if lower { small } else { style },
+            span,
+        });
+        rest = &rest[len..];
+    }
+}
+
+/// Applies a font switch such as `\bfseries`.
+fn switch_style(cmd: &str, style: TextStyle) -> TextStyle {
+    let mut st = style;
+    match cmd {
+        "bfseries" | "bf" => st.bold = true,
+        "mdseries" => st.bold = false,
+        "itshape" | "it" | "slshape" | "sl" => st.italic = true,
+        "em" => st.italic = !st.italic,
+        "upshape" => {
+            st.italic = false;
+            st.small_caps = false;
+        }
+        "ttfamily" | "tt" => st.mono = true,
+        "scshape" | "sc" => st.small_caps = true,
+        "rmfamily" | "rm" | "sffamily" | "sf" => st.mono = false,
+        _ => {
+            st.bold = false;
+            st.italic = false;
+            st.mono = false;
+            st.small_caps = false;
+        }
+    }
+    st
+}
+
+fn leading_space_len(src: &str) -> usize {
+    src.len() - src.trim_start().len()
+}
+
+/// Length of the `*` and `[space]` that can follow `\\`.
+fn line_break_options_len(src: &str) -> usize {
+    let mut args = ArgReader::new(src);
+    let _ = args.star();
+    let after_star = args.pos;
+    match args.optional() {
+        // `\\ [text]` is far more likely text than space unless it is a length.
+        Some(space) if parse_dimension_pt(space).is_some() => args.pos,
+        _ => after_star,
+    }
+}
+
+/// Length of the options and the `{...}` or `...;` that follow `\tikz`.
+fn inline_tikz_len(src: &str) -> usize {
+    let mut args = ArgReader::new(src);
+    let _ = args.optional();
+    if args.group().is_some() {
+        return args.pos;
+    }
+    args.pos + args.rest().find(';').map_or(0, |end| end + 1)
+}
+
 /// Byte offset of `part` within `whole`, or `0` when `part` is not a slice of it.
-fn offset_in(whole: &str, part: &str) -> usize {
+pub(crate) fn offset_in(whole: &str, part: &str) -> usize {
     (part.as_ptr() as usize)
         .checked_sub(whole.as_ptr() as usize)
         .filter(|&offset| offset <= whole.len())
         .unwrap_or(0)
-}
-
-/// Layout cache key of a caption. The span is part of it because a caption can move to another
-/// source line without changing its text, and cached layouts carry spans.
-fn caption_hash(text: &str, span: SpanId) -> [u8; 32] {
-    let mut h = blake3::Hasher::new();
-    h.update(text.as_bytes());
-    h.update(&span.into_raw().to_le_bytes());
-    *h.finalize().as_bytes()
 }
 
 /// Returns the byte index of the `]` closing a leading `[...]`, ignoring brackets inside braces.
@@ -3035,7 +3079,7 @@ fn extract_braced(src: &str) -> Option<(String, &str)> {
     Some((src[1..].to_owned(), ""))
 }
 
-fn take_braced_or_recover(src: &str) -> (String, usize) {
+pub(crate) fn take_braced_or_recover(src: &str) -> (String, usize) {
     let lead = src.len() - src.trim_start().len();
     let trimmed = &src[lead..];
     if !trimmed.starts_with('{') {
@@ -3064,103 +3108,58 @@ fn take_braced_or_recover(src: &str) -> (String, usize) {
     (trimmed[1..].to_owned(), src.len())
 }
 
-fn parse_newcommand(src: &str) -> Option<MacroDef> {
-    let trimmed = src.trim_start();
-    let rest = trimmed
-        .strip_prefix("\\newcommand*")
-        .or_else(|| trimmed.strip_prefix("\\newcommand"))
-        .or_else(|| trimmed.strip_prefix("\\renewcommand*"))
-        .or_else(|| trimmed.strip_prefix("\\renewcommand"))
-        .or_else(|| trimmed.strip_prefix("\\providecommand*"))
-        .or_else(|| trimmed.strip_prefix("\\providecommand"))?;
-
-    let mut s = rest.trim_start();
-    let name = if s.starts_with('{') {
-        let (inner, after) = extract_braced(s)?;
-        s = after.trim_start();
-        inner
-            .trim()
-            .strip_prefix('\\')
-            .unwrap_or(inner.trim())
-            .to_owned()
-    } else {
-        let after_bs = s.strip_prefix('\\')?;
-        let len = after_bs
-            .char_indices()
-            .take_while(|&(_, c)| c.is_ascii_alphabetic())
-            .last()
-            .map_or(0, |(i, c)| i + c.len_utf8());
-        let n = after_bs[..len].to_owned();
-        s = after_bs[len..].trim_start();
-        n
-    };
-
-    let mut argc = 0u8;
-    let mut default_opt = None;
-    if s.starts_with('[')
-        && let Some(end) = s.find(']')
-    {
-        argc = s[1..end].trim().parse::<u8>().unwrap_or(0).min(9);
-        s = s[end + 1..].trim_start();
-    }
-    if s.starts_with('[')
-        && let Some(end) = s.find(']')
-    {
-        default_opt = Some(s[1..end].to_owned());
-        s = s[end + 1..].trim_start();
-    }
-
-    let (body, _) = extract_braced(s)?;
-    Some(MacroDef {
-        name,
-        argc,
-        default_opt,
-        body,
-    })
+/// First table environment in `body`: its position, and its content from the column spec on.
+fn find_tabular(body: &str) -> Option<(usize, &str)> {
+    TABLE_ENVIRONMENTS
+        .iter()
+        .filter_map(|name| {
+            let begin = body.find(&format!("\\begin{{{name}}}"))?;
+            let rest = &body[begin..];
+            let len = environment_len(rest)?;
+            let (_, _, content, _) = strip_environment_with_opt(&rest[..len])?;
+            Some((begin, table_content(name, content)))
+        })
+        .min_by_key(|&(begin, _)| begin)
 }
 
-fn expand_macro(def: &MacroDef, rest: &str) -> (String, usize) {
-    let mut args: Vec<String> = Vec::with_capacity(usize::from(def.argc));
-    let mut consumed = 0usize;
-    let mut rem = rest;
+/// Environments laid out as a `tabular`.
+pub(crate) const TABLE_ENVIRONMENTS: &[&str] = &["tabular", "tabular*", "tabularx", "longtable"];
 
-    for idx in 0..def.argc {
-        if idx == 0
-            && let Some(default_val) = &def.default_opt
-        {
-            let lead = rem.len() - rem.trim_start().len();
-            let tr = &rem[lead..];
-            if tr.starts_with('[')
-                && let Some(end) = tr.find(']')
-            {
-                args.push(tr[1..end].to_owned());
-                consumed += lead + end + 1;
-                rem = &tr[end + 1..];
-                continue;
+/// Drops the width argument that `tabularx` and `tabular*` have before the column spec.
+pub(crate) fn table_content<'a>(name: &str, content: &'a str) -> &'a str {
+    let trimmed = content.trim_start();
+    match group_len(trimmed) {
+        Some(len) if matches!(name, "tabularx" | "tabular*") => {
+            let rest = trimmed[len..].trim_start();
+            // `[t]` between the width and the columns.
+            match rest.strip_prefix('[').and_then(|r| r.split_once(']')) {
+                Some((_, columns)) => columns,
+                None => rest,
             }
-            args.push(default_val.clone());
-            continue;
         }
-        let (arg, c) = take_braced_or_recover(rem);
-        args.push(arg);
-        consumed += c;
-        rem = rem.get(c..).unwrap_or("");
+        _ => content,
     }
-
-    let mut out = def.body.clone();
-    for (idx, val) in args.iter().enumerate() {
-        let placeholder = format!("#{}", idx + 1);
-        out = out.replace(&placeholder, val);
-    }
-    (out, consumed)
 }
 
-fn strip_environment(src: &str) -> Option<(&str, &str)> {
-    let (env_name, _, body, _) = strip_environment_with_opt(src)?;
-    Some((env_name, body))
+/// Length of the environment that `src` starts with, including nested ones of the same name.
+pub(crate) fn environment_len(src: &str) -> Option<usize> {
+    let name = src.strip_prefix("\\begin{")?.split_once('}')?.0;
+    let begin_tag = format!("\\begin{{{name}}}");
+    let end_tag = format!("\\end{{{name}}}");
+    let mut depth = 1usize;
+    let mut pos = begin_tag.len();
+    loop {
+        let end = pos + src.get(pos..)?.find(&end_tag)?;
+        depth += src[pos..end].matches(&begin_tag).count();
+        depth -= 1;
+        pos = end + end_tag.len();
+        if depth == 0 {
+            return Some(pos);
+        }
+    }
 }
 
-fn strip_environment_with_opt(src: &str) -> Option<(&str, Option<&str>, &str, usize)> {
+pub(crate) fn strip_environment_with_opt(src: &str) -> Option<(&str, Option<&str>, &str, usize)> {
     let after_begin = src.strip_prefix("\\begin{")?;
     let name_end = after_begin.find('}')?;
     let env_name = after_begin[..name_end].trim();
@@ -3169,11 +3168,11 @@ fn strip_environment_with_opt(src: &str) -> Option<(&str, Option<&str>, &str, us
     // Extract optional `[placement]` arg such as `\begin{figure}[htbp]`.
     if let Some(after_opt) = src.get(body_start..) {
         let tr = after_opt.trim_start();
-        if let Some(after_br) = tr.strip_prefix('[')
-            && let Some(close) = after_br.find(']')
+        if tr.starts_with('[')
+            && let Some(close) = find_option_end(tr)
         {
-            opt_arg = Some(&after_br[..close]);
-            body_start = src.len() - after_opt.len() + (after_opt.len() - tr.len()) + 1 + close + 1;
+            opt_arg = Some(&tr[1..close]);
+            body_start = src.len() - tr.len() + close + 1;
         }
     }
     let end_tag = format!("\\end{{{env_name}}}");
@@ -3195,6 +3194,15 @@ fn parse_tabular_col_specs(
     if cols.is_empty() {
         cols.push(TableColAlign::Left);
         vrules = vec![0, 0];
+    }
+    let share = 9_500 / u32::try_from(cols.len()).unwrap_or(u32::MAX).max(1);
+    for col in &mut cols {
+        if let TableColAlign::Paragraph {
+            width: TableDim::FracBp(width @ 0),
+        } = col
+        {
+            *width = share;
+        }
     }
     (cols, vrules)
 }
@@ -3243,6 +3251,14 @@ fn parse_col_spec_into(
                 vrules.push(0);
                 pos += 1;
             }
+            // `tabularx` column: an equal share of the width, set once all columns are known.
+            'X' => {
+                cols.push(TableColAlign::Paragraph {
+                    width: TableDim::FracBp(0),
+                });
+                vrules.push(0);
+                pos += 1;
+            }
             'p' | 'm' | 'b' => {
                 pos += 1;
                 let after = spec_str.get(pos..).unwrap_or("");
@@ -3253,7 +3269,7 @@ fn parse_col_spec_into(
                 vrules.push(0);
                 pos += consumed;
             }
-            '@' => {
+            '@' | '!' | '>' | '<' => {
                 pos += 1;
                 let after = spec_str.get(pos..).unwrap_or("");
                 let (_, consumed) = take_braced_or_recover(after);
@@ -3589,13 +3605,15 @@ fn extract_labels_in_str(src: &str) -> Vec<String> {
     out
 }
 
-fn extract_plain_text(atoms: &[InlineAtom]) -> String {
+pub(crate) fn extract_plain_text(atoms: &[InlineAtom]) -> String {
     let mut out = String::new();
     for a in atoms {
         match a {
             InlineAtom::Text { text, .. } => out.push_str(text),
             InlineAtom::Link { label, .. } => out.push_str(label),
-            InlineAtom::InlineMath { latex, .. } => out.push_str(latex),
+            InlineAtom::InlineMath { latex, .. } => {
+                out.push_str(&crate::math::math_to_plain(latex));
+            }
             _ => {}
         }
     }
@@ -3658,7 +3676,7 @@ fn parse_dimension_pt_with_em(raw: &str, base_font_size_pt: f32) -> Option<f64> 
     }
 }
 
-fn parse_table_dim(raw: &str, base_font_size_pt: f32) -> Option<TableDim> {
+pub(crate) fn parse_table_dim(raw: &str, base_font_size_pt: f32) -> Option<TableDim> {
     let r = raw.trim();
     if let Some(num) = r
         .strip_suffix("\\linewidth")

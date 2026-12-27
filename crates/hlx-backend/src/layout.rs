@@ -13,6 +13,7 @@ use crate::eval::{
     CiteKind, DisplayMathKind, DisplayMathRow, DocBlock, FloatKind, HashedParagraph, InlineAtom,
     ResolvedFigureImage, TableCell, TableColAlign, TableRow, TableRuleKind, TextStyle,
 };
+use crate::flow::LABEL_SEP_PT;
 use crate::font::{FontBytes, FontSlot, shape_text_run, space_glyph_id};
 use crate::math::{
     LaidOutMath, MathFontData, MathFontIds, SpanResolver, layout_math_node, parse_math,
@@ -103,6 +104,7 @@ impl ParagraphStyleKey {
             regular: self.regular_font,
             bold: self.bold_font,
             italic: self.italic_font,
+            mono: self.mono_font,
         }
     }
 }
@@ -247,6 +249,9 @@ pub(crate) fn layout_paragraph_memo(
     let mut unresolved_refs = Vec::new();
     let mut footnotes = Vec::new();
     let mut occ = 0u32;
+
+    // Left edge of a right-aligned list label.
+    let mut label_indent = 0.0f64;
 
     // Expand inline atoms into shaped Knuth–Plass tokens, tracking per-label dependencies!
     let mut tokens: Vec<KpToken> = Vec::new();
@@ -923,6 +928,47 @@ pub(crate) fn layout_paragraph_memo(
             InlineAtom::LineBreak => {
                 tokens.push(KpToken::ForcedBreak);
             }
+            InlineAtom::Fill => tokens.push(KpToken::Fill),
+            InlineAtom::LabelEnd { right_aligned } => {
+                let label_w: f64 = tokens
+                    .iter()
+                    .map(|token| match token {
+                        KpToken::InlineBox { width, .. } | KpToken::Glue { width, .. } => *width,
+                        KpToken::Fill | KpToken::ForcedBreak => 0.0,
+                    })
+                    .sum();
+                let hang = style.hanging_indent.to_pt();
+                let gap = if *right_aligned {
+                    label_indent = (hang - LABEL_SEP_PT - label_w).max(0.0);
+                    (hang - label_indent - label_w).max(LABEL_SEP_PT)
+                } else {
+                    LABEL_SEP_PT
+                };
+                tokens.push(KpToken::InlineBox {
+                    width: gap,
+                    items: Vec::new(),
+                    ascent: 0.0,
+                    descent: 0.0,
+                });
+            }
+            InlineAtom::Placeholder {
+                text,
+                style: ts,
+                span,
+            } => {
+                let font_id = style.regular_font;
+                let bytes = get_bytes(FontSlot::SerifRegular, font_id);
+                tokens.push(placeholder_box(
+                    text,
+                    ts,
+                    font_id,
+                    bytes.as_ref().map(|b| b.as_slice()),
+                    max_w,
+                    *span,
+                    style.struct_kind.to_struct_tag(),
+                    &mut occ,
+                ));
+            }
         }
     }
 
@@ -935,7 +981,7 @@ pub(crate) fn layout_paragraph_memo(
     }
 
     let line_h = style.line_height.to_pt();
-    let indent = style.indent.to_pt();
+    let indent = style.indent.to_pt() + label_indent;
     let hang = style.hanging_indent.to_pt();
     // Runs in one line mostly share a font, so remembering the last lookup is enough.
     let last_space = std::cell::Cell::new(None::<(FontId, u32)>);
@@ -978,7 +1024,7 @@ pub(crate) fn layout_paragraph_memo(
         keep_with_next,
         footnotes,
         unresolved_refs,
-        is_bib_list_item: hang > 0.0,
+        is_bib_list_item: prefix_label.is_some() && hang > 0.0,
     })
 }
 
@@ -999,12 +1045,14 @@ pub(crate) fn layout_inline_math_memo(
     let reg_bytes = world.font_bytes(font_ids.regular);
     let bold_bytes = world.font_bytes(font_ids.bold);
     let italic_bytes = world.font_bytes(font_ids.italic);
+    let mono_bytes = world.font_bytes(font_ids.mono);
     let fonts = MathFontData {
         ids: font_ids,
         math_bytes: math_bytes.as_ref().map_or(&[], |b| b.as_slice()),
         regular_bytes: reg_bytes.as_ref().map_or(&[], |b| b.as_slice()),
         bold_bytes: bold_bytes.as_ref().map_or(&[], |b| b.as_slice()),
         italic_bytes: italic_bytes.as_ref().map_or(&[], |b| b.as_slice()),
+        mono_bytes: mono_bytes.as_ref().map_or(&[], |b| b.as_slice()),
     };
 
     let mut occ = 0u32;
@@ -1038,6 +1086,7 @@ pub(crate) fn layout_math_block_memo(
     let reg_bytes = world.font_bytes(font_ids.regular);
     let bold_bytes = world.font_bytes(font_ids.bold);
     let italic_bytes = world.font_bytes(font_ids.italic);
+    let mono_bytes = world.font_bytes(font_ids.mono);
     let reg_slice = reg_bytes.as_ref().map_or(&[][..], |b| b.as_slice());
     let fonts = MathFontData {
         ids: font_ids,
@@ -1045,6 +1094,7 @@ pub(crate) fn layout_math_block_memo(
         regular_bytes: reg_slice,
         bold_bytes: bold_bytes.as_ref().map_or(&[], |b| b.as_slice()),
         italic_bytes: italic_bytes.as_ref().map_or(&[], |b| b.as_slice()),
+        mono_bytes: mono_bytes.as_ref().map_or(&[], |b| b.as_slice()),
     };
     let mut occ = 0u32;
 
@@ -2216,6 +2266,7 @@ pub(crate) fn layout_doc_block(
                 base_size_dp: (body_pt * 10.0).round() as u32,
                 line_height: PtQuant::from_pt(f64::from(body_pt) * 1.25),
                 indent: PtQuant::from_pt(14.0),
+                hanging_indent: PtQuant::from_pt(14.0),
                 ..base_style
             };
             let mut out = Vec::with_capacity(2);
@@ -2228,7 +2279,7 @@ pub(crate) fn layout_doc_block(
                 hits += 1;
             }
             out.push(tb);
-            let body_w = PtQuant::from_pt((max_width - 28.0).max(48.0));
+            let body_w = PtQuant::from_pt((max_width - 14.0).max(48.0));
             let (bb, m2) = crate::world::measure_memo_call(|| {
                 layout_paragraph_memo(body_para.clone(), body_w, body_st, None, tracked_world)
             });
@@ -2274,30 +2325,13 @@ pub(crate) fn layout_doc_block(
             }
             (vec![b], hits, misses)
         }
-        DocBlock::Paragraph { para } => {
-            let (b, did_miss) = crate::world::measure_memo_call(|| {
-                layout_paragraph_memo(para.clone(), mw, base_style, None, tracked_world)
-            });
-            if did_miss {
-                misses += 1;
-            } else {
-                hits += 1;
-            }
-            (vec![b], hits, misses)
-        }
-        DocBlock::Quote { para } => {
+        DocBlock::Paragraph { para, centered } => {
             let st = ParagraphStyleKey {
-                indent: PtQuant::from_pt(18.0),
+                centered: *centered,
                 ..base_style
             };
             let (b, did_miss) = crate::world::measure_memo_call(|| {
-                layout_paragraph_memo(
-                    para.clone(),
-                    PtQuant::from_pt((max_width - 36.0).max(72.0)),
-                    st,
-                    None,
-                    tracked_world,
-                )
+                layout_paragraph_memo(para.clone(), mw, st, None, tracked_world)
             });
             if did_miss {
                 misses += 1;
@@ -2306,32 +2340,32 @@ pub(crate) fn layout_doc_block(
             }
             (vec![b], hits, misses)
         }
-        DocBlock::List { ordered, items, .. } => {
-            let mut out = Vec::with_capacity(items.len());
-            let item_w = PtQuant::from_pt((max_width - 18.0).max(72.0));
+        DocBlock::ListItem { para, hang } => {
             let st = ParagraphStyleKey {
-                indent: PtQuant::from_pt(14.0),
+                hanging_indent: PtQuant::from_pt(*hang),
                 struct_kind: StructKindKey::ListItem,
                 ..base_style
             };
-            for (idx, item) in items.iter().enumerate() {
-                let prefix = if *ordered {
-                    format!("{}.", idx + 1)
-                } else {
-                    "•".to_owned()
-                };
-                let (b, did_miss) = crate::world::measure_memo_call(|| {
-                    layout_paragraph_memo(item.clone(), item_w, st, Some(prefix), tracked_world)
-                });
-                if did_miss {
-                    misses += 1;
-                } else {
-                    hits += 1;
-                }
-                out.push(b);
+            let (b, did_miss) = crate::world::measure_memo_call(|| {
+                layout_paragraph_memo(para.clone(), mw, st, None, tracked_world)
+            });
+            if did_miss {
+                misses += 1;
+            } else {
+                hits += 1;
             }
-            (out, hits, misses)
+            (vec![b], hits, misses)
         }
+        // Pagination places the inner block itself, so that it can move it sideways.
+        DocBlock::Inset { block, .. } => layout_doc_block(
+            block,
+            max_width,
+            text_width,
+            base_style,
+            toc_entries,
+            tracked_world,
+            raw_world,
+        ),
         DocBlock::DisplayMath {
             kind,
             alt_latex,
@@ -2584,6 +2618,8 @@ enum KpToken {
         stretch: f64,
         shrink: f64,
     },
+    /// Space that takes up what is left of the line.
+    Fill,
     ForcedBreak,
 }
 
@@ -2669,6 +2705,7 @@ fn knuth_plass_breaks(
                 stretch,
                 shrink,
             } => (*width, *stretch, *shrink),
+            KpToken::Fill => (0.0, 1.0e5, 0.0),
             KpToken::ForcedBreak => (0.0, 0.0, 0.0),
         };
         pref_w[i + 1] = pref_w[i] + dw;
@@ -2787,6 +2824,7 @@ fn greedy_breaks(
                 last_glue = Some(i);
                 line_w += width;
             }
+            KpToken::Fill => {}
             KpToken::ForcedBreak => {
                 breaks.push(i);
                 line_w = 0.0;
@@ -2828,6 +2866,7 @@ fn emit_lines_from_breaks(
         let mut content_w = 0.0f64;
         let mut max_asc = default_line_h * 0.72;
         let mut max_desc = default_line_h * 0.22;
+        let mut fills = 0u32;
         for tok in slice {
             match tok {
                 KpToken::InlineBox {
@@ -2841,15 +2880,17 @@ fn emit_lines_from_breaks(
                     max_desc = max_desc.max(*descent);
                 }
                 KpToken::Glue { width, .. } => content_w += width,
+                KpToken::Fill => fills += 1,
                 KpToken::ForcedBreak => {}
             }
         }
 
-        let start_x = if centered {
+        let start_x = if centered && fills == 0 {
             ((max_width - content_w) * 0.5).max(0.0)
         } else {
             indent
         };
+        let fill_w = (max_width - indent - content_w).max(0.0) / f64::from(fills.max(1));
         let baseline_y = max_asc;
         let line_h = (max_asc + max_desc).max(default_line_h);
 
@@ -2867,8 +2908,14 @@ fn emit_lines_from_breaks(
                     for it in box_items {
                         let mut cloned = it.clone();
                         shift_items(std::slice::from_mut(&mut cloned), x, baseline_y);
+                        // Pages are reused when their lines hash the same, so the hash has to cover
+                        // everything visible: position and style as well as text.
+                        lh.update(&PtQuant::from_pt(cloned.bbox.x).into_raw().to_le_bytes());
                         match &cloned.kind {
                             SceneKind::GlyphRun(run) => {
+                                lh.update(&run.font.0.to_le_bytes());
+                                lh.update(&run.font_size_pt.to_bits().to_le_bytes());
+                                lh.update(format!("{:?}", run.color).as_bytes());
                                 lh.update(&[u8::from(matches!(
                                     cloned.struct_tag,
                                     Some(StructTag::ListItem)
@@ -2916,6 +2963,7 @@ fn emit_lines_from_breaks(
                     x += width;
                     lh.update(b" ");
                 }
+                KpToken::Fill => x += fill_w,
                 KpToken::ForcedBreak => {}
             }
         }
@@ -3108,7 +3156,16 @@ fn push_text_tokens(
         let Some(ch) = rest.chars().next() else {
             break;
         };
-        if ch.is_whitespace() {
+        if let '\u{00A0}' | '\u{2009}' = ch {
+            // `~` and `\,`: space where a line cannot break.
+            tokens.push(KpToken::InlineBox {
+                width: if ch == '\u{00A0}' { sp_w } else { sp_w * 0.5 },
+                items: Vec::new(),
+                ascent: 0.0,
+                descent: 0.0,
+            });
+            pos += ch.len_utf8();
+        } else if ch.is_whitespace() {
             tokens.push(KpToken::Glue {
                 width: sp_w,
                 stretch: sp_w * 0.5,
@@ -3116,7 +3173,7 @@ fn push_text_tokens(
             });
             let ws_len = rest
                 .char_indices()
-                .take_while(|&(_, c)| c.is_whitespace())
+                .take_while(|&(_, c)| c.is_whitespace() && !matches!(c, '\u{00A0}' | '\u{2009}'))
                 .last()
                 .map_or(ch.len_utf8(), |(i, c)| i + c.len_utf8());
             pos += ws_len;
@@ -3219,6 +3276,68 @@ fn make_glyph_run_item(
             glyphs: shaped.glyphs,
         }),
     })
+}
+
+/// Framed note standing in for content that cannot be drawn.
+#[allow(clippy::too_many_arguments)]
+fn placeholder_box(
+    text: &str,
+    style: &TextStyle,
+    font_id: FontId,
+    font_bytes: Option<&[u8]>,
+    max_width: f64,
+    span: SpanId,
+    struct_tag: StructTag,
+    occ: &mut u32,
+) -> KpToken {
+    let size = style.size_pt();
+    let color = style.scene_color();
+    let text_w = shape_advance(font_bytes, size, text);
+    let height = f64::from(size) * 3.6;
+    let width = (text_w + 2.0 * f64::from(size)).max(120.0).min(max_width);
+    let mut items = Vec::new();
+    if let Ok(stroke) = StrokeStyle::solid(color, 0.6) {
+        let corner = |x, y| Point { x, y };
+        items.push(SceneItem {
+            id: ItemId::from_span(span, *occ),
+            bbox: Rect {
+                x: 0.0,
+                y: -height,
+                width,
+                height,
+            },
+            span,
+            struct_tag: Some(StructTag::Artifact),
+            kind: SceneKind::Path(PathItem {
+                commands: vec![
+                    PathCmd::MoveTo(corner(0.0, -height)),
+                    PathCmd::LineTo(corner(width, -height)),
+                    PathCmd::LineTo(corner(width, 0.0)),
+                    PathCmd::LineTo(corner(0.0, 0.0)),
+                    PathCmd::Close,
+                ],
+                fill: None,
+                stroke: Some(stroke),
+            }),
+        });
+        *occ = occ.saturating_add(1);
+    }
+    if let Some(mut label) = make_glyph_run_item(
+        font_id, font_bytes, size, color, text, span, struct_tag, occ,
+    ) {
+        shift_items(
+            std::slice::from_mut(&mut label),
+            ((width - text_w) * 0.5).max(0.0),
+            -height * 0.5 + f64::from(size) * 0.3,
+        );
+        items.push(label);
+    }
+    KpToken::InlineBox {
+        width,
+        items,
+        ascent: height + 2.0,
+        descent: 2.0,
+    }
 }
 
 fn make_underline_item(
