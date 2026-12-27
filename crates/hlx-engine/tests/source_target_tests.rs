@@ -149,8 +149,8 @@ fn text_click_selects_the_clicked_occurrence_of_a_word() {
     doc.assert_selects("cat", 0, "The cat", "cat");
     doc.assert_selects("cat", 1, "\\textbf", "cat");
     doc.assert_selects("cat", 2, "has a", "cat");
-    doc.assert_selects("didn't", 0, "The", "didn't");
-    doc.assert_selects("'tmove", 0, "The", "didn't");
+    doc.assert_selects("didn\u{2019}t", 0, "The", "didn't");
+    doc.assert_selects("\u{2019}tmove", 0, "The", "didn't");
     doc.assert_selects("%", 0, "50", "\\%");
     doc.assert_selects("quoted", 0, "and 50", "quoted");
     doc.assert_selects("words", 0, "and 50", "words");
@@ -214,7 +214,7 @@ fn generated_text_selects_the_command_that_draws_it() {
     doc.assert_selects("example", 0, "Before", "\\eg");
     doc.assert_selects("after", 0, "Before", "after");
     doc.assert_selects("1;", 0, "see", "\\ref{sec:a}");
-    doc.assert_selects("Rand", 0, "\\in", "\\R");
+    doc.assert_selects("ℝand", 0, "\\in", "\\R");
     doc.assert_selects("print", 0, "\\footnote", "print");
     doc.assert_selects("\u{2022}pears", 0, "apples", "\\item");
 }
@@ -305,4 +305,23 @@ fn cursor_on_markup_highlights_its_line() {
         areas,
         doc.engine.forward_sync(doc.file_id, source_line, col)
     );
+}
+
+#[test]
+fn clicks_in_theorems_nested_lists_and_accented_text_select_their_word() {
+    let doc = open(
+        "\\newtheorem{theorem}{Theorem}\n\\newcommand{\\norm}[1]{\\lVert #1 \\rVert}",
+        "\\begin{theorem}[Euler] Every graph has colours.\\end{theorem}\n\n\
+         \\begin{enumerate}\n\\item outer\n\\begin{itemize}\n\\item nested pear\n\\end{itemize}\n\
+         \\end{enumerate}\n\nA caf\\'e near $\\norm{v}$ closes --- early.",
+    );
+    doc.assert_selects("graph", 0, "Every", "graph");
+    doc.assert_selects("nested", 0, "\\begin{itemize}", "nested");
+    doc.assert_selects("pear", 0, "nested", "pear");
+    doc.assert_selects("near", 0, "A caf", "near");
+    doc.assert_selects("closes", 0, "$", "closes");
+    doc.assert_selects("early", 0, "---", "early");
+    let cafe = doc.click("caf", 0);
+    let text = &doc.source[cafe.hit.location.byte_offset..cafe.end.byte_offset];
+    assert!(text.starts_with("caf"), "{text}");
 }

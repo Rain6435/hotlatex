@@ -16,15 +16,22 @@ mod diagnostics;
 mod editor_catalog_tests;
 mod error;
 mod eval;
+mod flow;
 mod font;
 mod image;
 mod layout;
+mod macros;
 mod math;
 mod paginate;
 mod parser;
-#[cfg(not(all(feature = "tree-sitter-parser", not(target_arch = "wasm32"))))]
+// With tree-sitter, only the bodies of environments go through this parser.
+#[cfg_attr(
+    all(feature = "tree-sitter-parser", not(target_arch = "wasm32")),
+    allow(dead_code)
+)]
 mod parser_pure;
 mod rust_backend;
+mod text;
 mod world;
 
 pub use crate::backend::{CancelToken, CompileMetrics, CompileOutput, CompilerBackend};

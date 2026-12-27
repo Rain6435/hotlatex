@@ -502,6 +502,7 @@ fn diag_code_key(code: DiagnosticCode) -> u8 {
         DiagnosticCode::InvalidUtf8 => 9,
         DiagnosticCode::LayoutWarning => 10,
         DiagnosticCode::OverfullVBox => 11,
+        DiagnosticCode::Unsupported => 12,
     }
 }
 
@@ -799,6 +800,13 @@ impl<'a> ParserCursor<'a> {
                         children.push(self.parse_inline_math_paren(enclosing_envs));
                     } else if rest.starts_with("\\[") {
                         children.push(self.parse_display_math_bracket(enclosing_envs));
+                    } else if let Some((_, len)) = rest
+                        .strip_prefix("\\verb")
+                        .and_then(crate::text::verb_argument)
+                    {
+                        let end = self.pos + "\\verb".len() + len;
+                        children.push(CstNode::leaf(CstNodeKind::Text, self.pos, end));
+                        self.pos = end;
                     } else if rest.starts_with("\\\\") {
                         children.push(CstNode::leaf(CstNodeKind::RowSep, self.pos, self.pos + 2));
                         self.pos += 2;
@@ -1396,6 +1404,13 @@ impl<'a> ParserCursor<'a> {
                     } else if let Some((nested_name, _)) = match_env_tag(cur, "\\begin") {
                         children.push(self.parse_environment(nested_name, &inner_stack));
                         self.hit_boundary = false;
+                    } else if let Some((_, len)) = cur
+                        .strip_prefix("\\verb")
+                        .and_then(crate::text::verb_argument)
+                    {
+                        let end = self.pos + "\\verb".len() + len;
+                        children.push(CstNode::leaf(CstNodeKind::Text, self.pos, end));
+                        self.pos = end;
                     } else if cur.starts_with("\\\\") {
                         children.push(CstNode::leaf(CstNodeKind::RowSep, self.pos, self.pos + 2));
                         self.pos += 2;
@@ -1598,7 +1613,9 @@ impl<'a> ParserCursor<'a> {
                     ));
                     self.pos += len;
                 }
-                self.skip_inline_ws();
+                while matches!(self.peek_byte(), Some(b'#' | b'0'..=b'9' | b' ' | b'\t')) {
+                    self.pos += 1;
+                }
                 if self.peek_byte() == Some(b'{') {
                     let (cg, _) = self.parse_curly_group(enclosing_envs, true);
                     children.push(cg);
@@ -1735,6 +1752,13 @@ impl<'a> ParserCursor<'a> {
                         if self.hit_boundary {
                             break;
                         }
+                    } else if let Some((_, len)) = rest
+                        .strip_prefix("\\verb")
+                        .and_then(crate::text::verb_argument)
+                    {
+                        let end = self.pos + "\\verb".len() + len;
+                        children.push(CstNode::leaf(CstNodeKind::Text, self.pos, end));
+                        self.pos = end;
                     } else if rest.starts_with("\\\\") {
                         children.push(CstNode::leaf(CstNodeKind::RowSep, self.pos, self.pos + 2));
                         self.pos += 2;
