@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Built-in backend (also used by the web editor)
+
+- **Lists and theorems:** nested, numbered and description lists, `\newtheorem` headings and counters, and proofs.
+- **Text and macros:** accent commands, dashes, quotes, small caps, and your own commands and environments in text and math.
+- **Undrawn content:** TikZ pictures, algorithms and images outside a figure show a labelled box instead of their source text.
+- **Warnings:** content that is left out or simplified is reported, including unknown math commands and characters with no glyph.
+
 ## v0.2.0
 
 The C header `include/hotlatex.h` is unchanged since v0.1.0.
@@ -9,9 +18,6 @@ The C header `include/hotlatex.h` is unchanged since v0.1.0.
 - **Math:** matrices, `cases`, stretchy delimiters, limits on big operators, accents, and aligned equations with numbering.
 - **Citations:** `.bib` files, `\cite`, `\citep`, `\citet` and a reference list in the `plain`, `unsrt`, `abbrv` and `alpha` styles.
 - **Layout:** two-column documents, floating figures and tables, and `booktabs` tables with multi-column cells.
-- **Lists and theorems:** nested, numbered and description lists, `\newtheorem` headings and counters, and proofs.
-- **Text and macros:** accent commands, dashes, quotes, small caps, and your own commands and environments in text and math.
-- **Warnings:** content that is left out or simplified is reported, including unknown math commands and characters with no glyph.
 - `\newline` now breaks the line.
 
 ### TeX backend (Linux and macOS)
@@ -30,9 +36,11 @@ The C header `include/hotlatex.h` is unchanged since v0.1.0.
 
 Built-in backend:
 
-- TikZ pictures, algorithms and images outside a figure are not drawn. A labelled box takes their place, with a warning.
-- A `minipage` is set below the text before it, not beside it, with a warning.
-- The built-in fonts lack Fraktur letters and a few symbols such as `\aleph`; each one gives a warning.
+- A list nested inside another list is flattened into the outer one.
+- `description` lists print their labels as plain text.
+- Theorem-like environments print their text without a heading or number, and `proof` has no heading.
+- Text accents written as commands, such as `\'e` or `\c{c}`, lose the accent, and `\ss` and `\o` print nothing. Accented characters typed directly, such as `é`, work.
+- TikZ pictures are not drawn; their source text appears in the page instead.
 - Packages it doesn't know are ignored with a warning, so many journal templates need the TeX backend.
 
 TeX backend:
