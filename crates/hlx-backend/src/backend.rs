@@ -1,7 +1,8 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use hlx_scene::{DocumentScene, PageScene, ResourceRegistry};
+use hlx_scene::{ContentHash, DocumentScene, PageScene, ResourceRegistry};
 use hlx_span::{LineIndex, SpanTable};
 use hlx_vfs::{EditSummary, FileId, Vfs};
 use serde::{Deserialize, Serialize};
@@ -94,6 +95,9 @@ pub struct CompileOutput {
     pub updated_pages: Vec<u32>,
     /// Shared resource registry referenced by items inside `document` and `pages`.
     pub resources: Arc<ResourceRegistry>,
+    /// OpenType bytes to embed for fonts in `resources`, keyed by content hash. Fonts that are
+    /// built in or mounted in the project may be missing here.
+    pub font_data: BTreeMap<ContentHash, Arc<[u8]>>,
     /// Diagnostics collected across parsing, macro expansion, and layout.
     pub diagnostics: Vec<Diagnostic>,
     /// `true` when cross-references, TOC entries, and pagination reached a fixed point.

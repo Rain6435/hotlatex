@@ -16,6 +16,7 @@ mod channel;
 #[cfg(unix)]
 mod coordinator;
 mod error;
+mod fonts;
 mod graphics;
 pub mod launcher;
 mod log_parser;

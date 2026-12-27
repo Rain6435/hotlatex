@@ -303,7 +303,23 @@ impl SnapshotCoordinator {
         Ok(())
     }
 
+    /// Bytes of the fonts that the current resources refer to.
+    fn embeddable_fonts(&self) -> BTreeMap<ContentHash, Arc<[u8]>> {
+        let data = self.asset_resolver.font_data();
+        self.resources
+            .fonts()
+            .filter_map(|font| {
+                let bytes = data.get(&font.content_hash)?;
+                Some((font.content_hash, Arc::clone(bytes)))
+            })
+            .collect()
+    }
+
     pub(crate) fn notify_vfs_change(&mut self, changed_files: &[FileId], vfs: &Vfs) {
+        let is_font = |&fid: &FileId| vfs.path(fid).is_ok_and(is_font_path);
+        if changed_files.iter().any(is_font) {
+            self.asset_resolver.forget_fonts();
+        }
         for &fid in changed_files {
             self.pending_changed_files.insert(fid);
             if let Ok(resolved) = vfs.read(fid) {
@@ -554,6 +570,7 @@ impl SnapshotCoordinator {
             },
             pages: output_pages,
             updated_pages,
+            font_data: self.embeddable_fonts(),
             resources: resources_arc,
             diagnostics,
             converged: !stopped_early && !has_fatal_error && aux_converged,
@@ -1682,6 +1699,16 @@ impl SnapshotCoordinator {
 enum LoopControl {
     Continue,
     Done(i32),
+}
+
+/// Whether `path` names a file that [`crate::fonts`] reads.
+fn is_font_path(path: &str) -> bool {
+    let extension = path.rsplit('.').next().unwrap_or_default();
+    [
+        "otf", "ttf", "ttc", "otc", "tfm", "vf", "pfb", "pfa", "enc", "map",
+    ]
+    .iter()
+    .any(|known| extension.eq_ignore_ascii_case(known))
 }
 
 fn first_diff_offset(a: &[u8], b: &[u8]) -> Option<usize> {

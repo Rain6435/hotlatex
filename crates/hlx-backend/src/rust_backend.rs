@@ -554,6 +554,7 @@ impl RustIncrementalBackend {
         metrics.finalize_hit_rate();
 
         Ok(CompileOutput {
+            font_data: BTreeMap::new(),
             document,
             pages: final_pages,
             updated_pages,

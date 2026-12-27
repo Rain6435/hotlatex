@@ -823,6 +823,7 @@ dependencies = [
  "hlx-vfs",
  "libc",
  "pdf-writer",
+ "read-fonts 0.47.0",
  "serde",
  "thiserror",
  "ttf-parser",

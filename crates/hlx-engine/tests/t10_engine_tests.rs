@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -14,8 +15,8 @@ use hlx_engine::{
 };
 use hlx_pdf_inc::verify_xref_chain;
 use hlx_scene::{
-    Color, DocumentScene, PageScene, Point, Rect, ResourceRegistry, SceneItem, SceneKind, Size,
-    SpanId, StructTag,
+    Color, ContentHash, DocumentScene, FontDescriptor, FontStyle, GlyphRun, PageScene, Point,
+    PositionedGlyph, Rect, ResourceRegistry, SceneItem, SceneKind, Size, SpanId, StructTag,
 };
 use hlx_span::{ByteRange, LineIndex, SpanTable};
 use hlx_vfs::{FileId, Vfs};
@@ -774,6 +775,7 @@ impl FailingMockBackend {
         let page_arc = Arc::new(page.clone());
         let doc = DocumentScene::new(vec![page], resources.clone()).unwrap();
         CompileOutput {
+            font_data: BTreeMap::new(),
             document: doc,
             pages: vec![page_arc],
             updated_pages: vec![0],
@@ -810,6 +812,7 @@ impl CompilerBackend for FailingMockBackend {
         match self.fail_mode.load(Ordering::SeqCst) {
             1 => Err(BackendError::BackendFailure("simulated fatal error".into())),
             2 => Ok(CompileOutput {
+                font_data: BTreeMap::new(),
                 document: DocumentScene::empty(),
                 pages: Vec::new(),
                 updated_pages: Vec::new(),
@@ -1018,4 +1021,121 @@ Inline math symbols render cleanly too: $\\alpha + \\beta = \\gamma$.
             );
         }
     }
+}
+
+/// Sets one glyph in a font that only [`CompileOutput::font_data`] provides. Each change to the
+/// project switches to another font.
+struct OwnFontBackend {
+    padding: usize,
+}
+
+impl CompilerBackend for OwnFontBackend {
+    fn open_root(&mut self, _root_file: FileId, _vfs: &Vfs) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    fn notify_vfs_change(&mut self, _changed_files: &[FileId], _vfs: &Vfs) {
+        self.padding += 4;
+    }
+
+    fn compile_viewport(
+        &mut self,
+        _vfs: &Vfs,
+        _viewport_page: u32,
+        _cancel: &CancelToken,
+    ) -> Result<CompileOutput, BackendError> {
+        // Trailing bytes don't change the font, but they give it a hash the engine doesn't know.
+        let mut font =
+            hlx_backend::builtin_font_bytes(hlx_backend::FontSlot::SerifRegular).to_vec();
+        font.resize(font.len() + self.padding, 0);
+        let content_hash = ContentHash::hash_bytes(&font);
+
+        let mut resources = ResourceRegistry::new();
+        let font_id = resources
+            .register_font(FontDescriptor {
+                family_name: "Own".to_owned(),
+                postscript_name: "Own-Regular".to_owned(),
+                style: FontStyle::Normal,
+                weight: 400,
+                content_hash,
+                units_per_em: 1000,
+            })
+            .unwrap();
+        let run = GlyphRun {
+            font: font_id,
+            font_size_pt: 40.0,
+            color: Color::BLACK,
+            origin: Point::new(72.0, 112.0).unwrap(),
+            glyphs: vec![PositionedGlyph {
+                glyph_id: 40,
+                x_advance: 30.0,
+                x_offset: 0.0,
+                y_offset: 0.0,
+                unicode_cluster: "x".to_owned(),
+            }],
+        };
+        let item = SceneItem::new(
+            hlx_scene::ItemId::from_raw(1),
+            Rect::new(72.0, 72.0, 40.0, 40.0).unwrap(),
+            SpanId::DETACHED,
+            None,
+            SceneKind::GlyphRun(run),
+        )
+        .unwrap();
+        let page = PageScene::new(0, Size::US_LETTER, vec![item], &resources).unwrap();
+        Ok(CompileOutput {
+            font_data: BTreeMap::from([(content_hash, Arc::from(font))]),
+            document: DocumentScene::new(vec![page.clone()], resources.clone()).unwrap(),
+            pages: vec![Arc::new(page)],
+            updated_pages: vec![0],
+            resources: Arc::new(resources),
+            diagnostics: Vec::new(),
+            converged: true,
+            metrics: CompileMetrics::default(),
+        })
+    }
+
+    fn converge_background(
+        &mut self,
+        vfs: &Vfs,
+        cancel: &CancelToken,
+    ) -> Result<CompileOutput, BackendError> {
+        self.compile_viewport(vfs, 0, cancel)
+    }
+
+    fn span_table(&self, _file_id: FileId) -> Option<SpanTable> {
+        None
+    }
+
+    fn line_index(&self, _file_id: FileId) -> Option<LineIndex> {
+        None
+    }
+}
+
+#[test]
+fn fonts_loaded_by_the_backend_reach_the_pdf() {
+    let mut engine = HotLatexEngine::with_backend(
+        EngineConfig::default(),
+        Box::new(OwnFontBackend { padding: 4 }),
+    )
+    .unwrap();
+    let root = engine.mount_file("main.tex", b"x".to_vec()).unwrap();
+    engine.open_root("main.tex").unwrap();
+
+    let dark_pixels = |pdf: &[u8]| {
+        let mut renderer =
+            hlx_render::IncrementalPdfRenderer::new(hlx_render::RenderConfig::default()).unwrap();
+        renderer.load_pdf(Arc::from(pdf)).unwrap();
+        count_dark_text_pixels(&renderer.render_page(0, 144.0).unwrap().pixels)
+    };
+    assert_qpdf_check(engine.current_pdf_bytes(), "own_font_open");
+    assert!(dark_pixels(engine.current_pdf_bytes()) > 100);
+
+    // The edit brings a font that the engine has not seen yet.
+    let revision = engine.current_pdf_bytes().len();
+    engine.apply_edit(root, 0..1, "y").unwrap();
+    while engine.step_sync().unwrap() {}
+    assert!(engine.current_pdf_bytes().len() > revision);
+    assert_qpdf_check(engine.current_pdf_bytes(), "own_font_edit");
+    assert!(dark_pixels(engine.current_pdf_bytes()) > 100);
 }

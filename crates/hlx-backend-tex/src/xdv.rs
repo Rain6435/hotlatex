@@ -4,6 +4,7 @@
 //! opcode without waiting for `POST` (`248`) or EOF.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use hlx_scene::{
     Color, ContentHash, FillRule, FillStyle, FontDescriptor, FontId, FontStyle, GlyphRun,
@@ -14,6 +15,7 @@ use hlx_vfs::Vfs;
 
 use crate::asset_resolver::TexAssetResolver;
 use crate::error::TexBridgeError;
+use crate::fonts::{OutlineFont, TexFont, TexFontShape, VfCommand, VirtualShape, scale_dimension};
 use crate::graphics::{PageGraphics, XdvWarning, scene_matrix};
 use crate::media::probe_media;
 use crate::specials::{
@@ -43,10 +45,27 @@ pub const XDV_FLAG_EMBOLDEN: u16 = 0x1000;
 /// Metadata cached per DVI/XDV font number.
 #[derive(Debug, Clone)]
 struct FontDef {
-    font_id: FontId,
+    face: FontFace,
+    /// Size in DVI units.
+    size_dvi: i32,
     size_pt: f32,
     color: Option<Color>,
 }
+
+/// Where the glyphs of a font come from.
+#[derive(Debug, Clone)]
+enum FontFace {
+    /// Only the name is known, because the translator runs without a resolver.
+    Named(FontId),
+    Native(FontId, Arc<OutlineFont>),
+    Tex(Arc<TexFont>),
+}
+
+/// Virtual font characters may use other virtual fonts; deeper nesting than this is a cycle.
+const MAX_VIRTUAL_DEPTH: usize = 8;
+
+/// Approximate height above and depth below the baseline of ordinary text, in em.
+const TEXT_EXTENT: (f64, f64) = (0.8, 0.2);
 
 /// Graphics/position register state saved by `PUSH` (`141`) and restored by `POP` (`142`).
 #[derive(Debug, Clone, Copy, Default)]
@@ -303,11 +322,11 @@ impl XdvTranslator {
     fn ensure_active_font(
         &mut self,
         resources: &mut ResourceRegistry,
-    ) -> Result<(FontId, f32), TexBridgeError> {
+    ) -> Result<FontDef, TexBridgeError> {
         if let Some(fnum) = self.current_font
             && let Some(def) = self.fonts.get(&fnum)
         {
-            return Ok((def.font_id, def.size_pt));
+            return Ok(def.clone());
         }
         let desc = FontDescriptor {
             family_name: "Default".to_owned(),
@@ -317,17 +336,15 @@ impl XdvTranslator {
             content_hash: ContentHash::hash_bytes(b"hlx-xdv-default-font"),
             units_per_em: 1000,
         };
-        let font_id = resources.register_font(desc)?;
-        self.fonts.insert(
-            0,
-            FontDef {
-                font_id,
-                size_pt: 10.0,
-                color: None,
-            },
-        );
+        let def = FontDef {
+            face: FontFace::Named(resources.register_font(desc)?),
+            size_dvi: (10.0 / self.dvi_to_pt).round() as i32,
+            size_pt: 10.0,
+            color: None,
+        };
+        self.fonts.insert(0, def.clone());
         self.current_font = Some(0);
-        Ok((font_id, 10.0))
+        Ok(def)
     }
 
     /// Absolute page position of DVI coordinates `(h, v)`.
@@ -381,44 +398,7 @@ impl XdvTranslator {
                 else {
                     return Ok(StepOutcome::NeedMore);
                 };
-                if width_dvi > 0 && height_dvi > 0 {
-                    let origin = self.scene_cursor();
-                    let w_pt = (f64::from(width_dvi)) * self.dvi_to_pt;
-                    let h_pt = (f64::from(height_dvi)) * self.dvi_to_pt;
-                    let rect = Rect::new(
-                        canonicalize_zero(origin.x),
-                        canonicalize_zero(origin.y - h_pt),
-                        canonicalize_zero(w_pt),
-                        canonicalize_zero(h_pt),
-                    )?;
-                    let path = PathItem {
-                        commands: vec![
-                            PathCmd::MoveTo(Point {
-                                x: rect.x,
-                                y: rect.y,
-                            }),
-                            PathCmd::LineTo(Point {
-                                x: rect.max_x(),
-                                y: rect.y,
-                            }),
-                            PathCmd::LineTo(Point {
-                                x: rect.max_x(),
-                                y: rect.max_y(),
-                            }),
-                            PathCmd::LineTo(Point {
-                                x: rect.x,
-                                y: rect.max_y(),
-                            }),
-                            PathCmd::Close,
-                        ],
-                        fill: Some(FillStyle {
-                            color: self.gfx.fill_color(),
-                            rule: FillRule::NonZero,
-                        }),
-                        stroke: None,
-                    };
-                    self.gfx.push(rect, SceneKind::Path(path));
-                }
+                self.emit_rule(height_dvi, width_dvi)?;
                 if advance {
                     self.regs.h = self.regs.h.saturating_add(i64::from(width_dvi));
                 }
@@ -596,20 +576,14 @@ impl XdvTranslator {
                     return Ok(StepOutcome::NeedMore);
                 };
                 let full_name = String::from_utf8_lossy(raw_name).into_owned();
-                let size_pt = ((f64::from(scale)) * self.dvi_to_pt).max(0.1) as f32;
-                let desc = FontDescriptor {
-                    family_name: full_name.clone(),
-                    postscript_name: full_name.clone(),
-                    style: infer_font_style(&full_name),
-                    weight: infer_font_weight(&full_name),
-                    content_hash: ContentHash::hash_bytes(full_name.as_bytes()),
-                    units_per_em: 1000,
-                };
-                let font_id = resources.register_font(desc)?;
+                let size_dvi = i32::try_from(scale).unwrap_or(i32::MAX);
+                let size_pt = (f64::from(size_dvi) * self.dvi_to_pt).max(0.1) as f32;
+                let face = self.load_tex_font(&full_name, resources, vfs, resolver)?;
                 self.fonts.insert(
                     fnum,
                     FontDef {
-                        font_id,
+                        face,
+                        size_dvi,
                         size_pt,
                         color: None,
                     },
@@ -664,7 +638,7 @@ impl XdvTranslator {
             // XDV_PIC_FILE (251)
             251 => self.parse_xdv_pic_file(resources, vfs, resolver),
             // XDV_DEFINE_NATIVE_FONT (252)
-            252 => self.parse_xdv_native_font(resources, vfs),
+            252 => self.parse_xdv_native_font(resources, vfs, resolver),
             // XDV_GLYPH_ARRAY (253)
             253 => self.parse_xdv_glyph_array(resources),
             // XDV_GLYPH_STRING (v5) / XDV_TEXT_AND_GLYPHS (v6/v7) (254)
@@ -686,44 +660,228 @@ impl XdvTranslator {
         }
     }
 
+    /// Loads the TeX font `name`; without a resolver only its name is recorded.
+    fn load_tex_font(
+        &mut self,
+        name: &str,
+        resources: &mut ResourceRegistry,
+        vfs: Option<&Vfs>,
+        resolver: Option<&mut TexAssetResolver>,
+    ) -> Result<FontFace, TexBridgeError> {
+        if let Some(vfs) = vfs
+            && let Some(resolver) = resolver
+        {
+            if let Some(loaded) = resolver.load_tex_font(name, vfs) {
+                if let Some(warning) = loaded.warning {
+                    self.gfx.warn(warning);
+                }
+                return Ok(FontFace::Tex(loaded.font));
+            }
+            self.gfx.warn(format!(
+                "metrics of font `{name}` were not found; its text is misplaced"
+            ));
+            let loaded = resolver.load_native_font(name, 0, vfs);
+            let font_id = resources.register_font(loaded.font.descriptor.clone())?;
+            return Ok(FontFace::Named(font_id));
+        }
+        let desc = FontDescriptor {
+            family_name: name.to_owned(),
+            postscript_name: name.to_owned(),
+            style: infer_font_style(name),
+            weight: infer_font_weight(name),
+            content_hash: ContentHash::hash_bytes(name.as_bytes()),
+            units_per_em: 1000,
+        };
+        Ok(FontFace::Named(resources.register_font(desc)?))
+    }
+
+    /// Draws a filled rectangle whose lower-left corner is at the cursor.
+    fn emit_rule(&mut self, height_dvi: i32, width_dvi: i32) -> Result<(), TexBridgeError> {
+        if width_dvi <= 0 || height_dvi <= 0 {
+            return Ok(());
+        }
+        let origin = self.scene_cursor();
+        let w_pt = (f64::from(width_dvi)) * self.dvi_to_pt;
+        let h_pt = (f64::from(height_dvi)) * self.dvi_to_pt;
+        let rect = Rect::new(
+            canonicalize_zero(origin.x),
+            canonicalize_zero(origin.y - h_pt),
+            canonicalize_zero(w_pt),
+            canonicalize_zero(h_pt),
+        )?;
+        let path = PathItem {
+            commands: vec![
+                PathCmd::MoveTo(Point {
+                    x: rect.x,
+                    y: rect.y,
+                }),
+                PathCmd::LineTo(Point {
+                    x: rect.max_x(),
+                    y: rect.y,
+                }),
+                PathCmd::LineTo(Point {
+                    x: rect.max_x(),
+                    y: rect.max_y(),
+                }),
+                PathCmd::LineTo(Point {
+                    x: rect.x,
+                    y: rect.max_y(),
+                }),
+                PathCmd::Close,
+            ],
+            fill: Some(FillStyle {
+                color: self.gfx.fill_color(),
+                rule: FillRule::NonZero,
+            }),
+            stroke: None,
+        };
+        self.gfx.push(rect, SceneKind::Path(path));
+        Ok(())
+    }
+
     fn emit_single_char(
         &mut self,
         ch: u32,
         advance: bool,
         resources: &mut ResourceRegistry,
     ) -> Result<(), TexBridgeError> {
-        let (font_id, size_pt) = self.ensure_active_font(resources)?;
-        let adv_pt = size_pt * 0.5;
-        let origin = self.scene_cursor();
-        let color = self.active_font_color();
-        let unicode_cluster = char::from_u32(ch)
-            .map(|c| c.to_string())
-            .unwrap_or_default();
-        let glyph = PositionedGlyph {
-            glyph_id: ch,
-            x_advance: adv_pt,
-            x_offset: 0.0,
-            y_offset: 0.0,
-            unicode_cluster,
+        let def = self.ensure_active_font(resources)?;
+        let advance_dvi = match &def.face {
+            FontFace::Tex(font) => {
+                self.draw_tex_char(font, def.size_dvi, ch, resources, 0)?;
+                font.advance(ch, def.size_dvi)
+            }
+            FontFace::Named(font_id) | FontFace::Native(font_id, _) => {
+                let advance_dvi = def.size_dvi / 2;
+                let text = char::from_u32(ch).map(String::from).unwrap_or_default();
+                self.push_char(*font_id, None, ch, text, def.size_dvi, advance_dvi)?;
+                advance_dvi
+            }
         };
+        if advance {
+            self.regs.h = self.regs.h.saturating_add(i64::from(advance_dvi));
+        }
+        Ok(())
+    }
+
+    /// Draws character `code` of a TeX font at the cursor without moving it.
+    fn draw_tex_char(
+        &mut self,
+        font: &TexFont,
+        size_dvi: i32,
+        code: u32,
+        resources: &mut ResourceRegistry,
+        depth: usize,
+    ) -> Result<(), TexBridgeError> {
+        match &font.shape {
+            TexFontShape::Outline { font: face, glyphs } => {
+                let glyph = glyphs.get(code as usize).cloned().unwrap_or_default();
+                let font_id = resources.register_font(face.descriptor.clone())?;
+                let advance_dvi = font.advance(code, size_dvi);
+                let gid = u32::from(glyph.glyph);
+                self.push_char(font_id, Some(face), gid, glyph.text, size_dvi, advance_dvi)
+            }
+            TexFontShape::Virtual(shape) => {
+                if depth >= MAX_VIRTUAL_DEPTH {
+                    self.gfx
+                        .warn("virtual fonts are nested too deeply".to_owned());
+                    return Ok(());
+                }
+                let saved = self.regs;
+                let result = self.draw_virtual_char(shape, size_dvi, code, resources, depth);
+                self.regs = saved;
+                result
+            }
+        }
+    }
+
+    fn draw_virtual_char(
+        &mut self,
+        shape: &VirtualShape,
+        size_dvi: i32,
+        code: u32,
+        resources: &mut ResourceRegistry,
+        depth: usize,
+    ) -> Result<(), TexBridgeError> {
+        let mut part = shape.default_part();
+        let mut stack = Vec::new();
+        for command in shape.commands(code) {
+            match command {
+                VfCommand::Char { code, advance } => {
+                    let Some((font, scale)) = part.and_then(|number| shape.parts.get(&number))
+                    else {
+                        continue;
+                    };
+                    let size = scale_dimension(*scale, size_dvi);
+                    self.draw_tex_char(font, size, code, resources, depth + 1)?;
+                    if advance {
+                        self.regs.h += i64::from(font.advance(code, size));
+                    }
+                }
+                VfCommand::Rule {
+                    height,
+                    width,
+                    advance,
+                } => {
+                    let width = scale_dimension(width, size_dvi);
+                    self.emit_rule(scale_dimension(height, size_dvi), width)?;
+                    if advance {
+                        self.regs.h += i64::from(width);
+                    }
+                }
+                VfCommand::Push => stack.push(self.regs),
+                VfCommand::Pop => {
+                    if let Some(saved) = stack.pop() {
+                        self.regs = saved;
+                    }
+                }
+                VfCommand::Move { right, down } => {
+                    self.regs.h += i64::from(scale_dimension(right, size_dvi));
+                    self.regs.v += i64::from(scale_dimension(down, size_dvi));
+                }
+                VfCommand::Font(number) => part = Some(number),
+                VfCommand::Special(special) => {
+                    self.handle_special(&special, resources, None, None)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds a run with a single glyph at the cursor.
+    fn push_char(
+        &mut self,
+        font: FontId,
+        face: Option<&OutlineFont>,
+        glyph_id: u32,
+        unicode_cluster: String,
+        size_dvi: i32,
+        advance_dvi: i32,
+    ) -> Result<(), TexBridgeError> {
+        let size_pt = (f64::from(size_dvi) * self.dvi_to_pt).max(0.1);
+        let advance_pt = f64::from(advance_dvi) * self.dvi_to_pt;
+        let origin = self.scene_cursor();
+        let (above, below) = glyph_extent(face, glyph_id);
         let bbox = Rect::new(
             canonicalize_zero(origin.x),
-            canonicalize_zero(origin.y - f64::from(size_pt) * 0.8),
-            canonicalize_zero(f64::from(adv_pt.max(0.0))),
-            canonicalize_zero(f64::from(size_pt)),
+            canonicalize_zero(origin.y - size_pt * above),
+            canonicalize_zero(advance_pt.max(0.0)),
+            canonicalize_zero(size_pt * (above + below)),
         )?;
         let run = GlyphRun {
-            font: font_id,
-            font_size_pt: size_pt,
-            color,
+            font,
+            font_size_pt: size_pt as f32,
+            color: self.active_font_color(),
             origin,
-            glyphs: vec![glyph],
+            glyphs: vec![PositionedGlyph {
+                glyph_id,
+                x_advance: advance_pt as f32,
+                x_offset: 0.0,
+                y_offset: 0.0,
+                unicode_cluster,
+            }],
         };
         self.gfx.push(bbox, SceneKind::GlyphRun(run));
-        if advance {
-            let adv_dvi = (f64::from(adv_pt) / self.dvi_to_pt).round() as i64;
-            self.regs.h = self.regs.h.saturating_add(adv_dvi);
-        }
         Ok(())
     }
 
@@ -769,6 +927,7 @@ impl XdvTranslator {
         &mut self,
         resources: &mut ResourceRegistry,
         vfs: Option<&Vfs>,
+        resolver: Option<&mut TexAssetResolver>,
     ) -> Result<StepOutcome, TexBridgeError> {
         // Header: font_num(4), size(4), flags(2).
         if self.remaining() < 10 {
@@ -837,12 +996,29 @@ impl XdvTranslator {
         }
 
         let size_pt = ((f64::from(size_dvi.abs())) * self.dvi_to_pt).max(0.1) as f32;
-        let desc = build_native_font_descriptor(&font_name, face_index, vfs);
-        let font_id = resources.register_font(desc)?;
+        if flags & (XDV_FLAG_EXTEND | XDV_FLAG_SLANT | XDV_FLAG_EMBOLDEN) != 0 {
+            self.gfx.warn(format!(
+                "artificial slant, stretch or weight of font `{font_name}` is not drawn"
+            ));
+        }
+        let face = if let Some(vfs) = vfs
+            && let Some(resolver) = resolver
+        {
+            let loaded = resolver.load_native_font(&font_name, face_index, vfs);
+            if let Some(warning) = loaded.warning {
+                self.gfx.warn(warning);
+            }
+            let font_id = resources.register_font(loaded.font.descriptor.clone())?;
+            FontFace::Native(font_id, loaded.font)
+        } else {
+            let desc = build_native_font_descriptor(&font_name, face_index, vfs);
+            FontFace::Named(resources.register_font(desc)?)
+        };
         self.fonts.insert(
             font_num,
             FontDef {
-                font_id,
+                face,
+                size_dvi: size_dvi.saturating_abs(),
                 size_pt,
                 color,
             },
@@ -984,8 +1160,23 @@ impl XdvTranslator {
         unicode_text: Option<&str>,
         resources: &mut ResourceRegistry,
     ) -> Result<(), TexBridgeError> {
-        let (font_id, size_pt) = self.ensure_active_font(resources)?;
-        let origin = self.scene_cursor();
+        let def = self.ensure_active_font(resources)?;
+        let size_pt = def.size_pt;
+        let (font_id, face) = match &def.face {
+            FontFace::Named(font_id) => (*font_id, None),
+            FontFace::Native(font_id, face) => (*font_id, Some(face.as_ref())),
+            // XeTeX addresses TeX fonts by character code, never by glyph.
+            FontFace::Tex(_) => {
+                self.gfx
+                    .warn("ignored a glyph run in a TeX font".to_owned());
+                self.regs.h = self.regs.h.saturating_add(i64::from(width_dvi));
+                return Ok(());
+            }
+        };
+        let mut origin = self.scene_cursor();
+        let first_x = coords.first().map_or(0, |(x, _)| *x);
+        let run_end = origin.x + f64::from(width_dvi) * self.dvi_to_pt;
+        origin.x = canonicalize_zero(origin.x + f64::from(first_x) * self.dvi_to_pt);
         let color = self.active_font_color();
         let chars: Vec<char> = unicode_text
             .map(|t| t.chars().collect())
@@ -995,8 +1186,8 @@ impl XdvTranslator {
         let mut glyphs = Vec::with_capacity(count);
         let mut min_x = origin.x;
         let mut max_x = origin.x;
-        let mut min_y = origin.y - f64::from(size_pt) * 0.8;
-        let mut max_y = origin.y + f64::from(size_pt) * 0.2;
+        let mut min_y = origin.y - f64::from(size_pt) * TEXT_EXTENT.0;
+        let mut max_y = origin.y + f64::from(size_pt) * TEXT_EXTENT.1;
 
         for i in 0..count {
             let (xi, yi) = coords[i];
@@ -1006,12 +1197,13 @@ impl XdvTranslator {
                 width_dvi
             };
             let x_adv_pt = (f64::from(next_xi - xi)) * self.dvi_to_pt;
-            let x_pos_pt = origin.x + (f64::from(xi)) * self.dvi_to_pt;
+            let x_pos_pt = origin.x + f64::from(xi - first_x) * self.dvi_to_pt;
             let y_off_pt = (f64::from(yi)) * self.dvi_to_pt;
             min_x = min_x.min(x_pos_pt);
             max_x = max_x.max(x_pos_pt + x_adv_pt.max(0.0));
-            min_y = min_y.min(origin.y + y_off_pt - f64::from(size_pt) * 0.8);
-            max_y = max_y.max(origin.y + y_off_pt + f64::from(size_pt) * 0.2);
+            let (above, below) = glyph_extent(face, u32::from(gids[i]));
+            min_y = min_y.min(origin.y + y_off_pt - f64::from(size_pt) * above);
+            max_y = max_y.max(origin.y + y_off_pt + f64::from(size_pt) * below);
 
             let unicode_cluster = if let Some(text) = unicode_text {
                 if i + 1 == count && chars.len() > count {
@@ -1036,10 +1228,7 @@ impl XdvTranslator {
             });
         }
 
-        let total_w_pt = (f64::from(width_dvi)) * self.dvi_to_pt;
-        if total_w_pt > 0.0 {
-            max_x = max_x.max(origin.x + total_w_pt);
-        }
+        max_x = max_x.max(run_end);
 
         let bbox = Rect::from_min_max(
             canonicalize_zero(min_x),
@@ -1319,6 +1508,16 @@ enum StepOutcome {
 
 fn canonicalize_zero(v: f64) -> f64 {
     if v == 0.0 { 0.0 } else { v }
+}
+
+/// Height above and depth below the baseline that a glyph may cover, in em. At least the height of
+/// ordinary text, so that every glyph on a line covers the same band.
+fn glyph_extent(face: Option<&OutlineFont>, glyph: u32) -> (f64, f64) {
+    let (above, below) = TEXT_EXTENT;
+    match face.and_then(|face| face.extent(glyph)) {
+        Some((low, high)) => (above.max(f64::from(high)), below.max(-f64::from(low))),
+        None => TEXT_EXTENT,
+    }
 }
 
 fn infer_font_style(name: &str) -> FontStyle {

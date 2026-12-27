@@ -120,6 +120,12 @@ impl IncrementalPdfSession {
         self.font_bytes.insert(content_hash, bytes.into());
     }
 
+    /// Returns `true` if the bytes of the font with `content_hash` have been provided.
+    #[must_use]
+    pub fn has_font_bytes(&self, content_hash: ContentHash) -> bool {
+        self.font_bytes.contains_key(&content_hash)
+    }
+
     /// Supplies raw image payload bytes (JPEG, PNG, or PDF Form XObject) keyed by [`ContentHash`].
     pub fn provide_image_bytes(&mut self, content_hash: ContentHash, bytes: impl Into<Vec<u8>>) {
         self.image_bytes.insert(content_hash, bytes.into());
