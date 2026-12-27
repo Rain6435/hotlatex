@@ -61,12 +61,16 @@ pub(crate) struct PdfObjects {
 }
 
 impl PdfObjects {
-    /// `pdf:obj @name value`
+    /// `pdf:obj @name value`, where the value may be a stream: `<<...>> stream ... endstream`.
     pub(crate) fn define(&mut self, args: &str) {
         if let Some((name, value)) = split_reference(args) {
-            let object = match parse_entries(value) {
-                Some(entries) => Object::Entries(entries),
-                None => Object::Value(value.to_owned()),
+            let object = if let Some(stream) = inline_stream(value) {
+                stream
+            } else {
+                match parse_entries(value) {
+                    Some(entries) => Object::Entries(entries),
+                    None => Object::Value(value.to_owned()),
+                }
             };
             self.objects.insert(name.to_owned(), object);
         }
@@ -401,6 +405,29 @@ fn string_length(bytes: &[u8]) -> usize {
     pos.min(bytes.len())
 }
 
+/// Reads a stream object that is written out in one special, as `pgfplots` does for the data of
+/// its smooth surfaces. The data is filtered into text there, so it arrives unchanged.
+fn inline_stream(value: &str) -> Option<Object> {
+    let value = value.trim_start();
+    if !value.starts_with("<<") {
+        return None;
+    }
+    let (dictionary, rest) = value.split_at(value_end(value));
+    let rest = rest.trim_start().strip_prefix("stream")?;
+    let rest = rest.strip_prefix('\r').unwrap_or(rest);
+    let rest = rest.strip_prefix('\n').unwrap_or(rest);
+    let data = &rest[..rest.rfind("endstream")?];
+    let data = data.strip_suffix('\n').unwrap_or(data);
+    let data = data.strip_suffix('\r').unwrap_or(data);
+    let mut dictionary = parse_entries(dictionary)?;
+    // `stream` writes the length of the data as it is here.
+    dictionary.retain(|(key, _)| key != "Length");
+    Some(Object::Stream {
+        data: data.to_owned(),
+        dictionary: write_entries(&dictionary),
+    })
+}
+
 /// Splits `(string) rest` and undoes the escapes of the string.
 fn split_string(source: &str) -> Option<(String, &str)> {
     let source = source.trim_start();
@@ -486,6 +513,25 @@ mod tests {
             "",
         ] {
             let _ = parse_entries(malformed);
+        }
+    }
+
+    #[test]
+    fn objects_may_be_streams() {
+        let mut objects = PdfObjects::default();
+        objects.define("@data << /Kind /Test /Length 99 >> \n  stream\n00ff>\nendstream\n   ");
+        let bounds = FormBox {
+            left: 0.0,
+            bottom: 0.0,
+            right: 1.0,
+            top: 1.0,
+        };
+        let resources = entries("<</X @data>>");
+        let (bytes, _) = objects.picture("", &resources, bounds).unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(text.contains("<</Kind /Test /Length 5>>stream\n00ff>\nendstream"));
+        for malformed in ["<<>> stream", "<< stream endstream", "<<>> streamendstream"] {
+            objects.define(&format!("@bad {malformed}"));
         }
     }
 

@@ -29,6 +29,7 @@
 ### TeX backend
 
 - Draws gradients, patterns, soft masks and transparency.
+- Draws smooth `pgfplots` surfaces (`shader=interp`), which were missing.
 
 ## v0.2.0
 

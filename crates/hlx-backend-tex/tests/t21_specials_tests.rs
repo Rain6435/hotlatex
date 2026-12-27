@@ -1037,3 +1037,46 @@ fn real_tikz_and_hyperref_output_lowers_cleanly() {
     ));
     qpdf_check(&build_pdf(&translated, &[REAL_FIGURE]), "real");
 }
+
+/// `pgfplots` writes the data of a smooth surface as a stream inside `pdf:object`.
+#[test]
+fn smooth_pgfplots_surfaces_are_drawn() {
+    let mut translator = XdvTranslator::default();
+    let mut resources = ResourceRegistry::new();
+    let mut resolver = TexAssetResolver::from_config(&TexBridgeConfig::default());
+    let vfs = Vfs::new();
+    let page = translator
+        .push_bytes_with_resolver(
+            include_bytes!("fixtures/smooth_surface.xdv"),
+            &mut resources,
+            Some(&vfs),
+            Some(&mut resolver),
+        )
+        .unwrap()
+        .remove(0);
+    let shading = resolver
+        .image_data()
+        .values()
+        .map(|bytes| String::from_utf8_lossy(bytes))
+        .find(|pdf| pdf.contains("/ShadingType 5"))
+        .expect("a picture of the surface");
+    assert!(shading.contains("/Filter /ASCIIHexDecode"), "{shading}");
+    assert!(shading.contains(">>stream\n"), "{shading}");
+
+    let mut session = IncrementalPdfSession::new(PdfVersion::Pdf20, [7; 16]);
+    for (&hash, bytes) in resolver.image_data() {
+        session.provide_image_bytes(hash, bytes.to_vec());
+    }
+    let doc = DocumentScene {
+        pages: vec![page],
+        resources: resources.clone(),
+    };
+    session.initialize(&doc, &resources).unwrap();
+    let pixmap = render(session.full_bytes().to_vec());
+    let colored = pixmap
+        .pixels
+        .chunks(4)
+        .filter(|pixel| pixel[0].abs_diff(pixel[2]) > 100)
+        .count();
+    assert!(colored > 500, "{colored} coloured pixels");
+}
