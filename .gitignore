@@ -30,6 +30,8 @@ Desktop.ini
 web/src/wasm-pkg/
 web/node_modules/
 web/dist/
+web/demo/dist/
+.wrangler/
 
 # TeX Live files made by tools/xetex-wasm
 web/public/tex/

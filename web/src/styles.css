@@ -153,6 +153,11 @@ body,
   border-color: var(--accent);
 }
 
+.licenses-link {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
 .zoom-control {
   display: flex;
   align-items: center;

@@ -168,6 +168,34 @@ def font_list(files):
     return "\n".join(sorted(set(lines))) + "\n"
 
 
+def write_licenses(output, files):
+    """Copies the licence texts of all packages that `files` come from, and lists the packages."""
+    sources = {str(source) for source in files.values()}
+    licenses = output / "licenses"
+    licenses.mkdir(exist_ok=True)
+    rows = []
+    for listing in sorted(pathlib.Path("/var/lib/dpkg/info").glob("*.list")):
+        if sources.isdisjoint(listing.read_text(encoding="utf-8").splitlines()):
+            continue
+        package = listing.stem.split(":")[0]
+        fields = "${source:Package}\t${source:Version}"
+        source, version = subprocess.run(
+            ["dpkg-query", "--show", f"--showformat={fields}", package],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.split("\t")
+        text = pathlib.Path("/usr/share/doc", package, "copyright").read_bytes()
+        (licenses / f"{source}.txt").write_bytes(text)
+        rows.append(f"{package} {version}\n    licences: {source}.txt\n"
+                    f"    source: https://launchpad.net/ubuntu/+source/{source}/{version}\n")
+    (licenses / "PACKAGES.txt").write_text(
+        "The fonts, macros and styles in ../blobs come unchanged from these Ubuntu packages.\n\n"
+        + "\n".join(rows),
+        encoding="utf-8",
+    )
+
+
 def main():
     output = pathlib.Path(sys.argv[1])
     (output / "blobs").mkdir(parents=True, exist_ok=True)
@@ -179,9 +207,15 @@ def main():
     files["fonts.list"] = generated / "fonts.list"
     files["web2c/texmf.cnf"] = pathlib.Path(__file__).with_name("texmf.cnf")
 
+    write_licenses(output, files)
     groups = list(group(files))
     with concurrent.futures.ThreadPoolExecutor() as pool:
         names = list(pool.map(lambda paths: write_blob(output, files, paths), groups))
+
+    # Blobs of earlier runs whose files have changed since.
+    for path in (output / "blobs").iterdir():
+        if path.name.removesuffix(".gz") not in names:
+            path.unlink()
 
     owner = {path: number for number, paths in enumerate(groups) for path in paths}
     packages = {

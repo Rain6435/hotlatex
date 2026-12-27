@@ -389,6 +389,7 @@ const toolbar = new AppToolbar({
   },
   initialEngine: activeEngine,
   hasXetex,
+  licensesUrl: import.meta.env.VITE_LICENSES_URL,
   onEngineChange: (engine) => {
     activeEngine = engine;
     void openDocument(true);

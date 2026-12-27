@@ -22,13 +22,13 @@ apt-get install lmodern cm-super tex-gyre fonts-texgyre texlive-xetex texlive-la
 
 site=/tmp/xetex-wasm/site
 OUT=$site ./build-engine.sh           # xetex.wasm and bibtex.wasm
-python3 pack.py $site                 # index.json and blobs/
+python3 pack.py $site                 # index.json, blobs/ and licenses/
 (cd ../../web && npm ci)              # build-format.ts uses modules of the web app
 node build-format.ts $site            # pdflatex.fmt.gz and xelatex.fmt.gz
+./pack-source.sh $site                # source/, needed if you host the engines
 ```
 
-Run all three steps after a change of the engine or of the packages, and start with an empty
-folder to get rid of old blobs. Formats only fit the engine that made them.
+Run all of these after a change of the engine or of the packages. Formats only fit the engine that made them.
 
 ## Use
 
@@ -77,5 +77,7 @@ distributes it, under the licences of its parts:
 - XeTeX is under the X11 licence, but contains image code from dvipdfmx under the GNU GPL, version
   2 or later, and Kpathsea under the GNU LGPL. `xetex.wasm` as a whole therefore falls under the
   GPL, and its source has to be offered next to it: Ubuntu's source packages and this folder.
+  `pack-source.sh` collects them in `source/`, and [`web/demo`](../../web/demo/README.md) shows how
+  a site can offer them.
 - The packages and fonts of TeX Live are free software under many licences, mostly the LPPL. Their
   licence texts are in the documentation of the Ubuntu packages, under `/usr/share/doc`.

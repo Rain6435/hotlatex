@@ -7,6 +7,8 @@
     "build:wasm": "wasm-pack build ../crates/hlx-wasm --target web --out-dir ../../web/src/wasm-pkg",
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "build:demo": "demo/build.sh",
+    "deploy:demo": "npx --yes wrangler@4.177.0 deploy --config demo/wrangler.jsonc",
     "preview": "vite preview",
     "test": "vitest run"
   },

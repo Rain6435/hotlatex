@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Licenses and source code · hotlatex</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+      }
+      body {
+        max-width: 42rem;
+        margin: 3rem auto;
+        padding: 0 1.25rem;
+        font: 1rem/1.6 system-ui, sans-serif;
+      }
+      li {
+        margin: 0.4rem 0;
+      }
+    </style>
+  </head>
+  <body>
+    <p><a href="./">Back to the editor</a></p>
+    <h1>Licenses and source code</h1>
+    <p>
+      Your documents stay in your browser. The editor only downloads files from this site, and
+      sends nothing you write to a server.
+    </p>
+
+    <h2>hotlatex</h2>
+    <p>
+      The editor and the built-in engine are licensed under
+      <a href="licenses/hotlatex-MIT.txt">MIT</a> or
+      <a href="licenses/hotlatex-Apache-2.0.txt">Apache 2.0</a>, at your option. They contain:
+    </p>
+    <ul>
+      <li><a href="licenses/rust-crates.txt">Rust crates</a></li>
+      <li><a href="licenses/npm-packages.txt">npm packages</a></li>
+      <li><a href="licenses/dejavu-fonts.txt">DejaVu fonts</a></li>
+    </ul>
+
+    <h2>XeTeX and BibTeX</h2>
+    <p>
+      Full LaTeX is typeset by XeTeX and BibTeX, compiled to WebAssembly with changes. XeTeX
+      contains code under the
+      <a href="tex/source/GPL-2.txt">GNU GPL, version 2 or later</a>,
+      so the program as a whole is under the GPL. It comes without any warranty.
+    </p>
+    <p>
+      <a href="tex/source/README.txt">The complete source code</a> of these two programs is on this
+      site:
+    </p>
+    <ul id="source">
+      <!-- build.sh lists the files here. -->
+    </ul>
+
+    <h2>TeX Live</h2>
+    <p>
+      The packages and fonts come from TeX Live 2023, as packaged by Ubuntu. They have many
+      licenses, mostly the LaTeX Project Public License.
+      <a href="tex/licenses/PACKAGES.txt">This list</a> links each package to its source, and these
+      are the license texts:
+    </p>
+    <ul id="tex">
+      <!-- build.sh lists the files here. -->
+    </ul>
+  </body>
+</html>
