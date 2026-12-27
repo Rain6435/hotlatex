@@ -1,4 +1,4 @@
-import type { ExportPdfMode } from '../types/protocol.ts';
+import type { ExportPdfMode, TypesettingEngine } from '../types/protocol.ts';
 import type { SampleTemplate } from '../templates/samples.ts';
 
 export interface TelemetryState {
@@ -16,7 +16,12 @@ export interface ToolbarOptions {
   initialTemplateId: SampleTemplate['id'];
   initialTheme: 'dark' | 'light';
   initialFlashDirty: boolean;
+  initialEngine: TypesettingEngine;
+  /** Whether the site hosts XeTeX. */
+  hasXetex: boolean;
   onTemplateChange: (id: SampleTemplate['id']) => void;
+  onEngineChange: (engine: TypesettingEngine) => void;
+  onOpenFiles: (files: File[]) => void;
   onZoomChange: (zoom: number) => void;
   onToggleFlashDirty: (enabled: boolean) => void;
   onToggleTheme: (theme: 'dark' | 'light') => void;
@@ -49,6 +54,7 @@ export function formatLatency(ms: number | null): string {
  * Top telemetry HUD, template switcher, zoom & inspector controls, and export menu.
  */
 export class AppToolbar {
+  private readonly templateSelect: HTMLSelectElement;
   private readonly latencyValue: HTMLSpanElement;
   private readonly patchValue: HTMLSpanElement;
   private readonly revisionValue: HTMLSpanElement;
@@ -95,8 +101,46 @@ export class AppToolbar {
       options.onTemplateChange(templateSelect.value as SampleTemplate['id']);
     });
 
-    left.appendChild(brand);
-    left.appendChild(templateSelect);
+    this.templateSelect = templateSelect;
+
+    const fileInput = document.createElement('input');
+    fileInput.type = 'file';
+    fileInput.multiple = true;
+    fileInput.hidden = true;
+    fileInput.addEventListener('change', () => {
+      options.onOpenFiles([...(fileInput.files ?? [])]);
+      // The same file can be opened again after a change.
+      fileInput.value = '';
+    });
+    const openBtn = document.createElement('button');
+    openBtn.type = 'button';
+    openBtn.className = 'toggle-btn';
+    openBtn.textContent = 'Open…';
+    openBtn.title = 'Open .tex files with their figures, or a .zip from Overleaf';
+    openBtn.addEventListener('click', () => fileInput.click());
+
+    const engineSelect = document.createElement('select');
+    engineSelect.className = 'toolbar-select engine-select';
+    engineSelect.ariaLabel = 'Typesetting engine';
+    engineSelect.title = options.hasXetex
+      ? 'Full LaTeX looks like Overleaf. The built-in engine starts at once and covers common LaTeX.'
+      : 'This site does not host the full LaTeX engine.';
+    for (const [value, label] of [
+      ['xetex', 'Full LaTeX (XeTeX)'],
+      ['builtin', 'Built-in engine'],
+    ] as const) {
+      const opt = document.createElement('option');
+      opt.value = value;
+      opt.textContent = label;
+      opt.disabled = value === 'xetex' && !options.hasXetex;
+      opt.selected = value === options.initialEngine;
+      engineSelect.appendChild(opt);
+    }
+    engineSelect.addEventListener('change', () => {
+      options.onEngineChange(engineSelect.value as TypesettingEngine);
+    });
+
+    left.append(brand, templateSelect, openBtn, fileInput, engineSelect);
 
     // Center: live telemetry HUD
     const center = document.createElement('div');
@@ -251,6 +295,17 @@ export class AppToolbar {
     right.append(zoomWrap, this.flashBtn, this.themeBtn, exportWrap);
 
     bar.append(left, center, right);
+  }
+
+  /** Shows the name of an opened project in place of a template's. */
+  showProject(name: string): void {
+    this.templateSelect.querySelector('[data-project]')?.remove();
+    const opt = document.createElement('option');
+    opt.dataset.project = '';
+    opt.disabled = true;
+    opt.textContent = name;
+    this.templateSelect.append(opt);
+    opt.selected = true;
   }
 
   setZoom(zoom: number): void {

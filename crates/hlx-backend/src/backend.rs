@@ -156,6 +156,11 @@ pub trait CompilerBackend: Send {
         cancel: &CancelToken,
     ) -> Result<CompileOutput, BackendError>;
 
+    /// Whether [`Self::converge_background`] has something to do although no file has changed.
+    fn has_pending_work(&self) -> bool {
+        false
+    }
+
     /// Returns the backend's current [`SpanTable`] for `file_id`, if tracked.
     fn span_table(&self, _file_id: FileId) -> Option<SpanTable> {
         None

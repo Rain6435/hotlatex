@@ -226,3 +226,29 @@ export function computeMinimalUtf8Edit(
 
   return { startByte, endByte, replacement };
 }
+
+/** Returns the edit that turns `before` into `after`, or `null` if they are the same. */
+export function editBetween(before: string, after: string): Utf8EditDelta | null {
+  if (before === after) {
+    return null;
+  }
+  const limit = Math.min(before.length, after.length);
+  let start = 0;
+  while (start < limit && before[start] === after[start]) {
+    start += 1;
+  }
+  start = clampUtf16OffsetToBoundary(before, start);
+  let end = 0;
+  while (end < limit - start && before.at(-1 - end) === after.at(-1 - end)) {
+    end += 1;
+  }
+  // A surrogate pair must not be split at the end either.
+  if (end > 0 && isLowSurrogate(before.charCodeAt(before.length - end))) {
+    end -= 1;
+  }
+  return {
+    startByte: utf8ByteLength(before.slice(0, start)),
+    endByte: utf8ByteLength(before.slice(0, before.length - end)),
+    replacement: after.slice(start, after.length - end),
+  };
+}

@@ -2,13 +2,22 @@ import type { VirtualAsset } from '../types/protocol.ts';
 import { getArchitectureDiagramPng } from './diagramPng.ts';
 
 export interface SampleTemplate {
-  id: 'academic-paper' | 'stress-50-pages' | 'accessible-report';
+  id: string;
   name: string;
   description: string;
   rootPath: string;
   source: string;
   assets: VirtualAsset[];
 }
+
+const BLANK_SOURCE = `% Replace everything here with your own LaTeX.
+\\documentclass{article}
+\\usepackage{amsmath,graphicx,hyperref}
+
+\\begin{document}
+Paste your LaTeX into the editor, or press Open to load files or a .zip from Overleaf.
+\\end{document}
+`;
 
 const ACADEMIC_PAPER_SOURCE = `\\documentclass[10pt,twocolumn]{article}
 \\usepackage{amsmath,booktabs,geometry}
@@ -261,6 +270,14 @@ export function getSampleTemplates(): SampleTemplate[] {
           bytes: getArchitectureDiagramPng(),
         },
       ],
+    },
+    {
+      id: 'blank',
+      name: 'Your Own LaTeX',
+      description: 'Empty document to paste into',
+      rootPath: 'main.tex',
+      source: BLANK_SOURCE,
+      assets: [],
     },
   ];
 }

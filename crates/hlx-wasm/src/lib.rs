@@ -10,14 +10,18 @@ mod clock;
 mod core;
 mod error;
 mod js_convert;
+mod tex_files;
 mod types;
 
-use js_sys::Uint8Array;
+use std::sync::Arc;
+
+use js_sys::{Function, Uint8Array};
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 
 pub use crate::core::WasmCore;
 pub use crate::error::{WasmComplianceIssue, WasmError, WasmErrorDetails};
+use crate::tex_files::TexFiles;
 pub use crate::types::{
     OpenRootResult, PatchResult, RenderedBitmap, WasmDiagnostic, WasmDirtyRect, WasmEngineConfig,
     WasmExportMetadata, WasmMatchConfidence, WasmPageSize, WasmPdfDate, WasmPdfLocation, WasmRect,
@@ -37,12 +41,51 @@ impl WasmHotLatexEngine {
     ///
     /// Accepts an optional configuration object:
     /// `{ pdfVersion?: "1.7" | "2.0", maxRevisions?: number, maxDeadByteRatio?: number, tileSizePx?: number, tileCacheBudgetMiB?: number }`.
+    ///
+    /// With `read_tex_file`, the engine compiles nothing itself. It takes its pages from a TeX
+    /// engine that the page runs, through the `tex_*` methods, and calls
+    /// `read_tex_file(path) => Uint8Array | null` for fonts and figures of the TeX installation.
+    /// The function must work synchronously and may get a bare file name. Engines of one thread
+    /// share the function given last.
     #[wasm_bindgen(constructor)]
-    pub fn new(config_js: JsValue) -> Result<WasmHotLatexEngine, JsValue> {
+    pub fn new(
+        config_js: JsValue,
+        read_tex_file: Option<Function>,
+    ) -> Result<WasmHotLatexEngine, JsValue> {
         let config: WasmEngineConfig = js_convert::from_optional_js(config_js, "engine config")
             .map_err(|e| e.to_js_value())?;
-        let inner = WasmCore::new(config).map_err(|e| e.to_js_value())?;
-        Ok(Self { inner })
+        let inner = match read_tex_file {
+            Some(read) => WasmCore::with_tex_engine(config, Arc::new(TexFiles::new(read))),
+            None => WasmCore::new(config),
+        };
+        Ok(Self {
+            inner: inner.map_err(|e| e.to_js_value())?,
+        })
+    }
+
+    /// Adds the next page of the TeX engine, as the bytes it appended to its XDV and SyncTeX output.
+    pub fn tex_page(&self, xdv: &[u8], synctex: &[u8]) -> Result<(), JsValue> {
+        self.inner
+            .tex_page(xdv, synctex)
+            .map_err(|e| e.to_js_value())
+    }
+
+    /// Notes that the TeX engine saved its state after the pages so far.
+    pub fn tex_checkpoint(&self) -> Result<(), JsValue> {
+        self.inner.tex_checkpoint().map_err(|e| e.to_js_value())
+    }
+
+    /// Notes that the TeX engine went back to when `page_count` pages were finished, which is the
+    /// start or an earlier checkpoint.
+    pub fn tex_rewind(&self, page_count: usize) -> Result<(), JsValue> {
+        self.inner
+            .tex_rewind(page_count)
+            .map_err(|e| e.to_js_value())
+    }
+
+    /// Notes that the TeX engine is done with the document, with its complete log.
+    pub fn tex_finished(&self, log: &str) -> Result<(), JsValue> {
+        self.inner.tex_finished(log).map_err(|e| e.to_js_value())
     }
 
     /// Mounts raw binary file bytes into the engine's virtual filesystem and returns its `file_id`.

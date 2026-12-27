@@ -1,9 +1,11 @@
 import type {
+  DownloadProgress,
   ExportPdfMode,
   ExportPdfResponseData,
   OpenRootResponseData,
   PatchUpdateResponseData,
   RenderedPageBitmap,
+  TypesettingEngine,
   Utf8EditDelta,
   VirtualAsset,
   WasmEngineConfig,
@@ -47,7 +49,8 @@ export class HlxWorkerClient {
   private nextId = 1;
   private readonly pending = new Map<number, PendingEntry>();
 
-  constructor() {
+  /** `onDownload` gets the bytes downloaded so far whenever XeTeX or packages are loading. */
+  constructor(private readonly onDownload: (bytes: number) => void = () => {}) {
     this.worker = new Worker(new URL('./hlx.worker.ts', import.meta.url), {
       type: 'module',
     });
@@ -63,6 +66,7 @@ export class HlxWorkerClient {
     rootPath: string,
     source: string,
     assets: VirtualAsset[] = [],
+    engine: TypesettingEngine = 'builtin',
     config?: WasmEngineConfig,
   ): Promise<OpenRootResponseData> {
     const transfer: Transferable[] = [];
@@ -75,7 +79,7 @@ export class HlxWorkerClient {
     });
 
     const res = await this.call(
-      { type: 'openRoot', rootPath, source, assets: clonedAssets, config },
+      { type: 'openRoot', rootPath, source, assets: clonedAssets, engine, config },
       transfer,
     );
     if (res.type !== 'openRoot') {
@@ -186,9 +190,13 @@ export class HlxWorkerClient {
   }
 
   private readonly handleMessage = (
-    event: MessageEvent<WorkerResponse>,
+    event: MessageEvent<WorkerResponse | DownloadProgress>,
   ): void => {
     const msg = event.data;
+    if (msg.type === 'downloadProgress') {
+      this.onDownload(msg.bytes);
+      return;
+    }
     const entry = this.pending.get(msg.id);
     if (!entry) {
       return;

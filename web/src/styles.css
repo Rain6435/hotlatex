@@ -567,6 +567,26 @@ body,
   border-color: rgba(217, 119, 6, 0.9);
 }
 
+/* Progress while an engine or packages are loading */
+.viewer-pane {
+  position: relative;
+}
+
+.loading-status {
+  position: absolute;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--accent);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  z-index: 10;
+}
+
 /* Toast Notification */
 .toast-container {
   position: fixed;

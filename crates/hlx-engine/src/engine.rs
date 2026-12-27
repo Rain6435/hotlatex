@@ -449,7 +449,9 @@ impl HotLatexEngine {
             return Ok(None);
         }
 
+        let backend = self.backend.as_ref();
         let has_work = self.background_dirty
+            || backend.is_some_and(|backend| backend.has_pending_work())
             || !self.pending_edits.is_empty()
             || !self.pending_vfs_changes.is_empty();
         if !has_work {

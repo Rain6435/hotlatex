@@ -26,6 +26,7 @@ export class TexTree {
   readonly #directories = new Set<string>();
   readonly #contents = new Map<string, Uint8Array>();
   readonly #unpacked = new Set<number>();
+  #pathOfName: Map<string, string> | null = null;
 
   constructor(index: TreeIndex, fetchBlob: (name: string) => Uint8Array) {
     this.#index = index;
@@ -72,15 +73,19 @@ export class TexTree {
     return this.#contents.get(path) ?? null;
   }
 
-  /** Finds a file by its name alone. */
-  find(name: string, directories: string[]): string | null {
-    for (const directory of directories) {
-      const path = `${TREE_ROOT}/${directory}/${name}`;
-      if (this.stat(path) === 'file') {
-        return path;
+  /** Reads the first file with the given name, wherever it is. */
+  readByName(name: string): Uint8Array | null {
+    if (!this.#pathOfName) {
+      this.#pathOfName = new Map();
+      for (const path of this.#blobOf.keys()) {
+        const known = path.slice(path.lastIndexOf('/') + 1);
+        if (!this.#pathOfName.has(known)) {
+          this.#pathOfName.set(known, path);
+        }
       }
     }
-    return null;
+    const path = this.#pathOfName.get(name);
+    return path === undefined ? null : this.read(path);
   }
 
   /**

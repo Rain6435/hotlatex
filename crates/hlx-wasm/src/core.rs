@@ -3,8 +3,9 @@
 use std::sync::Arc;
 
 use hlx_engine::{
-    BackendKind, CompactionPolicy, DocumentMetadata, EngineConfig, EngineEvent, ExportConfig,
-    ExportProfile, FileId, HotLatexEngine, PdfDate, PdfVersion, Rect,
+    BackendKind, BundleProvider, CompactionPolicy, DocumentMetadata, EngineConfig, EngineEvent,
+    ExportConfig, ExportProfile, FileId, HotLatexEngine, PdfDate, PdfVersion, Rect,
+    StreamedTexBackend, TexPageStream,
 };
 use hlx_render::{
     DEFAULT_CACHE_BUDGET_BYTES, DEFAULT_TILE_SIZE_PX, IncrementalPdfRenderer, RenderConfig,
@@ -24,6 +25,8 @@ use crate::types::{
 pub struct WasmCore {
     engine: HotLatexEngine,
     renderer: IncrementalPdfRenderer,
+    /// Where the host puts the pages of its TeX engine, if it runs one.
+    tex_pages: Option<TexPageStream>,
     opened: bool,
     doc_seed: [u8; 16],
 }
@@ -31,6 +34,25 @@ pub struct WasmCore {
 impl WasmCore {
     /// Creates a new [`WasmCore`] configured from `config`.
     pub fn new(config: WasmEngineConfig) -> Result<Self, WasmError> {
+        Self::with_tex(config, None)
+    }
+
+    /// Creates a [`WasmCore`] that takes its pages from a TeX engine run by the host.
+    ///
+    /// The host reports pages with [`Self::tex_page`] before it calls [`Self::open_root`],
+    /// [`Self::apply_edit`] or [`Self::drive_background`]. `tex_files` gives access to the fonts
+    /// and figures of its TeX installation.
+    pub fn with_tex_engine(
+        config: WasmEngineConfig,
+        tex_files: Arc<dyn BundleProvider>,
+    ) -> Result<Self, WasmError> {
+        Self::with_tex(config, Some(tex_files))
+    }
+
+    fn with_tex(
+        config: WasmEngineConfig,
+        tex_files: Option<Arc<dyn BundleProvider>>,
+    ) -> Result<Self, WasmError> {
         let pdf_version = parse_pdf_version(config.pdf_version.as_deref())?;
         let cache_budget_bytes = parse_cache_budget_bytes(config.tile_cache_budget_mib)?;
         let tile_size_px = config.tile_size_px.unwrap_or(DEFAULT_TILE_SIZE_PX);
@@ -56,16 +78,57 @@ impl WasmCore {
             ..RenderConfig::default()
         };
 
-        let engine = HotLatexEngine::new(engine_config)?;
+        let tex_pages = tex_files.is_some().then(TexPageStream::new);
+        let engine = match tex_pages.clone().zip(tex_files) {
+            Some((pages, files)) => {
+                let backend = StreamedTexBackend::new(pages, files);
+                HotLatexEngine::with_backend(engine_config, Box::new(backend))?
+            }
+            None => HotLatexEngine::new(engine_config)?,
+        };
         let renderer = IncrementalPdfRenderer::new(render_config)?;
         let doc_seed = engine.config().doc_seed.unwrap_or([0u8; 16]);
 
         Ok(Self {
             engine,
             renderer,
+            tex_pages,
             opened: false,
             doc_seed,
         })
+    }
+
+    /// Adds the next page of the host's TeX engine, as the bytes it appended to its XDV and SyncTeX
+    /// output.
+    pub fn tex_page(&self, xdv: &[u8], synctex: &[u8]) -> Result<(), WasmError> {
+        self.tex_pages()?.push_page(xdv.to_vec(), synctex.to_vec());
+        Ok(())
+    }
+
+    /// Notes that the host's TeX engine saved its state after the pages so far.
+    pub fn tex_checkpoint(&self) -> Result<(), WasmError> {
+        self.tex_pages()?.checkpoint();
+        Ok(())
+    }
+
+    /// Goes back to the start or to a checkpoint, when `page_count` pages were finished.
+    pub fn tex_rewind(&self, page_count: usize) -> Result<(), WasmError> {
+        self.tex_pages()?.rewind(page_count);
+        Ok(())
+    }
+
+    /// Notes that the host's TeX engine is done with the document, with its complete log.
+    pub fn tex_finished(&self, log: &str) -> Result<(), WasmError> {
+        self.tex_pages()?.finish(log.to_owned());
+        Ok(())
+    }
+
+    fn tex_pages(&self) -> Result<&TexPageStream, WasmError> {
+        self.tex_pages
+            .as_ref()
+            .ok_or_else(|| WasmError::InvalidConfig {
+                message: "the engine was not created with a TeX file reader".to_owned(),
+            })
     }
 
     /// Mounts raw file bytes into the virtual filesystem and returns its numeric `file_id`.

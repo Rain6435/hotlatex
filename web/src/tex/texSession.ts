@@ -29,6 +29,8 @@ export interface ShippedPage {
 export interface TexSink {
   /** Drops all pages from `count` on, because they are about to be typeset again. */
   rewind(count: number): void;
+  /** Notes that `rewind` may return to the current page count. */
+  checkpoint(): void;
   /** Receives the next page. */
   page(page: ShippedPage): void;
   /** Reports the end of a pass. */
@@ -151,8 +153,7 @@ export class TexSession {
     if (status === undefined) {
       throw new Error('the TeX engine returned without exiting');
     }
-    this.#finishPass();
-    return this.#state === 'idle' ? 'done' : 'running';
+    return this.#finishPass();
   }
 
   #startPass(): number | undefined {
@@ -259,7 +260,7 @@ export class TexSession {
     return new TextDecoder().decode(log);
   }
 
-  #finishPass(): void {
+  #finishPass(): StepResult {
     const engine = this.#engine!;
     this.#passes += 1;
     for (const [path, { file }] of engine.files.outputs) {
@@ -278,9 +279,10 @@ export class TexSession {
     // Another pass is due if a file that this one read has changed, such as the `.aux` file.
     if (this.#passes < MAX_PASSES && !this.#isCurrent(engine.files)) {
       this.#rewind(() => true);
-    } else {
-      this.#state = 'idle';
+      return 'running';
     }
+    this.#state = 'idle';
+    return 'done';
   }
 
   #runBibtex(): void {
@@ -401,6 +403,7 @@ export class TexSession {
       xdvEnd: this.#xdvEnd,
       synctexEnd: this.#synctexEnd,
     });
+    this.#sink.checkpoint();
     this.#lastCheckpoint = performance.now();
   }
 

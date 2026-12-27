@@ -359,7 +359,8 @@ impl TexAssetResolver {
         }
         if let Some(bundle) = &self.config_bundle_provider {
             for cand in &candidates {
-                if let Ok(canonical) = normalize_virtual_path(cand)
+                // Bundles have no root directory, so absolute paths of their engine lose the slash.
+                if let Ok(canonical) = normalize_virtual_path(cand.trim_start_matches('/'))
                     && let Ok(Some((hash, bytes))) = bundle.read_file(&canonical)
                 {
                     return Some(ResolvedAsset {
