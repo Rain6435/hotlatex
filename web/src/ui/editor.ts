@@ -423,7 +423,10 @@ export class LatexEditor {
       effects: EditorView.scrollIntoView(from, { y: 'center' }),
       annotations: externalReloadAnnotation.of(true),
     });
-    this.view.focus();
+    // On a touch screen, this would open the keyboard over the source.
+    if (!window.matchMedia('(pointer: coarse)').matches) {
+      this.view.focus();
+    }
   }
 
   private positionAt(line0: number, colUtf16: number): number {

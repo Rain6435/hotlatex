@@ -1,5 +1,9 @@
 import type { ExportPdfMode, TypesettingEngine } from '../types/protocol.ts';
 import type { SampleTemplate } from '../templates/samples.ts';
+import type { Zoom } from './viewer.ts';
+
+/** The pane that a small screen shows. */
+export type PaneView = 'code' | 'pdf';
 
 export interface TelemetryState {
   latencyMs: number | null;
@@ -17,6 +21,8 @@ export interface ToolbarOptions {
   initialTheme: 'dark' | 'light';
   initialFlashDirty: boolean;
   initialEngine: TypesettingEngine;
+  initialZoom: Zoom;
+  initialView: PaneView;
   /** Whether the site hosts XeTeX. */
   hasXetex: boolean;
   /** The page with the licenses, on sites that have one. */
@@ -24,7 +30,10 @@ export interface ToolbarOptions {
   onTemplateChange: (id: SampleTemplate['id']) => void;
   onEngineChange: (engine: TypesettingEngine) => void;
   onOpenFiles: (files: File[]) => void;
-  onZoomChange: (zoom: number) => void;
+  /** The factor that pages have now, also if they fit the width. */
+  getZoom: () => number;
+  onZoomChange: (zoom: Zoom) => void;
+  onViewChange: (view: PaneView) => void;
   onToggleFlashDirty: (enabled: boolean) => void;
   onToggleTheme: (theme: 'dark' | 'light') => void;
   onExport: (mode: ExportPdfMode) => void;
@@ -66,7 +75,8 @@ export class AppToolbar {
   private readonly themeBtn: HTMLButtonElement;
   private readonly exportMenu: HTMLDivElement;
 
-  private zoom = 1.0;
+  private readonly viewButtons: Record<PaneView, HTMLButtonElement>;
+
   private flashDirty: boolean;
   private theme: 'dark' | 'light';
 
@@ -168,6 +178,25 @@ export class AppToolbar {
 
     center.append(lat.el, patch.el, rev.el, pages.el);
 
+    // Only small screens show this, as they have no room for both panes.
+    const viewSwitch = document.createElement('div');
+    viewSwitch.className = 'view-switch';
+    viewSwitch.role = 'group';
+    viewSwitch.ariaLabel = 'View';
+    const createViewButton = (view: PaneView, label: string) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = label;
+      btn.addEventListener('click', () => options.onViewChange(view));
+      viewSwitch.append(btn);
+      return btn;
+    };
+    this.viewButtons = {
+      code: createViewButton('code', 'Code'),
+      pdf: createViewButton('pdf', 'PDF'),
+    };
+    this.setView(options.initialView);
+
     // Right: zoom, flash dirty rects, theme, export dropdown
     const right = document.createElement('div');
     right.className = 'toolbar-group toolbar-right';
@@ -178,7 +207,8 @@ export class AppToolbar {
     zoomOut.title = 'Zoom out';
     zoomOut.textContent = '−';
     zoomOut.addEventListener('click', () => {
-      const next = Math.max(0.75, Math.round((this.zoom - 0.25) * 100) / 100);
+      const zoom = options.getZoom();
+      const next = [...ZOOM_STEPS].reverse().find((step) => step < zoom - 0.001) ?? ZOOM_STEPS[0];
       this.setZoom(next);
       options.onZoomChange(next);
     });
@@ -186,19 +216,16 @@ export class AppToolbar {
     this.zoomSelect = document.createElement('select');
     this.zoomSelect.className = 'toolbar-select zoom-select';
     this.zoomSelect.ariaLabel = 'Zoom level';
-    for (const step of ZOOM_STEPS) {
+    for (const step of ['fit', ...ZOOM_STEPS] as const) {
       const opt = document.createElement('option');
       opt.value = String(step);
-      opt.textContent = `${Math.round(step * 100)}%`;
-      if (Math.abs(step - 1.0) < 0.001) {
-        opt.selected = true;
-      }
+      opt.textContent = step === 'fit' ? 'Fit' : `${Math.round(step * 100)}%`;
       this.zoomSelect.appendChild(opt);
     }
+    this.setZoom(options.initialZoom);
     this.zoomSelect.addEventListener('change', () => {
-      const next = Number(this.zoomSelect.value);
-      this.zoom = next;
-      options.onZoomChange(next);
+      const { value } = this.zoomSelect;
+      options.onZoomChange(value === 'fit' ? 'fit' : Number(value));
     });
 
     const zoomIn = document.createElement('button');
@@ -207,7 +234,8 @@ export class AppToolbar {
     zoomIn.title = 'Zoom in';
     zoomIn.textContent = '+';
     zoomIn.addEventListener('click', () => {
-      const next = Math.min(2.0, Math.round((this.zoom + 0.25) * 100) / 100);
+      const zoom = options.getZoom();
+      const next = ZOOM_STEPS.find((step) => step > zoom + 0.001) ?? ZOOM_STEPS.at(-1)!;
       this.setZoom(next);
       options.onZoomChange(next);
     });
@@ -218,7 +246,7 @@ export class AppToolbar {
 
     this.flashBtn = document.createElement('button');
     this.flashBtn.type = 'button';
-    this.flashBtn.className = 'toggle-btn';
+    this.flashBtn.className = 'toggle-btn flash-btn';
     this.flashBtn.title = 'Outline repainted DirtyRect strips in amber/cyan';
     this.updateFlashButton();
     this.flashBtn.addEventListener('click', () => {
@@ -303,7 +331,7 @@ export class AppToolbar {
     });
 
     exportWrap.append(exportTrigger, this.exportMenu);
-    right.append(zoomWrap, this.flashBtn, this.themeBtn, exportWrap);
+    right.append(viewSwitch, zoomWrap, this.flashBtn, this.themeBtn, exportWrap);
 
     bar.append(left, center, right);
   }
@@ -319,11 +347,13 @@ export class AppToolbar {
     opt.selected = true;
   }
 
-  setZoom(zoom: number): void {
-    this.zoom = zoom;
-    const match = ZOOM_STEPS.find((s) => Math.abs(s - zoom) < 0.01);
-    if (match !== undefined) {
-      this.zoomSelect.value = String(match);
+  setZoom(zoom: Zoom): void {
+    this.zoomSelect.value = String(zoom);
+  }
+
+  setView(view: PaneView): void {
+    for (const [name, btn] of Object.entries(this.viewButtons)) {
+      btn.setAttribute('aria-pressed', String(name === view));
     }
   }
 

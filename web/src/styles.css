@@ -181,6 +181,10 @@ body,
   color: var(--warn);
 }
 
+.view-switch {
+  display: none;
+}
+
 /* Telemetry HUD */
 .telemetry-group {
   gap: 6px;
@@ -486,10 +490,14 @@ body,
 .viewer-scroll {
   flex: 1;
   overflow: auto;
+  scrollbar-gutter: stable;
   padding: 20px 24px 64px;
 }
 
 .pdf-page-stack {
+  /* Wide pages stay reachable by scrolling. */
+  width: max-content;
+  min-width: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -625,4 +633,157 @@ body,
   border-color: var(--error);
   background: var(--error-soft);
   backdrop-filter: blur(8px);
+}
+
+/* Small screens: one pane at a time. The same condition as in main.ts. */
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .app-shell {
+    height: 100dvh;
+  }
+
+  .toolbar {
+    gap: 8px;
+    padding: 8px 10px 6px;
+  }
+
+  /* The items of the outer groups share two rows, and the metrics go where there is room. */
+  .toolbar-left,
+  .toolbar-right {
+    display: contents;
+  }
+
+  .toolbar::before {
+    content: '';
+    flex-basis: 100%;
+    margin-top: -8px;
+  }
+
+  .toolbar::before,
+  .view-switch,
+  .engine-select,
+  .zoom-control,
+  .theme-btn {
+    order: 1;
+  }
+
+  .telemetry-group {
+    order: 2;
+  }
+
+  .licenses-link {
+    order: 3;
+  }
+
+  .brand-name,
+  .flash-btn,
+  .zoom-control .icon-btn,
+  .telemetry-badge:has(#metric-patch),
+  .telemetry-badge:has(#metric-rev),
+  .telemetry-badge:has(#metric-pages) .telemetry-label,
+  .pane-subheader,
+  .split-divider {
+    display: none;
+  }
+
+  .brand {
+    margin: 0;
+  }
+
+  .toolbar-select,
+  .icon-btn,
+  .toggle-btn,
+  .export-btn,
+  .view-switch {
+    height: 36px;
+  }
+
+  .icon-btn {
+    width: 36px;
+  }
+
+  /* iOS zooms the page in when a field with a smaller font gets the focus. */
+  .toolbar-select,
+  .editor-host .cm-editor {
+    font-size: 16px;
+  }
+
+  .toolbar-left .toolbar-select {
+    flex: 1 1 44px;
+    min-width: 0;
+    text-overflow: ellipsis;
+  }
+
+  .export-btn {
+    white-space: nowrap;
+  }
+
+  .view-switch {
+    display: flex;
+    overflow: hidden;
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+  }
+
+  .view-switch button {
+    padding: 0 10px;
+    border: none;
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  .view-switch button[aria-pressed='true'] {
+    background: var(--accent-strong);
+    color: #ffffff;
+  }
+
+  .telemetry-group {
+    gap: 14px;
+  }
+
+  .telemetry-badge {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 5px;
+    padding: 0;
+    border: none;
+    background: none;
+  }
+
+  .licenses-link {
+    margin-left: auto;
+  }
+
+  /* Both panes keep their size, so that the hidden one is up to date when it is shown. */
+  .workspace {
+    display: grid;
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  }
+
+  .editor-pane,
+  .viewer-pane {
+    grid-area: 1 / 1;
+    min-width: 0;
+  }
+
+  .workspace[data-view='pdf'] .editor-pane,
+  .workspace[data-view='code'] .viewer-pane {
+    visibility: hidden;
+  }
+
+  .loading-status {
+    visibility: visible;
+    white-space: nowrap;
+  }
+
+  .viewer-scroll {
+    padding: 10px 10px 48px;
+  }
+
+  .toast-container {
+    left: 12px;
+    right: 12px;
+    max-width: none;
+  }
 }

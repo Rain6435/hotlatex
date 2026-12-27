@@ -6,6 +6,8 @@
 
 - Typesets with full LaTeX in the page: XeTeX runs in the browser and downloads the packages and fonts that a document needs. This needs files that are built and hosted separately; see [`tools/xetex-wasm`](tools/xetex-wasm/README.md).
 - Can be put online as a public demo on a free host; see [`web/demo`](web/demo/README.md).
+- Shows one pane at a time on phones, with a switch between the source and the PDF.
+- Fits pages to the width of the viewer with the zoom level "Fit".
 - Opens your own `.tex` files and zipped projects, such as those from Overleaf.
 
 ### TeX backend
