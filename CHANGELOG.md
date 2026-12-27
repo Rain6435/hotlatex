@@ -11,6 +11,21 @@
 - Tries again when a download of the full LaTeX engine fails or stalls.
 - Opens your own `.tex` files and zipped projects, such as those from Overleaf.
 
+- Shows edits sooner with full LaTeX: in a 130-page document, a change shows after about 60 ms instead of 190, because typing no longer waits for work on later pages.
+- Needs about 40% less memory with full LaTeX, and opens documents faster.
+- Combines edits while the engine is busy, and compiles the document again if an edit fails.
+- Looks for full LaTeX again when the server can't be reached at first.
+- Needs a browser with WebAssembly SIMD: Chrome 91, Firefox 89, Safari 16.4 or newer. This also holds for the `hlx-wasm` package.
+
+### Engine
+
+- Repeats less work after an edit: unchanged pages are no longer compared, hashed or matched with the source again.
+- Drops cached paragraphs that a long editing session no longer needs.
+- Limits deeply nested math, `@string` values and macros that expand endlessly, with a warning, instead of running out of stack, memory or time.
+- Applies the transparent colour of grey and RGB PNG images.
+- Rejects export dates that don't exist, such as 31 February.
+- **Rust API:** `CompileOutput` has no `document` field any more. Use `pages`, or `to_document_scene()`.
+
 ### TeX backend
 
 - Draws gradients, patterns, soft masks and transparency.

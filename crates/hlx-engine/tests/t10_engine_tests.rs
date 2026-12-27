@@ -15,8 +15,8 @@ use hlx_engine::{
 };
 use hlx_pdf_inc::verify_xref_chain;
 use hlx_scene::{
-    Color, ContentHash, DocumentScene, FontDescriptor, FontStyle, GlyphRun, PageScene, Point,
-    PositionedGlyph, Rect, ResourceRegistry, SceneItem, SceneKind, Size, SpanId, StructTag,
+    Color, ContentHash, FontDescriptor, FontStyle, GlyphRun, PageScene, Point, PositionedGlyph,
+    Rect, ResourceRegistry, SceneItem, SceneKind, Size, SpanId, StructTag,
 };
 use hlx_span::{ByteRange, LineIndex, SpanTable};
 use hlx_vfs::{FileId, Vfs};
@@ -772,12 +772,10 @@ impl FailingMockBackend {
         )
         .unwrap();
         let _ = &mut resources;
-        let page_arc = Arc::new(page.clone());
-        let doc = DocumentScene::new(vec![page], resources.clone()).unwrap();
+        let page_arc = Arc::new(page);
         CompileOutput {
             font_data: BTreeMap::new(),
             image_data: BTreeMap::new(),
-            document: doc,
             pages: vec![page_arc],
             updated_pages: vec![0],
             resources: Arc::new(resources),
@@ -815,7 +813,6 @@ impl CompilerBackend for FailingMockBackend {
             2 => Ok(CompileOutput {
                 font_data: BTreeMap::new(),
                 image_data: BTreeMap::new(),
-                document: DocumentScene::empty(),
                 pages: Vec::new(),
                 updated_pages: Vec::new(),
                 resources: Arc::new(ResourceRegistry::new()),
@@ -883,8 +880,7 @@ impl FailingMockBackend {
             )
             .unwrap();
             let page = PageScene::new(0, Size::US_LETTER, vec![item], &resources).unwrap();
-            out.pages = vec![Arc::new(page.clone())];
-            out.document = DocumentScene::new(vec![page], resources.clone()).unwrap();
+            out.pages = vec![Arc::new(page)];
             out.resources = Arc::new(resources);
         }
         out
@@ -1088,7 +1084,6 @@ impl CompilerBackend for OwnFontBackend {
         Ok(CompileOutput {
             font_data: BTreeMap::from([(content_hash, Arc::from(font))]),
             image_data: BTreeMap::new(),
-            document: DocumentScene::new(vec![page.clone()], resources.clone()).unwrap(),
             pages: vec![Arc::new(page)],
             updated_pages: vec![0],
             resources: Arc::new(resources),

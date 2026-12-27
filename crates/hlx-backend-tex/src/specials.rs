@@ -21,13 +21,7 @@ pub fn resolve_named_links(
     page_count: u32,
     resources: &ResourceRegistry,
 ) -> Result<Option<PageScene>, TexBridgeError> {
-    let lookup = |target: &LinkTarget| match target {
-        LinkTarget::NamedDest(name) => destinations
-            .get(name)
-            .filter(|(page, _)| *page < page_count)
-            .map(|&(page, y_pt)| LinkTarget::InternalPage { page, y_pt }),
-        LinkTarget::InternalPage { .. } | LinkTarget::ExternalUri(_) => None,
-    };
+    let lookup = |target: &LinkTarget| find_target(target, destinations, page_count);
     if !any_link(&page.items, &lookup) {
         return Ok(None);
     }
@@ -35,6 +29,53 @@ pub fn resolve_named_links(
     rewrite_links(&mut resolved.items, &lookup);
     resolved.recompute_hashes(resources)?;
     Ok(Some(resolved))
+}
+
+fn find_target(
+    target: &LinkTarget,
+    destinations: &DestinationTable,
+    page_count: u32,
+) -> Option<LinkTarget> {
+    match target {
+        LinkTarget::NamedDest(name) => destinations
+            .get(name)
+            .filter(|(page, _)| *page < page_count)
+            .map(|&(page, y_pt)| LinkTarget::InternalPage { page, y_pt }),
+        LinkTarget::InternalPage { .. } | LinkTarget::ExternalUri(_) => None,
+    }
+}
+
+/// Whether [`resolve_named_links`] would turn `page` into `linked` again.
+pub(crate) fn links_are_current(
+    page: &PageScene,
+    linked: &PageScene,
+    destinations: &DestinationTable,
+    page_count: u32,
+) -> bool {
+    fn same(raw: &[SceneItem], linked: &[SceneItem], lookup: &Lookup<'_>) -> bool {
+        raw.iter()
+            .zip(linked)
+            .all(|(raw, linked)| match (&raw.kind, &linked.kind) {
+                (SceneKind::LinkAnnotation(raw), SceneKind::LinkAnnotation(linked)) => {
+                    lookup(&raw.target).as_ref().unwrap_or(&raw.target) == &linked.target
+                }
+                (SceneKind::Group(raw), SceneKind::Group(linked)) => {
+                    same(&raw.children, &linked.children, lookup)
+                }
+                _ => true,
+            })
+    }
+    type Lookup<'a> = dyn Fn(&LinkTarget) -> Option<LinkTarget> + 'a;
+    same(&page.items, &linked.items, &|target| {
+        find_target(target, destinations, page_count)
+    })
+}
+
+/// Whether `page` has links that depend on where named destinations are.
+pub(crate) fn has_named_links(page: &PageScene) -> bool {
+    any_link(&page.items, &|target| {
+        matches!(target, LinkTarget::NamedDest(_)).then(|| target.clone())
+    })
 }
 
 fn any_link(items: &[SceneItem], lookup: &impl Fn(&LinkTarget) -> Option<LinkTarget>) -> bool {

@@ -112,6 +112,11 @@ export class HlxWorkerClient {
     return res.data;
   }
 
+  /** Makes room for an edit that waits for `driveBackground`. */
+  interrupt(): void {
+    this.worker.postMessage({ id: 0, type: 'interrupt' } satisfies WorkerRequest);
+  }
+
   async renderPage(
     pageIndex: number,
     dpi: number,

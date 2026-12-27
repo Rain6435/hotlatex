@@ -1,0 +1,4 @@
+# Every browser that the web editor supports has these instructions. They speed up drawing and
+# hashing.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "target-feature=+simd128"]

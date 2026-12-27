@@ -70,6 +70,8 @@ pub struct HotLatexEngine {
     background_dirty: bool,
     pdf_session: IncrementalPdfSession,
     current_doc: Option<DocumentScene>,
+    /// Backend pages that `current_doc` holds copies of, to recognize them without comparing.
+    committed_pages: Vec<Arc<PageScene>>,
     spatial_snapshot: Arc<RwLock<SpatialSnapshot>>,
     last_diagnostics: Vec<Diagnostic>,
     events: Vec<EngineEvent>,
@@ -132,6 +134,7 @@ impl HotLatexEngine {
             background_dirty: false,
             pdf_session,
             current_doc: None,
+            committed_pages: Vec::new(),
             spatial_snapshot: Arc::new(RwLock::new(SpatialSnapshot::default())),
             last_diagnostics: Vec::new(),
             events: Vec::new(),
@@ -243,6 +246,7 @@ impl HotLatexEngine {
 
         self.pdf_session = fresh_session;
         self.current_doc = Some(initial_doc);
+        self.committed_pages = output.pages;
         self.last_diagnostics = diagnostics.clone();
         self.pending_edits.clear();
         self.pending_vfs_changes.clear();
@@ -874,7 +878,7 @@ impl HotLatexEngine {
             self.config.dirty_rect_padding_pt,
         )?;
 
-        let displaced = advance_document(doc, output, keep_tail);
+        let displaced = advance_document(doc, &self.committed_pages, output, keep_tail);
         supply_mounted_assets(&mut self.pdf_session, &doc.resources, &self.mounted_blobs);
         supply_backend_assets(&mut self.pdf_session, output);
         let patch = match self.pdf_session.apply_diff(&diff, doc, &doc.resources) {
@@ -896,6 +900,13 @@ impl HotLatexEngine {
                 return Ok(None);
             }
         };
+
+        if !keep_tail {
+            self.committed_pages.clear();
+        }
+        let replaced = output.pages.len().min(self.committed_pages.len());
+        self.committed_pages
+            .splice(..replaced, output.pages.iter().cloned());
 
         if let Some(doc) = &self.current_doc {
             self.update_spatial_index(&diff, &doc.pages, sources)?;
@@ -1161,6 +1172,7 @@ fn supply_mounted_assets(
 ) {
     for fid in resources.font_ids() {
         if let Some(res) = resources.font(fid)
+            && !session.has_font_bytes(res.content_hash)
             && let Some(bytes) = mounted_blobs.get(&res.content_hash)
         {
             session.provide_font_bytes(res.content_hash, bytes.to_vec());
@@ -1168,6 +1180,7 @@ fn supply_mounted_assets(
     }
     for iid in resources.image_ids() {
         if let Some(res) = resources.image(iid)
+            && !session.has_image_bytes(res.content_hash)
             && let Some(bytes) = mounted_blobs.get(&res.content_hash)
         {
             session.provide_image_bytes(res.content_hash, bytes.to_vec());
@@ -1242,12 +1255,20 @@ impl DisplacedScene {
 /// beyond the output stay unchanged; otherwise they are removed.
 fn advance_document(
     doc: &mut DocumentScene,
+    committed: &[Arc<PageScene>],
     output: &CompileOutput,
     keep_tail: bool,
 ) -> DisplacedScene {
     let page_count = doc.pages.len();
     let mut pages = Vec::new();
     for (index, new_page) in output.pages.iter().enumerate() {
+        if index < page_count
+            && committed
+                .get(index)
+                .is_some_and(|page| Arc::ptr_eq(page, new_page))
+        {
+            continue;
+        }
         match doc.pages.get_mut(index) {
             Some(current) if *current == **new_page => {}
             Some(current) => {

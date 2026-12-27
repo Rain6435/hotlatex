@@ -10,7 +10,7 @@ use std::time::Instant;
 use hlx_backend::{
     CancelToken, CompileMetrics, CompileOutput, Diagnostic, DiagnosticCode, Severity,
 };
-use hlx_scene::{DocumentScene, PageScene, ResourceRegistry};
+use hlx_scene::{PageScene, ResourceRegistry};
 use hlx_span::{LineIndex, SpanId, SpanTable};
 use hlx_vfs::{ContentHash, EditSummary, FileId, Vfs};
 
@@ -544,14 +544,6 @@ impl SnapshotCoordinator {
         let layout_us = start.elapsed().as_micros() as u64;
         let pages_built = output_pages.len() as u32;
         let resources_arc = Arc::new(self.resources.clone());
-        let doc_pages = if stop_after_page.is_none() {
-            output_pages.iter().map(|p| (**p).clone()).collect()
-        } else {
-            updated_pages
-                .iter()
-                .filter_map(|&idx| output_pages.get(idx as usize).map(|p| (**p).clone()))
-                .collect()
-        };
 
         let metrics = CompileMetrics {
             parse_us: 0,
@@ -577,10 +569,6 @@ impl SnapshotCoordinator {
         };
 
         Ok(CompileOutput {
-            document: DocumentScene {
-                resources: (*resources_arc).clone(),
-                pages: doc_pages,
-            },
             pages: output_pages,
             updated_pages,
             font_data: self.embeddable_fonts(),
@@ -1676,7 +1664,6 @@ impl SnapshotCoordinator {
                 vfs,
                 Some(root_file),
                 &mut self.spans,
-                &self.resources,
             )?;
             let page_idx = page.page_index;
             let arc_page = Arc::new(page);

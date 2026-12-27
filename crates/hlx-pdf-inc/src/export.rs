@@ -86,9 +86,19 @@ impl PdfDate {
                 reason: format!("month {month} out of range 1..=12"),
             });
         }
-        if !(1..=31).contains(&day) {
+        let max_day = match month {
+            2 if year.is_multiple_of(4)
+                && (!year.is_multiple_of(100) || year.is_multiple_of(400)) =>
+            {
+                29
+            }
+            2 => 28,
+            4 | 6 | 9 | 11 => 30,
+            _ => 31,
+        };
+        if !(1..=max_day).contains(&day) {
             return Err(PdfError::InvalidDate {
-                reason: format!("day {day} out of range 1..=31"),
+                reason: format!("day {day} out of range 1..={max_day} for month {month}"),
             });
         }
         if hour > 23 {
@@ -434,4 +444,21 @@ fn derive_deterministic_uuid(domain: &[u8], seed: &[u8; 16], extra: &[u8]) -> St
         b[14],
         b[15]
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_days_that_do_not_exist_in_the_month() {
+        assert!(PdfDate::new(2026, 2, 31, 0, 0, 0, 0).is_err());
+        assert!(PdfDate::new(2026, 4, 31, 0, 0, 0, 0).is_err());
+        assert!(PdfDate::new(2026, 2, 29, 0, 0, 0, 0).is_err());
+        assert!(PdfDate::new(2100, 2, 29, 0, 0, 0, 0).is_err());
+        assert!(PdfDate::new(2024, 2, 29, 0, 0, 0, 0).is_ok());
+        assert!(PdfDate::new(2000, 2, 29, 0, 0, 0, 0).is_ok());
+        assert!(PdfDate::new(2026, 4, 30, 0, 0, 0, 0).is_ok());
+        assert!(PdfDate::new(2026, 12, 31, 0, 0, 0, 0).is_ok());
+    }
 }

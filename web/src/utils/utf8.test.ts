@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 
 import {
   computeMinimalUtf8Edit,
-  editBetween,
   lineColUtf16ToUtf8Col,
   utf16OffsetToUtf8ByteOffset,
   utf16RangeToUtf8Range,
@@ -150,19 +149,44 @@ describe('computeMinimalUtf8Edit', () => {
   });
 });
 
-describe('editBetween', () => {
-  it.each([
-    ['abc', 'abXc'],
-    ['aaa', 'aa'],
-    ['é😀b', 'é😁b'],
-    ['', 'ü'],
-    ['x\ny', ''],
-  ])('turns %j into %j', (before, after) => {
-    const edit = editBetween(before, after)!;
-    expect(applyUtf8Edit(before, edit.startByte, edit.endByte, edit.replacement)).toBe(after);
-  });
+describe('computeMinimalUtf8Edit with random edits', () => {
+  // Seeded so that a failure can be reproduced.
+  let seed = 12345;
+  const random = (n: number): number => {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    return seed % n;
+  };
+  const pieces = ['a', ' ', '\n', '\\', 'é', 'α', '中', '😀', '👨‍👩‍👧', '🚀', '\r\n'];
+  const randomText = (len: number): string =>
+    Array.from({ length: len }, () => pieces[random(pieces.length)]).join('');
 
-  it('returns null without a change', () => {
-    expect(editBetween('same', 'same')).toBeNull();
+  it('turns the old text into the new text, on code point boundaries', () => {
+    for (let round = 0; round < 2000; round += 1) {
+      const before = randomText(random(12));
+      // Several edits in a row, as typing does before the worker catches up.
+      let after = before;
+      for (let k = 1 + random(4); k > 0; k -= 1) {
+        // Edit by code points, so that the text never gets a lone surrogate.
+        const chars = Array.from(after);
+        const at = random(chars.length + 1);
+        const cut = random(4);
+        const insert = randomText(random(4));
+        after = chars.slice(0, at).join('') + insert + chars.slice(at + cut).join('');
+      }
+      const delta = computeMinimalUtf8Edit(before, after);
+      if (before === after) {
+        expect(delta).toBeNull();
+        continue;
+      }
+      const edit = delta!;
+      expect(applyUtf8Edit(before, edit.startByte, edit.endByte, edit.replacement), `${JSON.stringify([before, after])}`).toBe(after);
+      // Offsets must not fall inside a UTF-8 sequence.
+      const bytes = encoder.encode(before);
+      for (const offset of [edit.startByte, edit.endByte]) {
+        if (offset < bytes.byteLength) {
+          expect((bytes[offset]! & 0xc0) === 0x80, JSON.stringify([before, after])).toBe(false);
+        }
+      }
+    }
   });
 });

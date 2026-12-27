@@ -26,6 +26,7 @@ export class TexTree {
   readonly #directories = new Set<string>();
   readonly #contents = new Map<string, Uint8Array>();
   readonly #unpacked = new Set<number>();
+  readonly #downloads = new Map<number, Promise<void>>();
   #pathOfName: Map<string, string> | null = null;
 
   constructor(index: TreeIndex, fetchBlob: (name: string) => Uint8Array) {
@@ -109,12 +110,17 @@ export class TexTree {
     await Promise.all(
       [...wanted]
         .filter((blob) => !this.#unpacked.has(blob))
-        .map(async (blob) => {
-          // A failed download is tried again when the engine opens the file.
-          const bytes = await download(this.#index.blobs[blob]!).catch(() => null);
-          if (bytes) {
-            this.#unpack(blob, bytes);
+        .map((blob) => {
+          let running = this.#downloads.get(blob);
+          if (!running) {
+            running = download(this.#index.blobs[blob]!)
+              .then((bytes) => this.#unpack(blob, bytes))
+              // A failed download is tried again when the engine opens the file.
+              .catch(() => undefined)
+              .finally(() => this.#downloads.delete(blob));
+            this.#downloads.set(blob, running);
           }
+          return running;
         }),
     );
   }

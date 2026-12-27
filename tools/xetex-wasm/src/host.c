@@ -15,6 +15,7 @@
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <wasm_simd128.h>
@@ -193,28 +194,137 @@ EMSCRIPTEN_KEEPALIVE void hlx_resume(void) {
     uexit(history == 0 || history == 1 ? 0 : 1);
 }
 
-/* Saved memory: one full copy above the heap, against which later states are compared. */
+/* Saved memory: a copy of the memory above the heap, against which later states are compared.
+
+   Most of XeTeX's memory is unused or hardly ever written, so looking at all of it would take most
+   of the time of an edit. Unused parts of its arrays are left out, and the tables with an entry for
+   every Unicode character keep a list of the pages that were written. */
+
+#define PAGE 4096u
 
 EMSCRIPTEN_KEEPALIVE uint32_t hlx_heap_end(void) { return (uint32_t)heap_end; }
-EMSCRIPTEN_KEEPALIVE void hlx_limit_heap(uint32_t limit) { heap_limit = limit; }
 
-/* Lists the 4 KiB pages of [from, end) that differ from their copy at `saved`. */
-EMSCRIPTEN_KEEPALIVE int hlx_changed_pages(uint32_t end, uint32_t saved, uint32_t *list) {
-    int count = 0;
-    for (uint32_t page = 0; page < end; page += 4096) {
-        const v128_t *a = (const v128_t *)(uintptr_t)page;
-        const v128_t *b = (const v128_t *)(uintptr_t)(saved + page);
-        for (int i = 0; i < 256; i += 8) {
-            v128_t d = wasm_v128_xor(a[i], b[i]);
-            for (int k = 1; k < 8; k++)
-                d = wasm_v128_or(d, wasm_v128_xor(a[i + k], b[i + k]));
-            if (wasm_v128_any_true(d)) {
-                list[count++] = page;
-                break;
-            }
+/* First entry and end of the large tables in `eqtb`. `hooks.py` checks that only assignments that
+   call `hlx_eqtb_write` change them. */
+static const int tables[][2] = {
+    {1, 2228225},       /* active characters and one-letter commands */
+    {2256168, 8940840}, /* category, lower case, upper case, space factor and math codes */
+    {8941183, 10055295} /* delimiter codes */
+};
+#define TABLE_COUNT 3
+#define EQTB_SIZE 10055573
+#define HASH_BASE 2228226
+/* End of the names of commands outside `hash_extra`, which come before those of the fonts. */
+#define FONT_ID_BASE 2245338
+#define UNDEFINED_COMMAND 2254339
+
+static uintptr_t saved_copy;
+static unsigned char written[EQTB_SIZE / (PAGE / sizeof(memoryword)) + 2];
+
+static uintptr_t page_up(const void *address) {
+    return ((uintptr_t)address + PAGE - 1) & ~(uintptr_t)(PAGE - 1);
+}
+static uintptr_t page_down(const void *address) { return (uintptr_t)address & ~(uintptr_t)(PAGE - 1); }
+
+/* Called before `eqtb[p]` changes. The first change of a page in the tables saves it. */
+void hlx_eqtb_write(int p) {
+    if (!saved_copy)
+        return;
+    uintptr_t page = page_down(&zeqtb[p]);
+    for (int i = 0; i < TABLE_COUNT; i++) {
+        /* The page at either end of a table has other entries, too, and counts as used memory. */
+        if (page < page_up(&zeqtb[tables[i][0]]) || page >= page_down(&zeqtb[tables[i][1]]))
+            continue;
+        unsigned char *flag = &written[(page - page_down(zeqtb)) / PAGE];
+        if (!*flag) {
+            *flag = 1;
+            memcpy((void *)(saved_copy + page), (void *)page, PAGE);
         }
     }
+}
+
+/* Called for the `n`th command in `hash_extra`. What is behind the last one is not put back with
+   older memory, so it may hold a later command. */
+void hlx_new_command(int n) {
+    memset(&hash[EQTB_SIZE + n], 0, sizeof *hash);
+    zeqtb[EQTB_SIZE + n] = zeqtb[UNDEFINED_COMMAND];
+}
+
+/* Prepares for a copy of the memory at `address`, which the heap may not reach. */
+EMSCRIPTEN_KEEPALIVE void hlx_keep_copy(uint32_t address) {
+    heap_limit = saved_copy = address;
+    memset(written, 0, sizeof written);
+}
+
+static uint32_t *unused(uint32_t *out, const void *from, const void *to) {
+    if (page_up(from) < page_down(to)) {
+        *out++ = (uint32_t)page_up(from);
+        *out++ = (uint32_t)page_down(to);
+    }
+    return out;
+}
+
+static int by_start(const void *a, const void *b) {
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return (x > y) - (x < y);
+}
+
+/* Lists the [from, to) pairs of memory below `end` that may matter, without the large tables. */
+EMSCRIPTEN_KEEPALIVE int hlx_used_ranges(uint32_t end, uint32_t *list) {
+    uint32_t gaps[2 * (TABLE_COUNT + 8)], *next = gaps;
+    for (int i = 0; i < TABLE_COUNT; i++)
+        next = unused(next, &zeqtb[tables[i][0]], &zeqtb[tables[i][1]]);
+    next = unused(next, &zeqtb[EQTB_SIZE + hashhigh + 1], &zeqtb[eqtbtop]);
+    next = unused(next, &hash[hashoffset], &hash[HASH_BASE]);
+    next = unused(next, &hash[FONT_ID_BASE + fontmax + 1], &hash[EQTB_SIZE]);
+    next = unused(next, &hash[EQTB_SIZE + hashhigh + 1], &hash[hashtop]);
+    next = unused(next, &zmem[lomemmax + 1], &zmem[himemmin]);
+    next = unused(next, &fontinfo[fmemptr], &fontinfo[fontmemsize]);
+    next = unused(next, &strpool[poolptr], &strpool[poolsize]);
+    qsort(gaps, (next - gaps) / 2, 2 * sizeof *gaps, by_start);
+
+    int count = 0;
+    uint32_t from = 0;
+    for (uint32_t *gap = gaps; gap < next; gap += 2) {
+        list[count++] = from;
+        list[count++] = gap[0];
+        from = gap[1];
+    }
+    list[count++] = from;
+    list[count++] = end;
+    return count / 2;
+}
+
+/* Lists the pages of the large tables that were written since the copy was made. */
+EMSCRIPTEN_KEEPALIVE int hlx_written_pages(uint32_t *list) {
+    int count = 0;
+    for (uint32_t i = 0; i < sizeof written; i++)
+        if (written[i])
+            list[count++] = (uint32_t)page_down(zeqtb) + i * PAGE;
     return count;
+}
+
+static int differs(uint32_t page) {
+    const v128_t *a = (const v128_t *)(uintptr_t)page;
+    const v128_t *b = (const v128_t *)(saved_copy + page);
+    for (int i = 0; i < 256; i += 8) {
+        v128_t d = wasm_v128_xor(a[i], b[i]);
+        for (int k = 1; k < 8; k++)
+            d = wasm_v128_or(d, wasm_v128_xor(a[i + k], b[i + k]));
+        if (wasm_v128_any_true(d))
+            return 1;
+    }
+    return 0;
+}
+
+/* Lists the pages in `count` ranges and in the large tables that differ from their copy. */
+EMSCRIPTEN_KEEPALIVE int hlx_changed_pages(const uint32_t *ranges, int count, uint32_t *list) {
+    int changed = 0;
+    for (int i = 0; i < count; i++)
+        for (uint32_t page = ranges[2 * i]; page < ranges[2 * i + 1]; page += PAGE)
+            if (differs(page))
+                list[changed++] = page;
+    return changed + hlx_written_pages(list + changed);
 }
 
 #endif

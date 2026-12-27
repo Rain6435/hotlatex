@@ -228,7 +228,19 @@ pub fn diff_page_lists(
     removed_pages.sort_unstable();
     modified_pages.sort_by_key(|m| m.page_index);
 
-    let (new_fonts, new_images) = diff_resources((old, old_resources), (new, new_resources));
+    // Unchanged pages refer to the same resources as before, all of which are registered.
+    let changed_old = modified_pages
+        .iter()
+        .map(|m| m.old_page_index)
+        .chain(removed_pages.iter().copied())
+        .filter_map(|index| old.get(index as usize).copied());
+    let changed_new = modified_pages
+        .iter()
+        .map(|m| m.page_index)
+        .chain(inserted_pages.iter().copied())
+        .filter_map(|index| new.get(index as usize).copied());
+    let (new_fonts, new_images) =
+        diff_resources((changed_old, old_resources), (changed_new, new_resources));
 
     DocumentDiff {
         unchanged_pages,
@@ -443,9 +455,9 @@ fn index_items(items: &[SceneItem]) -> BTreeMap<(ItemId, u32), &SceneItem> {
     indexed
 }
 
-fn diff_resources(
-    (old, old_resources): (&[&PageScene], &ResourceRegistry),
-    (new, new_resources): (&[&PageScene], &ResourceRegistry),
+fn diff_resources<'a>(
+    (old, old_resources): (impl Iterator<Item = &'a PageScene>, &ResourceRegistry),
+    (new, new_resources): (impl Iterator<Item = &'a PageScene>, &ResourceRegistry),
 ) -> (Vec<FontId>, Vec<ImageId>) {
     let (old_fonts, old_images) = collect_doc_resource_ids(old, old_resources);
     let (new_all_fonts, new_all_images) = collect_doc_resource_ids(new, new_resources);
@@ -481,8 +493,8 @@ fn diff_resources(
     (new_fonts, new_images)
 }
 
-fn collect_doc_resource_ids(
-    pages: &[&PageScene],
+fn collect_doc_resource_ids<'a>(
+    pages: impl Iterator<Item = &'a PageScene>,
     resources: &ResourceRegistry,
 ) -> (BTreeSet<FontId>, BTreeSet<ImageId>) {
     let mut fonts: BTreeSet<FontId> = resources.font_ids().collect();

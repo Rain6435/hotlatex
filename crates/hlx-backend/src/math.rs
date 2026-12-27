@@ -8,6 +8,10 @@ use ttf_parser::Face as TtfFace;
 use crate::diagnostics::DiagnosticCode;
 use crate::font::shape_text_run;
 
+/// Deepest nesting of groups and commands the math parser recurses into. Deeper input is cut off
+/// with a diagnostic, so that a stack overflow cannot abort the process.
+const MAX_MATH_NESTING: usize = 64;
+
 /// Non-fatal diagnostic reported while parsing a math expression.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MathDiagnostic {
@@ -927,6 +931,9 @@ struct MathParser<'a> {
     src: &'a str,
     pos: usize,
     diagnostics: Vec<MathDiagnostic>,
+    /// Number of atoms being parsed, one per level of recursion.
+    depth: usize,
+    nesting_reported: bool,
 }
 
 impl<'a> MathParser<'a> {
@@ -935,6 +942,8 @@ impl<'a> MathParser<'a> {
             src,
             pos: 0,
             diagnostics: Vec::new(),
+            depth: 0,
+            nesting_reported: false,
         }
     }
 
@@ -1350,6 +1359,24 @@ impl<'a> MathParser<'a> {
     }
 
     fn parse_single_atom(&mut self, stop: SeqStop<'_>) -> Option<MathNode> {
+        if self.depth >= MAX_MATH_NESTING {
+            if !self.nesting_reported {
+                self.nesting_reported = true;
+                self.diagnostics.push(MathDiagnostic {
+                    offset: self.pos,
+                    code: DiagnosticCode::MacroRecursionLimit,
+                    message: format!("math is nested more than {MAX_MATH_NESTING} levels deep"),
+                });
+            }
+            return None;
+        }
+        self.depth += 1;
+        let atom = self.parse_single_atom_inner(stop);
+        self.depth -= 1;
+        atom
+    }
+
+    fn parse_single_atom_inner(&mut self, stop: SeqStop<'_>) -> Option<MathNode> {
         self.skip_ws();
         let start_pos = self.pos;
         let ch = self.peek()?;
@@ -3964,5 +3991,27 @@ pub(crate) fn shift_items(items: &mut [SceneItem], dx: f64, dy: f64) {
                 shift_items(&mut g.children, dx, dy);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deeply_nested_groups_are_cut_off_with_a_diagnostic() {
+        let depth = 10_000;
+        let src = format!("{}x{}", "{".repeat(depth), "}".repeat(depth));
+        let (_, diagnostics) = parse_math_with_diags(&src);
+        assert_eq!(
+            diagnostics
+                .iter()
+                .filter(|d| d.message.contains("nested more than"))
+                .count(),
+            1
+        );
+        let frac = "\\frac".repeat(depth);
+        let (_, diagnostics) = parse_math_with_diags(&frac);
+        assert!(!diagnostics.is_empty());
     }
 }

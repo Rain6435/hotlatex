@@ -86,14 +86,11 @@ impl CompileMetrics {
 /// [`CompilerBackend::converge_background`].
 #[derive(Debug, Clone)]
 pub struct CompileOutput {
-    /// Produced document scene containing full pages (on `converge_background`) or incremental
-    /// changed [`PageScene`] updates (on `compile_viewport`).
-    pub document: DocumentScene,
     /// Zero-copy shared handles to every page built (`0..pages_built`).
     pub pages: Vec<Arc<PageScene>>,
     /// Sorted 0-based indices of pages whose content changed since the previous compile.
     pub updated_pages: Vec<u32>,
-    /// Shared resource registry referenced by items inside `document` and `pages`.
+    /// Shared resource registry referenced by items inside `pages`.
     pub resources: Arc<ResourceRegistry>,
     /// OpenType bytes to embed for fonts in `resources`, keyed by content hash. Fonts that are
     /// built in or mounted in the project may be missing here.

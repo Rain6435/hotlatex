@@ -29,6 +29,8 @@ pub struct WasmCore {
     tex_pages: Option<TexPageStream>,
     opened: bool,
     doc_seed: [u8; 16],
+    /// Page dimensions that the host knows.
+    page_sizes: Vec<WasmPageSize>,
 }
 
 impl WasmCore {
@@ -95,6 +97,7 @@ impl WasmCore {
             tex_pages,
             opened: false,
             doc_seed,
+            page_sizes: Vec::new(),
         })
     }
 
@@ -150,11 +153,8 @@ impl WasmCore {
         let pdf_arc: Arc<[u8]> = Arc::from(self.engine.current_pdf_bytes());
         self.renderer.load_pdf(pdf_arc)?;
 
-        let mut page_sizes = Vec::with_capacity(initial.page_count as usize);
-        for page_index in 0..initial.page_count {
-            let size = self.renderer.page_size_pt(page_index)?;
-            page_sizes.push(WasmPageSize::from(size));
-        }
+        let page_sizes = self.current_page_sizes()?;
+        self.page_sizes.clone_from(&page_sizes);
 
         let diagnostics = initial
             .diagnostics
@@ -206,6 +206,7 @@ impl WasmCore {
                 invalidated_tiles: Vec::new(),
                 diagnostics: self.current_diagnostics(),
                 page_count: self.engine.page_count(),
+                page_sizes: None,
                 latency_ms: clock.elapsed_ms_f32(),
                 compacted: false,
             });
@@ -259,6 +260,7 @@ impl WasmCore {
                 invalidated_tiles,
                 diagnostics,
                 page_count: self.engine.page_count(),
+                page_sizes: self.changed_page_sizes()?,
                 latency_ms: clock.elapsed_ms_f32(),
                 compacted: false,
             })
@@ -284,6 +286,7 @@ impl WasmCore {
                 invalidated_tiles,
                 diagnostics,
                 page_count: self.engine.page_count(),
+                page_sizes: None,
                 latency_ms: clock.elapsed_ms_f32(),
                 compacted: false,
             })
@@ -352,6 +355,7 @@ impl WasmCore {
                 invalidated_tiles: Vec::new(),
                 diagnostics,
                 page_count,
+                page_sizes: self.changed_page_sizes()?,
                 latency_ms: clock.elapsed_ms_f32(),
                 compacted: true,
             });
@@ -376,6 +380,7 @@ impl WasmCore {
                 invalidated_tiles,
                 diagnostics,
                 page_count,
+                page_sizes: self.changed_page_sizes()?,
                 latency_ms: clock.elapsed_ms_f32(),
                 compacted: false,
             })
@@ -390,6 +395,7 @@ impl WasmCore {
                 invalidated_tiles: Vec::new(),
                 diagnostics,
                 page_count,
+                page_sizes: None,
                 latency_ms: clock.elapsed_ms_f32(),
                 compacted: false,
             })
@@ -485,6 +491,22 @@ impl WasmCore {
         };
         let bytes = self.engine.export_pdf(config)?;
         Ok(bytes)
+    }
+
+    fn current_page_sizes(&self) -> Result<Vec<WasmPageSize>, WasmError> {
+        (0..self.engine.page_count())
+            .map(|page_index| Ok(self.renderer.page_size_pt(page_index)?.into()))
+            .collect()
+    }
+
+    /// Returns the page dimensions unless they are as the host knows them.
+    fn changed_page_sizes(&mut self) -> Result<Option<Vec<WasmPageSize>>, WasmError> {
+        let page_sizes = self.current_page_sizes()?;
+        if page_sizes == self.page_sizes {
+            return Ok(None);
+        }
+        self.page_sizes.clone_from(&page_sizes);
+        Ok(Some(page_sizes))
     }
 
     fn ensure_opened(&self) -> Result<(), WasmError> {

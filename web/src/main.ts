@@ -1,9 +1,8 @@
 import './styles.css';
 
 import { getSampleTemplates, type SampleTemplate } from './templates/samples.ts';
-import { isTexAvailable } from './tex/loadTex.ts';
 import { TEX_BASE_URL } from './tex/location.ts';
-import type { ExportPdfMode, TypesettingEngine, Utf8EditDelta } from './types/protocol.ts';
+import type { ExportPdfMode, TypesettingEngine } from './types/protocol.ts';
 import { DiagnosticsPanel } from './ui/diagnosticsPanel.ts';
 import { LatexEditor } from './ui/editor.ts';
 import { attachSplitPane } from './ui/splitPane.ts';
@@ -11,13 +10,20 @@ import { AppToolbar, formatBytes, type PaneView } from './ui/toolbar.ts';
 import { PdfCanvasViewer } from './ui/viewer.ts';
 import { extractDocumentMetadata } from './utils/metadata.ts';
 import { readProject } from './utils/projectFiles.ts';
-import { editBetween } from './utils/utf8.ts';
+import { probeTexFiles } from './utils/texProbe.ts';
+import { computeMinimalUtf8Edit } from './utils/utf8.ts';
 import { HlxWorkerClient, HlxWorkerError } from './worker/workerClient.ts';
 
 const BG_DEBOUNCE_MS = 150;
 const MAX_BG_PASSES = 6;
 /** Time without edits before a document that could not be opened is tried again. */
 const REOPEN_DEBOUNCE_MS = 600;
+/** How long the first document waits for the answer about full LaTeX before it opens without it. */
+const TEX_FIRST_ANSWER_WAIT_MS = 3000;
+/** Pauses before asking again after the server could not be reached; the last one is kept. */
+const TEX_RETRY_DELAYS_MS = [2000, 5000, 15000, 60000];
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 const templates = getSampleTemplates();
 let activeTemplate: SampleTemplate = templates[0]!;
@@ -31,15 +37,25 @@ let lastPatchSizeBytes: number | null = null;
 let bgTimer: number | null = null;
 let editQueue: Promise<void> = Promise.resolve();
 let openGeneration = 0;
-const hasXetex = await isTexAvailable(TEX_BASE_URL);
-let activeEngine: TypesettingEngine = hasXetex ? 'xetex' : 'builtin';
+let activeEngine: TypesettingEngine = 'builtin';
+/** Set once the user picks an engine, so that the answer about full LaTeX does not change it. */
+let engineChosen = false;
+/** Set once the first document is being opened. */
+let booted = false;
+let resolveTexAnswer: () => void = () => undefined;
+const texAnswered = new Promise<void>((resolve) => {
+  resolveTexAnswer = resolve;
+});
 /** Whether there is only room for one pane; the same condition as in styles.css. */
 const smallScreen = window.matchMedia(
   '(max-width: 760px), (max-height: 500px) and (pointer: coarse)',
 );
 const initialZoom = smallScreen.matches ? 'fit' : 1;
-/** Edits that wait in `editQueue`. */
-let waitingEdits = 0;
+/** The text that the open document in the worker has applied so far. */
+let workerText: string | null = null;
+/** Set while a job in `editQueue` will send the editor's text to the worker. */
+let syncQueued = false;
+let backgroundRuns = false;
 /** Set while the document has never compiled, so that there is nothing to edit yet. */
 let openFailed = false;
 let reopenTimer: number | null = null;
@@ -178,11 +194,14 @@ function scheduleBackgroundPass(): void {
       const maxPasses = activeEngine === 'xetex' ? Infinity : MAX_BG_PASSES;
       for (let pass = 0; pass < maxPasses; pass += 1) {
         // An edit goes first and then schedules the background pass again.
-        if (gen !== openGeneration || waitingEdits > 0) {
+        if (gen !== openGeneration || syncQueued) {
           return;
         }
-        const bg = await worker.driveBackground(viewer.currentDpi);
-        if (gen !== openGeneration) {
+        backgroundRuns = true;
+        const bg = await worker.driveBackground(viewer.currentDpi).finally(() => {
+          backgroundRuns = false;
+        });
+        if (gen !== openGeneration || bg.interrupted) {
           return;
         }
         diagnosticsPanel.update(bg.diagnostics);
@@ -195,15 +214,15 @@ function scheduleBackgroundPass(): void {
           if (!bg.compacted && bg.changed && bg.patchSizeBytes > 0) {
             lastPatchSizeBytes = bg.patchSizeBytes;
           }
-          viewer.syncPageCount(bg.pageCount);
+          viewer.syncPages(bg.pageCount, bg.pageSizes);
           if (bg.compacted) {
             viewer.invalidateAllPages();
             showToast(
               `Auto-compacted session PDF (${formatBytes(bg.totalPdfBytes)}, 1 %%EOF)`,
               'success',
             );
-          } else if (bg.dirtyRegions.length > 0) {
-            viewer.applyDirtyRegions(bg.dirtyRegions);
+          } else if (bg.dirtyRects.length > 0) {
+            viewer.applyDirtyRegions(bg.dirtyRegions, bg.dirtyRects);
           }
           updateHud();
         }
@@ -217,10 +236,9 @@ function scheduleBackgroundPass(): void {
   }, BG_DEBOUNCE_MS);
 }
 
-function handleEdits(edits: Utf8EditDelta[]): void {
-  const gen = openGeneration;
+function handleEdits(): void {
   if (activeFileId === null) {
-    // `openDocument` compares the text when it is ready.
+    // `openDocument` sends the text that changed meanwhile when it is ready.
     if (openFailed) {
       if (reopenTimer !== null) {
         window.clearTimeout(reopenTimer);
@@ -229,42 +247,75 @@ function handleEdits(edits: Utf8EditDelta[]): void {
     }
     return;
   }
-  const fileId = activeFileId;
+  queueEditSync();
+}
 
-  waitingEdits += 1;
+/**
+ * Queues a job that sends the difference between the worker's text and the editor's text. Edits
+ * that arrive while a job waits are sent together by that job.
+ */
+function queueEditSync(): void {
+  if (syncQueued) {
+    return;
+  }
+  syncQueued = true;
+  if (backgroundRuns) {
+    worker.interrupt();
+  }
+  let gen = openGeneration;
   editQueue = editQueue
     .then(async () => {
-      waitingEdits -= 1;
-      if (gen !== openGeneration || activeFileId !== fileId) {
-        return;
-      }
-      const res = await worker.applyEdit(fileId, edits, viewer.currentDpi);
-      if (gen !== openGeneration) {
-        return;
-      }
-      lastLatencyMs = res.latencyMs;
-      revision = res.revision;
-      eofCount = res.eofCount;
-      pageCount = res.pageCount;
-      if (res.changed) {
-        lastPatchSizeBytes = res.patchSizeBytes;
-      }
-
-      viewer.syncPageCount(res.pageCount);
-      if (res.compacted) {
-        viewer.invalidateAllPages();
-      } else if (res.dirtyRegions.length > 0) {
-        viewer.applyDirtyRegions(res.dirtyRegions);
-      }
-
-      diagnosticsPanel.update(res.diagnostics);
-      editor.setDiagnostics(res.diagnostics);
-      updateHud();
+      syncQueued = false;
+      gen = openGeneration;
+      await syncWorkerText();
       scheduleBackgroundPass();
     })
     .catch((err: unknown) => {
       showToast(`Edit failed: ${formatError(err)}`, 'error', 6000);
+      if (gen === openGeneration) {
+        // The worker may have applied only a part of the edit, so the document starts over.
+        activeFileId = null;
+        openFailed = true;
+        handleEdits();
+      }
     });
+}
+
+async function syncWorkerText(): Promise<void> {
+  if (activeFileId === null || workerText === null) {
+    return;
+  }
+  const gen = openGeneration;
+  const fileId = activeFileId;
+  const before = workerText;
+  const after = editor.getValue();
+  const edit = computeMinimalUtf8Edit(before, after);
+  if (edit === null) {
+    return;
+  }
+  const res = await worker.applyEdit(fileId, [edit], viewer.currentDpi);
+  if (gen !== openGeneration) {
+    return;
+  }
+  workerText = after;
+  lastLatencyMs = res.latencyMs;
+  revision = res.revision;
+  eofCount = res.eofCount;
+  pageCount = res.pageCount;
+  if (res.changed) {
+    lastPatchSizeBytes = res.patchSizeBytes;
+  }
+
+  viewer.syncPages(res.pageCount, res.pageSizes);
+  if (res.compacted) {
+    viewer.invalidateAllPages();
+  } else if (res.dirtyRects.length > 0) {
+    viewer.applyDirtyRegions(res.dirtyRegions, res.dirtyRects);
+  }
+
+  diagnosticsPanel.update(res.diagnostics);
+  editor.setDiagnostics(res.diagnostics);
+  updateHud();
 }
 
 async function openTemplate(template: SampleTemplate): Promise<void> {
@@ -309,6 +360,7 @@ async function openDocument(reportsFailure: boolean): Promise<void> {
       return;
     }
     activeFileId = res.fileId;
+    workerText = source;
     revision = res.revision;
     eofCount = res.eofCount;
     pageCount = res.pageCount;
@@ -319,12 +371,10 @@ async function openDocument(reportsFailure: boolean): Promise<void> {
     editor.setDiagnostics(res.diagnostics);
     viewer.setDocument(res.pageSizes);
     updateHud();
-    const missed = editBetween(source, editor.getValue());
-    if (missed) {
-      handleEdits([missed]);
-    } else if (!res.converged) {
+    if (!res.converged) {
       scheduleBackgroundPass();
     }
+    queueEditSync();
   } catch (err) {
     if (gen === openGeneration) {
       openFailed = true;
@@ -402,9 +452,10 @@ const toolbar = new AppToolbar({
     }
   },
   initialEngine: activeEngine,
-  hasXetex,
+  xetexState: 'checking',
   licensesUrl: import.meta.env.VITE_LICENSES_URL,
   onEngineChange: (engine) => {
+    engineChosen = true;
     activeEngine = engine;
     void openDocument(true);
   },
@@ -444,8 +495,8 @@ const editor = new LatexEditor({
   parent: editorHost,
   initialDoc: activeTemplate.source,
   theme: currentTheme,
-  onEdit: (edits) => {
-    handleEdits(edits);
+  onEdit: () => {
+    handleEdits();
   },
   onCursorMove: (line0, colUtf8) => {
     if (activeFileId === null) {
@@ -487,6 +538,8 @@ const viewer = new PdfCanvasViewer({
         viewer.paintFullPage(bitmap);
       })
       .catch((err: unknown) => {
+        // The page is requested again by the next scroll or edit.
+        viewer.renderFailed(pageIndex, dpi);
         if (gen === openGeneration) {
           showToast(
             `Render page ${pageIndex + 1} failed: ${formatError(err)}`,
@@ -519,10 +572,49 @@ const viewer = new PdfCanvasViewer({
 viewer.setZoom(initialZoom);
 attachSplitPane(workspace, editorPane, divider);
 
-// Boot WASM worker and load initial template.
+/** Applies the server's answer about the full LaTeX files. */
+function applyTexAnswer(available: boolean): void {
+  toolbar.setXetexState(available ? 'available' : 'missing');
+  if (available && !engineChosen && activeEngine !== 'xetex') {
+    activeEngine = 'xetex';
+    toolbar.setEngine('xetex');
+    if (booted) {
+      void openDocument(true);
+    }
+  } else if (!available && activeEngine === 'xetex') {
+    activeEngine = 'builtin';
+    toolbar.setEngine('builtin');
+    if (booted) {
+      showToast('This site does not host full LaTeX, so the built-in engine is used.', 'error', 6000);
+      void openDocument(true);
+    }
+  }
+  resolveTexAnswer();
+}
+
+/** Asks the server about the full LaTeX files until it gives a definite answer. */
+async function probeFullLatex(): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    const answer = await probeTexFiles(TEX_BASE_URL);
+    if (answer !== 'unreachable') {
+      applyTexAnswer(answer === 'available');
+      return;
+    }
+    toolbar.setXetexState('unreachable');
+    await sleep(TEX_RETRY_DELAYS_MS[attempt] ?? 60_000);
+  }
+}
+
+// Boot the WASM worker and load the initial template. The probe runs alongside, and the first
+// document waits a short time for it, so that it can open with full LaTeX when that is hosted.
+void probeFullLatex();
 void worker
   .init()
-  .then(() => openTemplate(activeTemplate))
+  .then(() => Promise.race([texAnswered, sleep(TEX_FIRST_ANSWER_WAIT_MS)]))
+  .then(() => {
+    booted = true;
+    return openTemplate(activeTemplate);
+  })
   .catch((err: unknown) => {
     showToast(
       `Failed to initialize WebAssembly engine: ${formatError(err)}`,

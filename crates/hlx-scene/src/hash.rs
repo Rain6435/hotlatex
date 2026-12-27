@@ -1,4 +1,3 @@
-use blake3::Hasher;
 use serde::{Deserialize, Serialize};
 
 use crate::error::SceneError;
@@ -16,6 +15,27 @@ pub const COORD_QUANT_SCALE: f64 = 10_000.0;
 /// Quantization scale for dimensionless values such as matrix scales, opacity, and color channels
 /// (`1e-6` precision).
 pub const UNIT_QUANT_SCALE: f64 = 1_000_000.0;
+
+/// Collects the input of a hash. BLAKE3 takes one long input much faster than thousands of short
+/// ones, of which a page has several for every glyph.
+#[derive(Default)]
+struct Hasher {
+    input: Vec<u8>,
+}
+
+impl Hasher {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn update(&mut self, bytes: &[u8]) {
+        self.input.extend_from_slice(bytes);
+    }
+
+    fn finalize(&self) -> blake3::Hash {
+        blake3::hash(&self.input)
+    }
+}
 
 /// Canonical hashes separating pixel-rendering changes from PDF semantic/link changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

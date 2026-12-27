@@ -55,6 +55,8 @@ cached forever. The folder `generated/` is not needed.
 - `hooks.py` changes the C code of XeTeX in a few places, and `src/host.c` connects it to
   `web/src/tex/engineHost.ts`. The engine can stop between any two commands. Copies of its memory
   serve as checkpoints, so an edit only repeats what comes after it.
+  A checkpoint holds only the parts that are in use, since TeX's tables are mostly empty. For this,
+  XeTeX reports each write to its largest table, and `hooks.py` stops the build if one is missed.
 - `src/fontlist.cpp` replaces Fontconfig with a list of fonts from `pack.py`.
 - `pdflatex.ini` makes a format that sets text like pdfLaTeX, with the 8-bit fonts and encodings
   that most documents expect. The web app uses it unless a document asks for XeLaTeX or loads

@@ -405,3 +405,20 @@ fn native_font_is_read_from_the_project() {
     assert_close(f64::from(run.glyphs[0].x_advance), em / 4.0);
     assert_close(f64::from(run.glyphs[1].x_advance), em / 2.0);
 }
+
+#[test]
+fn most_negative_font_size_does_not_overflow() {
+    let mut xdv = XdvBuilder::new();
+    xdv.preamble(7, "min size");
+    xdv.define_native_font_v7(1, i32::MIN, "missing.otf", 0, None);
+    xdv.bop(1);
+    xdv.select_font(1);
+    xdv.text_and_glyphs("A", SIZE, &[(0, 0)], &[65]);
+    xdv.eop();
+    let mut resources = ResourceRegistry::new();
+    let mut translator = XdvTranslator::default();
+    let pages = translator
+        .push_bytes(&xdv.into_bytes(), &mut resources, None)
+        .expect("xdv with a most negative font size");
+    assert_eq!(pages.len(), 1);
+}

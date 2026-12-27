@@ -83,6 +83,7 @@ pub(crate) fn patch_result_to_js(res: PatchResult) -> Result<JsValue, WasmError>
         "pageCount",
         &JsValue::from_f64(f64::from(res.page_count)),
     )?;
+    set_prop(&obj, "pageSizes", &to_js_compat(&res.page_sizes)?)?;
     set_prop(
         &obj,
         "latencyMs",

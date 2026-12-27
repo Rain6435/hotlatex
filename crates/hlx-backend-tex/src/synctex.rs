@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use hlx_scene::{ItemId, PageScene, ResourceRegistry, SceneKind};
+use hlx_scene::{ItemId, PageScene, SceneKind};
 use hlx_span::{ByteRange, LineIndex, SpanId, SpanTable};
 use hlx_vfs::{ContentHash, FileId, Vfs};
 
@@ -396,9 +396,14 @@ impl SourceSpanStore {
             .line_col_utf8_to_offset(line_0, col_utf8)
             .or_else(|_| entry.line_index.line_col_utf8_to_offset(line_0, 0))
             .unwrap_or(0);
+        // Every line has one span, so the search is only needed for offsets outside the line.
         Ok(entry
             .span_table
-            .enclosing_span(offset)
+            .entries()
+            .get(line_0 as usize)
+            .filter(|span| span.range.contains_offset(offset))
+            .map(|span| span.span_id)
+            .or_else(|| entry.span_table.enclosing_span(offset))
             .unwrap_or(SpanId::DETACHED))
     }
 
@@ -415,8 +420,8 @@ impl SourceSpanStore {
     }
 }
 
-/// Correlates every item in `page` against the nearest node in `sheet`, attaches resolved
-/// [`SpanId`]s and deterministic [`ItemId`]s, and recomputes canonical page hashes.
+/// Correlates every item in `page` against the nearest node in `sheet` and attaches resolved
+/// [`SpanId`]s and deterministic [`ItemId`]s, neither of which the page hashes cover.
 pub fn correlate_page_with_synctex(
     page: &mut PageScene,
     sheet: &SyncTexSheet,
@@ -424,7 +429,6 @@ pub fn correlate_page_with_synctex(
     vfs: &Vfs,
     root_file: Option<FileId>,
     spans: &mut SourceSpanStore,
-    resources: &ResourceRegistry,
 ) -> Result<(), TexBridgeError> {
     if sheet.nodes.is_empty() {
         return Ok(());
@@ -437,13 +441,14 @@ pub fn correlate_page_with_synctex(
         }
     }
 
+    let nodes = NodesByHeight::new(&sheet.nodes);
     let mut span_occurrences: BTreeMap<SpanId, u32> = BTreeMap::new();
     for item in &mut page.items {
         let anchor = match &item.kind {
             SceneKind::GlyphRun(run) => run.origin,
             _ => item.bbox.center(),
         };
-        let Some(node) = find_nearest_node(&sheet.nodes, anchor.x, anchor.y) else {
+        let Some(node) = nodes.nearest(anchor.x, anchor.y) else {
             continue;
         };
         let file_id = match (
@@ -466,31 +471,79 @@ pub fn correlate_page_with_synctex(
             *occ = occ.saturating_add(1);
         }
     }
-
-    page.recompute_hashes(resources)?;
     Ok(())
 }
 
-fn find_nearest_node(nodes: &[SyncTexNode], x_pt: f64, y_pt: f64) -> Option<&SyncTexNode> {
-    let mut best: Option<(&SyncTexNode, f64, u8)> = None;
-    for node in nodes {
-        let dx = node.h_pt - x_pt;
-        let dy = node.v_pt - y_pt;
-        let dist2 = dx * dx + dy * dy;
-        let prio = node_specificity(node.kind);
-        let replace = match best {
-            None => true,
-            Some((_, best_dist2, best_prio)) => {
-                dist2 + 1e-6 < best_dist2
-                    || ((dist2 - best_dist2).abs() <= 1e-6 && prio > best_prio)
-            }
-        };
-        if replace {
-            best = Some((node, dist2, prio));
-        }
-    }
-    best.map(|(n, _, _)| n)
+/// Nodes of a sheet by height, to search only around a point.
+struct NodesByHeight<'a> {
+    nodes: &'a [SyncTexNode],
+    /// Height and index of each node.
+    sorted: Vec<(f64, usize)>,
 }
+
+impl<'a> NodesByHeight<'a> {
+    fn new(nodes: &'a [SyncTexNode]) -> Self {
+        let mut sorted: Vec<(f64, usize)> = nodes
+            .iter()
+            .enumerate()
+            .map(|(index, node)| (node.v_pt, index))
+            .collect();
+        sorted.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        Self { nodes, sorted }
+    }
+
+    /// Finds the node closest to a point. Of nodes at practically the same distance, the most
+    /// specific one counts, and then the first in the sheet.
+    fn nearest(&self, x_pt: f64, y_pt: f64) -> Option<&'a SyncTexNode> {
+        let split = self.sorted.partition_point(|&(v_pt, _)| v_pt < y_pt);
+        let (above, below) = self.sorted.split_at(split);
+        let mut near: Vec<(f64, usize)> = Vec::new();
+        let mut min_dist2 = f64::INFINITY;
+        let mut search = |&(v_pt, index): &(f64, usize)| {
+            let dy2 = (v_pt - y_pt) * (v_pt - y_pt);
+            if dy2 > min_dist2 + NEAR_DIST2 {
+                return false;
+            }
+            if let Some(node) = self.nodes.get(index) {
+                let dx = node.h_pt - x_pt;
+                let dist2 = dx * dx + dy2;
+                if dist2 <= min_dist2 + NEAR_DIST2 {
+                    min_dist2 = min_dist2.min(dist2);
+                    near.push((dist2, index));
+                }
+            }
+            true
+        };
+        let _ = below.iter().all(&mut search);
+        let _ = above.iter().rev().all(&mut search);
+
+        near.retain(|&(dist2, _)| dist2 <= min_dist2 + NEAR_DIST2);
+        near.sort_by_key(|&(_, index)| index);
+        let mut best: Option<(&SyncTexNode, f64, u8)> = None;
+        for (dist2, index) in near {
+            let Some(node) = self.nodes.get(index) else {
+                continue;
+            };
+            let prio = node_specificity(node.kind);
+            let replace = match best {
+                None => true,
+                Some((_, best_dist2, best_prio)) => {
+                    dist2 + SAME_DIST2 < best_dist2
+                        || ((dist2 - best_dist2).abs() <= SAME_DIST2 && prio > best_prio)
+                }
+            };
+            if replace {
+                best = Some((node, dist2, prio));
+            }
+        }
+        best.map(|(node, _, _)| node)
+    }
+}
+
+/// Difference of squared distances that does not count.
+const SAME_DIST2: f64 = 1e-6;
+/// Nodes that are farther away than the closest one by this much are never chosen.
+const NEAR_DIST2: f64 = 1e-5;
 
 const fn node_specificity(kind: SyncTexNodeKind) -> u8 {
     match kind {
@@ -524,4 +577,66 @@ fn resolve_synctex_input_file(path: &str, root_file: Option<FileId>, vfs: &Vfs) 
         return Some(root);
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Looks at every node, as a reference for the search by height.
+    fn nearest_of_all(nodes: &[SyncTexNode], x_pt: f64, y_pt: f64) -> Option<&SyncTexNode> {
+        let mut best: Option<(&SyncTexNode, f64, u8)> = None;
+        for node in nodes {
+            let (dx, dy) = (node.h_pt - x_pt, node.v_pt - y_pt);
+            let dist2 = dx * dx + dy * dy;
+            let prio = node_specificity(node.kind);
+            if best.is_none_or(|(_, best_dist2, best_prio)| {
+                dist2 + SAME_DIST2 < best_dist2
+                    || ((dist2 - best_dist2).abs() <= SAME_DIST2 && prio > best_prio)
+            }) {
+                best = Some((node, dist2, prio));
+            }
+        }
+        best.map(|(node, _, _)| node)
+    }
+
+    #[test]
+    fn search_by_height_finds_the_same_node_as_a_full_scan() {
+        const KINDS: [SyncTexNodeKind; 7] = [
+            SyncTexNodeKind::VBox,
+            SyncTexNodeKind::HBox,
+            SyncTexNodeKind::VoidBox,
+            SyncTexNodeKind::Kern,
+            SyncTexNodeKind::Glue,
+            SyncTexNodeKind::Math,
+            SyncTexNodeKind::Current,
+        ];
+        let mut state = 7u32;
+        let mut random = |bound: u32| {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (state >> 16) % bound
+        };
+        for _ in 0..200 {
+            // Few distinct positions, some of them almost the same, so that ties are common.
+            let nodes: Vec<SyncTexNode> = (0..60)
+                .map(|line| SyncTexNode {
+                    kind: KINDS[random(7) as usize],
+                    line,
+                    h_pt: f64::from(random(6)) * 10.0 + f64::from(random(4)) * 4e-4,
+                    v_pt: f64::from(random(5)) * 12.0 + f64::from(random(4)) * 4e-4,
+                    input_tag: 1,
+                    column: 0,
+                    width_pt: 0.0,
+                    height_pt: 0.0,
+                    depth_pt: 0.0,
+                })
+                .collect();
+            let by_height = NodesByHeight::new(&nodes);
+            for _ in 0..40 {
+                let (x, y) = (f64::from(random(70)), f64::from(random(60)));
+                assert_eq!(by_height.nearest(x, y), nearest_of_all(&nodes, x, y));
+            }
+        }
+        assert_eq!(NodesByHeight::new(&[]).nearest(0.0, 0.0), None);
+    }
 }

@@ -179,6 +179,10 @@ export interface PatchUpdateResponseData {
   dirtyRects: WasmDirtyRect[];
   diagnostics: WasmDiagnostic[];
   pageCount: number;
+  /** Set if the size of any page has changed. */
+  pageSizes: WasmPageSize[] | null;
+  /** Whether background work stopped for an edit before it had a result. */
+  interrupted?: boolean;
 }
 
 export interface ExportPdfResponseData {
@@ -207,6 +211,8 @@ export type WorkerRequest =
       dpi: number;
     }
   | { id: number; type: 'driveBackground'; dpi: number }
+  /** Ends background work early. There is no response. */
+  | { id: number; type: 'interrupt' }
   | { id: number; type: 'renderPage'; pageIndex: number; dpi: number }
   | {
       id: number;

@@ -1,13 +1,16 @@
 import type { Utf8EditDelta, VirtualAsset } from '../types/protocol.ts';
 import { WORK } from './engineHost.ts';
 import type { TexInstallation } from './loadTex.ts';
+import { BEGIN_DOCUMENT, preambleOf, texFormatOf } from './texFormat.ts';
 import { TexSession, type StepResult, type TexFormat } from './texSession.ts';
 import { loadedPackages, TREE_ROOT } from './texTree.ts';
 
 /** Longest time that the typesetting blocks its worker at once. */
 const SLICE_MS = 150;
 /** The same for work in the background, which edits wait for. */
-const BACKGROUND_SLICE_MS = 60;
+const BACKGROUND_SLICE_MS = 12;
+/** Time in the background after which new pages are shown. */
+const BACKGROUND_MS = 48;
 /** Time that an edit waits for the visible pages before it is left to the background. */
 const VIEWPORT_MS = 500;
 
@@ -30,6 +33,10 @@ export class TexDocument {
   /** Whether the document turned out to need XeLaTeX, whatever its source says. */
   #needsXelatex = false;
   #source: Uint8Array;
+  /** The part of the source that can load packages. */
+  #preamble = '';
+  #preambleEnd = 0;
+  #prefetched = '';
   #packages = new Set<string>();
   #log = '';
 
@@ -44,6 +51,7 @@ export class TexDocument {
     this.#receiver = receiver;
     this.#rootPath = rootPath;
     this.#source = new TextEncoder().encode(source);
+    this.#readPreamble();
     this.#files = new Map(assets.map(({ path, bytes }) => [path, bytes]));
     this.#format = this.#wantedFormat();
     this.#session = this.#newSession();
@@ -67,10 +75,26 @@ export class TexDocument {
 
   /** Applies `edits` and typesets up to and including `lastPage`, unless that takes too long. */
   async edit(edits: Utf8EditDelta[], lastPage: number): Promise<void> {
+    const before = this.#source;
+    try {
+      await this.#applyEdits(edits, lastPage);
+    } catch (err) {
+      // The sender still has the edits, because the PDF engine never got them.
+      this.#source = before;
+      this.#readPreamble();
+      throw err;
+    }
+  }
+
+  async #applyEdits(edits: Utf8EditDelta[], lastPage: number): Promise<void> {
     let start = Infinity;
     for (const edit of edits) {
       this.#source = splice(this.#source, edit);
       start = Math.min(start, edit.startByte);
+    }
+    // Behind the preamble, nothing changes the format or the packages.
+    if (start < this.#preambleEnd) {
+      this.#readPreamble();
     }
     const format = this.#wantedFormat();
     if (format === this.#format) {
@@ -89,10 +113,16 @@ export class TexDocument {
     }
   }
 
-  /** Continues with the rest of the document for a short time. */
-  async proceed(): Promise<StepResult> {
-    await this.#prepare();
-    return this.#step(Infinity, BACKGROUND_SLICE_MS);
+  /** Continues with the rest of the document for a short time, or until `isWanted` elsewhere. */
+  async proceed(isWanted: () => boolean): Promise<StepResult> {
+    const deadline = performance.now() + BACKGROUND_MS;
+    let result: StepResult;
+    do {
+      await this.#prepare();
+      result = this.#step(Infinity, BACKGROUND_SLICE_MS);
+      await receiveMessages();
+    } while (result === 'running' && performance.now() < deadline && !isWanted());
+    return result;
   }
 
   #newSession(): TexSession {
@@ -137,8 +167,14 @@ export class TexDocument {
 
   #wantedFormat(): TexFormat {
     // Packages of the project that need XeLaTeX are noticed when they load `fontspec`.
-    const wanted = this.#needsXelatex || needsXelatex(new TextDecoder().decode(this.#source));
-    return wanted ? 'xelatex' : 'pdflatex';
+    return this.#needsXelatex ? 'xelatex' : texFormatOf(this.#preamble);
+  }
+
+  #readPreamble(): void {
+    this.#preamble = preambleOf(new TextDecoder().decode(this.#source));
+    this.#preambleEnd = this.#preamble.endsWith(BEGIN_DOCUMENT)
+      ? new TextEncoder().encode(this.#preamble).length
+      : Infinity;
   }
 
   /** Downloads what the next step needs. */
@@ -148,13 +184,29 @@ export class TexDocument {
 
   /** Downloads packages side by side that the source did not load before. */
   async #prefetch(): Promise<void> {
-    const source = new TextDecoder().decode(this.#source);
+    const source = this.#preamble;
+    if (source === this.#prefetched) {
+      return;
+    }
     const packages = loadedPackages(source);
     if ([...packages].some((name) => !this.#packages.has(name))) {
-      this.#packages = packages;
       await this.#installation.prefetch(source);
+      this.#packages = packages;
     }
+    this.#prefetched = source;
   }
+}
+
+/** Lets the worker take in messages that have arrived. */
+function receiveMessages(): Promise<void> {
+  return new Promise((resolve) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => {
+      port1.close();
+      resolve();
+    };
+    port2.postMessage(null);
+  });
 }
 
 /**
@@ -178,19 +230,6 @@ export function readTexFile(
 
 /** Written to the log by the pdfLaTeX format when a package loads OpenType fonts. */
 const NEEDS_XELATEX = 'hlx: this document needs xelatex';
-
-/** Whether LaTeX source is written for XeLaTeX or LuaLaTeX. All else is taken for pdfLaTeX. */
-export function needsXelatex(source: string): boolean {
-  if (/^%\s*!\s*T[Ee]X\s+(TS-)?program\s*=\s*(xe|lua)(la)?tex/im.test(source)) {
-    return true;
-  }
-  const code = source.replace(/(^|[^\\])%.*/g, '$1');
-  return (
-    /\\(usepackage|RequirePackage)\s*(\[[^\]]*\])?\s*\{[^}]*\b(fontspec|unicode-math|polyglossia|xeCJK|mathspec|xltxtra)\b/.test(
-      code,
-    ) || /\\(setmainfont|documentclass\s*(\[[^\]]*\])?\s*\{ctex)/.test(code)
-  );
-}
 
 /**
  * Blanks out `\pdfoutput=1`, which arXiv asks for. XeTeX has no such command, and packages would

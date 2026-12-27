@@ -121,10 +121,10 @@ as well as \citet{turing1950} and combined \citep{knuth1984,lamport1994}.
         "unexpected error diagnostics: {:?}",
         out.diagnostics
     );
-    assert_eq!(out.document.pages.len(), 2);
+    assert_eq!(out.pages.len(), 2);
 
-    let p0_text = page_text(&out.document.pages[0]);
-    let p1_text = page_text(&out.document.pages[1]);
+    let p0_text = page_text(&out.pages[0]);
+    let p1_text = page_text(&out.pages[1]);
 
     // Sorted alphabetically under `plain`:
     // [1] Donald Ervin Knuth (knuth1984)
@@ -164,7 +164,7 @@ as well as \citet{turing1950} and combined \citep{knuth1984,lamport1994}.
 
     // Every in-text citation carries an internal LinkAnnotation pointing to page 1 (0-based)
     // with valid y_pt matching the bibliography entries' vertical range.
-    let links = collect_links(&out.document.pages[0]);
+    let links = collect_links(&out.pages[0]);
     assert!(
         links.len() >= 5,
         "expected internal LinkAnnotations for all 5 cited occurrences, got {}",
@@ -193,7 +193,7 @@ as well as \citet{turing1950} and combined \citep{knuth1984,lamport1994}.
     // Verify StructTags on page 1: Heading(1) for References, List + ListItem for entries,
     // and italic font on journal/book titles.
     let mut all_p1 = Vec::new();
-    collect_items(&out.document.pages[1], &mut all_p1);
+    collect_items(&out.pages[1], &mut all_p1);
     let has_ref_heading = all_p1.iter().any(|it| {
         matches!(it.struct_tag, Some(StructTag::Heading(1)))
             && matches!(&it.kind, SceneKind::GlyphRun(r) if r.unicode_text().contains("References"))
@@ -302,7 +302,7 @@ Cite \cite{knuth1984b}, \cite{knuth1984a}, and \cite{alpha2020}.
     let out = backend
         .converge_background(&vfs, &CancelToken::new())
         .unwrap();
-    let all: String = out.document.pages.iter().map(page_text).collect();
+    let all: String = out.pages.iter().map(|page| page_text(page)).collect();
     assert!(all.contains("[Knu84a]"), "expected [Knu84a]: {all}");
     assert!(all.contains("[Knu84b]"), "expected [Knu84b]: {all}");
     assert!(all.contains("[Alp20]"), "expected [Alp20]: {all}");
@@ -348,7 +348,7 @@ First cite \cite{second2021}, then \cite{first2020}.
     let out2 = backend
         .converge_background(&vfs2, &CancelToken::new())
         .unwrap();
-    let text2: String = out2.document.pages.iter().map(page_text).collect();
+    let text2: String = out2.pages.iter().map(|page| page_text(page)).collect();
     let pos_zack = text2.find("Zack Zebra").expect("Zack Zebra present");
     let pos_alice = text2
         .find("Alice Aardvark")
@@ -377,7 +377,7 @@ Only \cite{alpha2020}, plus all via nocite.
     let out3 = backend
         .converge_background(&vfs3, &CancelToken::new())
         .unwrap();
-    let text3: String = out3.document.pages.iter().map(page_text).collect();
+    let text3: String = out3.pages.iter().map(|page| page_text(page)).collect();
     assert!(
         text3.contains("D. E. Knuth"),
         "abbrv must abbreviate Donald Ervin Knuth -> D. E. Knuth: {text3}"
@@ -431,8 +431,8 @@ Page two cites Beta \cite{beta2021}.
     let cancel = CancelToken::new();
 
     let cold = backend.converge_background(&vfs, &cancel).unwrap();
-    assert_eq!(cold.document.pages.len(), 4);
-    assert!(page_text(&cold.document.pages[3]).contains("Original Alpha Title"));
+    assert_eq!(cold.pages.len(), 4);
+    assert!(page_text(&cold.pages[3]).contains("Original Alpha Title"));
 
     // 1. Edit only the title in `refs.bib`: only the bibliography page (page 3) should rebuild!
     let needle = "Original Alpha Title";
@@ -444,7 +444,7 @@ Page two cites Beta \cite{beta2021}.
 
     let warm_title = backend.converge_background(&vfs, &cancel).unwrap();
     assert!(
-        page_text(&warm_title.document.pages[3]).contains("Updated Alpha Title"),
+        page_text(&warm_title.pages[3]).contains("Updated Alpha Title"),
         "expected updated title in bibliography"
     );
     assert_eq!(
@@ -467,9 +467,9 @@ Page two cites Beta \cite{beta2021}.
     backend.notify_edit(&sum2, &vfs);
 
     let warm_author = backend.converge_background(&vfs, &cancel).unwrap();
-    assert!(page_text(&warm_author.document.pages[0]).contains("[2]"));
-    assert!(page_text(&warm_author.document.pages[2]).contains("[1]"));
-    assert!(page_text(&warm_author.document.pages[3]).contains("Zack Zeta"));
+    assert!(page_text(&warm_author.pages[0]).contains("[2]"));
+    assert!(page_text(&warm_author.pages[2]).contains("[1]"));
+    assert!(page_text(&warm_author.pages[3]).contains("Zack Zeta"));
     assert!(
         !warm_author.updated_pages.contains(&1),
         "unrelated page 1 must stay cached when .bib changes, got {:?}",
@@ -530,7 +530,7 @@ See \cite{knuth1985} for details.
         .converge_background(&vfs, &CancelToken::new())
         .unwrap();
 
-    let text = page_text(&out.document.pages[0]);
+    let text = page_text(&out.pages[0]);
     assert!(
         text.contains("[?]"),
         "expected [?] for undefined citation: {text}"
@@ -564,7 +564,7 @@ Missing \cite{foo}.
     let out_miss = backend
         .converge_background(&vfs_miss, &CancelToken::new())
         .unwrap();
-    assert!(page_text(&out_miss.document.pages[0]).contains("[?]"));
+    assert!(page_text(&out_miss.pages[0]).contains("[?]"));
     assert!(
         out_miss
             .diagnostics
@@ -586,7 +586,7 @@ Missing \cite{foo}.
     let out_empty = backend
         .converge_background(&vfs_empty, &CancelToken::new())
         .unwrap();
-    assert!(page_text(&out_empty.document.pages[0]).contains("[?]"));
+    assert!(page_text(&out_empty.pages[0]).contains("[?]"));
     assert!(
         out_empty.diagnostics.iter().any(|d| {
             d.severity == Severity::Error && d.location.is_some_and(|l| l.file_id == empty_bib_id)
