@@ -130,7 +130,9 @@ impl ParsedFile {
     ) -> Result<Self, BackendError> {
         #[cfg(all(feature = "tree-sitter-parser", not(target_arch = "wasm32")))]
         let (tree, extracted) = {
-            let tree = parser.inner.parse(text.as_ref(), None).ok_or_else(|| {
+            let masked = crate::macros::mask_split_definitions(text.as_ref());
+            let source = masked.as_deref().unwrap_or(text.as_ref());
+            let tree = parser.inner.parse(source, None).ok_or_else(|| {
                 BackendError::ParserInit("tree-sitter returned no syntax tree".into())
             })?;
             let extracted = ts::extract_blocks(text.as_ref(), tree.root_node());
@@ -140,7 +142,10 @@ impl ParsedFile {
         #[cfg(not(all(feature = "tree-sitter-parser", not(target_arch = "wasm32"))))]
         let (tree, extracted) = {
             let _ = parser;
-            let tree = crate::parser_pure::PureSyntaxTree::parse_document(text.as_ref());
+            let masked = crate::macros::mask_split_definitions(text.as_ref());
+            let tree = crate::parser_pure::PureSyntaxTree::parse_document(
+                masked.as_deref().unwrap_or(text.as_ref()),
+            );
             let extracted = tree.extract_blocks(text.as_ref());
             (tree, extracted)
         };
@@ -223,9 +228,13 @@ impl ParsedFile {
                 new_end_position,
             });
 
+            // An edit can change the mask outside its own range, so a masked file is parsed anew.
+            let masked = crate::macros::mask_split_definitions(new_text.as_ref());
+            let was_masked = crate::macros::mask_split_definitions(self.text.as_ref()).is_some();
+            let old_tree = (masked.is_none() && !was_masked).then_some(&self.tree);
             let new_tree = parser
                 .inner
-                .parse(new_text.as_ref(), Some(&self.tree))
+                .parse(masked.as_deref().unwrap_or(new_text.as_ref()), old_tree)
                 .ok_or_else(|| {
                     BackendError::ParserInit("incremental tree-sitter parse failed".into())
                 })?;
@@ -244,13 +253,22 @@ impl ParsedFile {
             if !line_patch_ok {
                 self.line_index = LineIndex::new(new_text.as_ref());
             }
-            let new_tree = self.tree.update_incremental(
-                self.text.as_ref(),
-                new_text.as_ref(),
-                &old_range,
-                byte_delta,
-                replacement_str,
-            );
+            // An edit can change the mask outside its own range, so a masked file is parsed anew.
+            let masked = crate::macros::mask_split_definitions(new_text.as_ref());
+            let was_masked = crate::macros::mask_split_definitions(self.text.as_ref()).is_some();
+            let new_tree = if masked.is_none() && !was_masked {
+                self.tree.update_incremental(
+                    self.text.as_ref(),
+                    new_text.as_ref(),
+                    &old_range,
+                    byte_delta,
+                    replacement_str,
+                )
+            } else {
+                crate::parser_pure::PureSyntaxTree::parse_document(
+                    masked.as_deref().unwrap_or(new_text.as_ref()),
+                )
+            };
             let extracted = new_tree.extract_blocks(new_text.as_ref());
             (new_tree, extracted)
         };
@@ -656,9 +674,28 @@ pub(crate) fn split_paragraphs_on_blank_lines(
         let mut pos = block.range.start;
         let mut line_iter = slice.split_inclusive('\n').peekable();
         let mut in_blank = false;
+        let mut environment_end = block.range.start;
         while let Some(line) = line_iter.next() {
             let line_end = pos + line.len();
-            let is_blank = line.trim().is_empty();
+            // A blank line inside an environment belongs to it.
+            let mut from = environment_end.max(pos);
+            while let Some(begin) = text
+                .get(from..line_end)
+                .and_then(|rest| rest.find("\\begin{"))
+            {
+                from += begin;
+                match text
+                    .get(from..block.range.end)
+                    .and_then(crate::eval::environment_len)
+                {
+                    Some(len) => {
+                        environment_end = from + len;
+                        from = environment_end;
+                    }
+                    None => from += 1,
+                }
+            }
+            let is_blank = line.trim().is_empty() && line_end > environment_end;
             if is_blank {
                 if !in_blank && pos > cur_start {
                     push_trimmed_block(
@@ -1014,7 +1051,51 @@ mod ts {
         flush_para(&mut para_start, para_end, in_body, &mut out);
 
         // Split any recovered paragraph block that contains internal blank lines (e.g., inside ERROR nodes).
-        split_paragraphs_on_blank_lines(text, out)
+        split_paragraphs_on_blank_lines(text, absorb_definition_bodies(text, out))
+    }
+
+    /// Gives each `\def` its body: the grammar ends the definition after the macro name, which
+    /// leaves the body as text.
+    fn absorb_definition_bodies(text: &str, blocks: Vec<ExtractedBlock>) -> Vec<ExtractedBlock> {
+        let no_macros = crate::macros::MacroEnv::new();
+        let mut out = Vec::with_capacity(blocks.len());
+        let mut absorbed_to = 0usize;
+        for block in blocks {
+            let (start, end) = (block.range.start, block.range.end);
+            if start < absorbed_to {
+                push_trimmed_block(
+                    text,
+                    absorbed_to,
+                    end.max(absorbed_to),
+                    block.kind,
+                    block.in_document_body,
+                    &mut out,
+                );
+                continue;
+            }
+            let source = text.get(start..).unwrap_or("");
+            let is_def = block.kind == RawBlockKind::Preamble
+                && ["\\def\\", "\\gdef\\", "\\edef\\", "\\xdef\\"]
+                    .iter()
+                    .any(|command| source.starts_with(command));
+            if is_def
+                && let Some((_, len)) = crate::macros::parse_definition(source, &no_macros)
+                && start + len > end
+            {
+                absorbed_to = start + len;
+                push_trimmed_block(
+                    text,
+                    start,
+                    absorbed_to,
+                    block.kind,
+                    block.in_document_body,
+                    &mut out,
+                );
+                continue;
+            }
+            out.push(block);
+        }
+        out
     }
 
     fn extract_document_body(text: &str, doc_env: Node<'_>, out: &mut Vec<ExtractedBlock>) {

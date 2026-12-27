@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use comemo::Track;
-use hlx_scene::{DocumentScene, ResourceRegistry};
+use hlx_scene::{DocumentScene, PageScene, ResourceRegistry, SceneKind};
 use hlx_span::{LineIndex, SpanId, SpanTable};
 use hlx_vfs::{DependencyRecorder, EditSummary, FileId, Vfs, VfsSnapshot};
 
@@ -384,7 +384,9 @@ impl RustIncrementalBackend {
             if let Some(bib_state) = &self.bib_cache {
                 diagnostics.extend(bib_state.diagnostics.iter().cloned());
                 for block in &mut eval.blocks {
-                    if let DocBlock::Bibliography { entries, .. } = block {
+                    if let DocBlock::Bibliography { entries, .. } = block
+                        && entries.is_empty()
+                    {
                         *entries = Arc::clone(&bib_state.entries);
                     }
                 }
@@ -392,6 +394,7 @@ impl RustIncrementalBackend {
                 let mut warned_missing = BTreeSet::new();
                 for use_site in &eval.cited_uses {
                     if !bib_state.db.by_key.contains_key(&use_site.key_lower)
+                        && !eval.bib_items.iter().any(|(k, _)| *k == use_site.key_lower)
                         && warned_missing.insert(use_site.key_lower.clone())
                     {
                         let suggestion = suggest_bib_key(&use_site.raw_key, &bib_state.db);
@@ -408,7 +411,9 @@ impl RustIncrementalBackend {
 
                 // Update `aux_state.citations` labels immediately so pass 1 renders `[1]`/`[Knu84]`.
                 let mut next_citations = BTreeMap::new();
-                for (k, (label, author_short)) in &bib_state.citations {
+                let bib_items = eval.bib_items.iter().map(|(k, label)| (k, label, label));
+                let citations = bib_state.citations.iter().map(|(k, (l, a))| (k, l, a));
+                for (k, label, author_short) in citations.chain(bib_items) {
                     let prev = self.aux_state.citations.get(k);
                     next_citations.insert(
                         k.clone(),
@@ -522,6 +527,10 @@ impl RustIncrementalBackend {
             }
         }
 
+        if stop_after_page.is_none() {
+            diagnostics.extend(self.missing_glyph_diagnostics(root, &final_pages));
+        }
+
         let updated_pages: Vec<u32> = final_updated.into_iter().collect();
         let layout_us = layout_start.elapsed_us();
         let pages_built = final_pages.len() as u32;
@@ -563,6 +572,40 @@ impl RustIncrementalBackend {
             converged,
             metrics,
         })
+    }
+}
+
+impl RustIncrementalBackend {
+    /// One warning per character that no built-in font can draw.
+    fn missing_glyph_diagnostics(&self, root: FileId, pages: &[Arc<PageScene>]) -> Vec<Diagnostic> {
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::new();
+        for item in pages.iter().flat_map(|page| page.items.iter()) {
+            let SceneKind::GlyphRun(run) = &item.kind else {
+                continue;
+            };
+            for glyph in run.glyphs.iter().filter(|glyph| glyph.glyph_id == 0) {
+                let text = glyph.unicode_cluster.trim();
+                if text.is_empty() || !seen.insert(text.to_owned()) {
+                    continue;
+                }
+                let location = self.parsed_files.get(&root).and_then(|parsed| {
+                    parsed
+                        .span_table
+                        .resolve_location(item.span, &parsed.line_index)
+                        .ok()
+                });
+                out.push(Diagnostic::new(
+                    Severity::Warning,
+                    DiagnosticCode::Unsupported,
+                    item.span,
+                    location,
+                    format!("the built-in fonts have no glyph for `{text}`, so a box is shown"),
+                    None,
+                ));
+            }
+        }
+        out
     }
 }
 

@@ -122,8 +122,8 @@ fn text_click_selects_the_clicked_occurrence_of_a_word() {
     doc.assert_selects("cat", 0, "The cat", "cat");
     doc.assert_selects("cat", 1, "\\textbf", "cat");
     doc.assert_selects("cat", 2, "has a", "cat");
-    doc.assert_selects("didn't", 0, "The", "didn't");
-    doc.assert_selects("'tmove", 0, "The", "didn't");
+    doc.assert_selects("didn\u{2019}t", 0, "The", "didn't");
+    doc.assert_selects("\u{2019}tmove", 0, "The", "didn't");
     doc.assert_selects("%", 0, "50", "\\%");
     doc.assert_selects("quoted", 0, "and 50", "quoted");
     doc.assert_selects("words", 0, "and 50", "words");
@@ -187,7 +187,7 @@ fn generated_text_selects_the_command_that_draws_it() {
     doc.assert_selects("example", 0, "Before", "\\eg");
     doc.assert_selects("after", 0, "Before", "after");
     doc.assert_selects("1;", 0, "see", "\\ref{sec:a}");
-    doc.assert_selects("Rand", 0, "\\in", "\\R");
+    doc.assert_selects("ℝand", 0, "\\in", "\\R");
     doc.assert_selects("print", 0, "\\footnote", "print");
     doc.assert_selects("\u{2022}pears", 0, "apples", "\\item");
 }
