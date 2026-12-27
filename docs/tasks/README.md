@@ -1,8 +1,8 @@
-# Sequential Agent Task Backlog (`T01` – `T22`)
+# Sequential Agent Task Backlog (`T01` – `T25`)
 
 This directory contains the authoritative, sequential engineering specifications for building **`hotlatex` (`hlx`)** from scratch to a production-grade hot-reloading LaTeX-to-PDF engine, browser WASM editor, and CLI/SDK release.
 
-Every task file is mirrored 1:1 as a **GitHub Issue** grouped under **6 Milestones**.
+Every task file is mirrored 1:1 as a **GitHub Issue** grouped under **6 Milestones** (`T23` and later have no issue yet).
 
 ## Execution Order & Dependency Graph
 
@@ -89,6 +89,15 @@ flowchart TD
 | **T20** | [T20-real-xetex-worker-and-bundle-loader.md](T20-real-xetex-worker-and-bundle-loader.md) | 6A | `hlx-backend-tex` | T09, T16 |
 | **T21** | [T21-xdv-tikz-and-pdf-specials.md](T21-xdv-tikz-and-pdf-specials.md) | 6A | `hlx-backend-tex` | T20 |
 | **T22** | [T22-academic-corpus-and-parity-suite.md](T22-academic-corpus-and-parity-suite.md) | 6A+6B | `tests/corpus/`, `web/` | T17, T18, T19, T21 |
+
+### Milestone 7: Full LaTeX Everywhere *(Planned)*
+The choice of engine is in [ADR 1](../adr/0001-full-tex-engine.md), and the known failures are in [COVERAGE.md](../COVERAGE.md).
+
+| ID | File | Crate(s) / Dir | Depends On |
+| :--- | :--- | :--- | :--- |
+| **T23** | [T23-reference-corpus-and-scoreboard.md](T23-reference-corpus-and-scoreboard.md) | `tools/coverage`, CI | T22 |
+| **T24** | [T24-capability-model-and-fallback.md](T24-capability-model-and-fallback.md) | `hlx-backend`, `hlx-engine` | T10 |
+| **T25** | [T25-webassembly-tex-host.md](T25-webassembly-tex-host.md) | `hlx-backend-wasmtex` (new) | T20, T21 |
 
 
 ## Agent Execution Protocol
