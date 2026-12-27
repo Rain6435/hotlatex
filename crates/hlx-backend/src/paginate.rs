@@ -44,6 +44,8 @@ struct PlacedChunk {
     line_idx: usize,
     x: f64,
     y: f64,
+    /// Part of `x` that comes from the indentation of the block in its column.
+    inset_x: f64,
     content_hash: [u8; 32],
     is_column_body: bool,
     col_idx: Option<usize>,
@@ -331,8 +333,8 @@ impl<'a> PaginateState<'a> {
         }
 
         // Standard body block flowing in current column (`col_width` in 2-col, `text_width` in 1-col).
-        let target_w = self.active_col_width();
-        let laid_blocks = self.layout_block(block, target_w);
+        let (inner, inset_x, target_w) = resolve_insets(block, self.active_col_width());
+        let laid_blocks = self.layout_block(inner, target_w);
         let mut block_landing_page: Option<u32> = None;
 
         for (laid_idx, laid) in laid_blocks.into_iter().enumerate() {
@@ -416,8 +418,9 @@ impl<'a> PaginateState<'a> {
                 self.chunks.push(PlacedChunk {
                     block: Arc::clone(&laid),
                     line_idx: l_idx,
-                    x: self.col_x(self.cur_col),
+                    x: self.col_x(self.cur_col) + inset_x,
                     y: abs_y,
+                    inset_x,
                     content_hash: line.content_hash,
                     is_column_body: true,
                     col_idx: Some(self.cur_col),
@@ -497,6 +500,7 @@ impl<'a> PaginateState<'a> {
                     line_idx: l_idx,
                     x: self.config.margin_left,
                     y: self.config.margin_top + self.page_top_y,
+                    inset_x: 0.0,
                     content_hash: line.content_hash,
                     is_column_body: false,
                     col_idx: None,
@@ -711,6 +715,7 @@ impl<'a> PaginateState<'a> {
                     line_idx: l_idx,
                     x,
                     y: self.config.margin_top + y,
+                    inset_x: 0.0,
                     content_hash: line.content_hash,
                     is_column_body: false,
                     col_idx: None,
@@ -1163,7 +1168,7 @@ impl<'a> PaginateState<'a> {
             if i > 0 {
                 y0 += g;
             }
-            self.chunks[chunk_idx].x = x0;
+            self.chunks[chunk_idx].x = x0 + self.chunks[chunk_idx].inset_x;
             self.chunks[chunk_idx].y = y0;
             self.chunks[chunk_idx].col_idx = Some(0);
             y0 += h;
@@ -1176,12 +1181,31 @@ impl<'a> PaginateState<'a> {
             if j > 0 {
                 y1 += g;
             }
-            self.chunks[chunk_idx].x = x1;
+            self.chunks[chunk_idx].x = x1 + self.chunks[chunk_idx].inset_x;
             self.chunks[chunk_idx].y = y1;
             self.chunks[chunk_idx].col_idx = Some(1);
             y1 += h;
         }
     }
+}
+
+/// Unwraps nested [`DocBlock::Inset`]s into the block to lay out, its horizontal offset in a column
+/// of `width`, and the width left for it.
+fn resolve_insets(mut block: &DocBlock, mut width: f64) -> (&DocBlock, f64, f64) {
+    let mut x = 0.0;
+    while let DocBlock::Inset {
+        left,
+        right,
+        width: own_width,
+        block: inner,
+    } = block
+    {
+        let outer = own_width.map_or(width, |w| w.resolve(width).min(width));
+        width = (outer - left - right).max(36.0);
+        x += left;
+        block = inner;
+    }
+    (block, x, width)
 }
 
 fn measure_float_blocks_height(laid_blocks: &[Arc<LaidOutBlock>]) -> f64 {

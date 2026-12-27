@@ -39,6 +39,30 @@ pub(crate) enum DelimKind {
     None,
 }
 
+impl DelimKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::ParenLeft => "(",
+            Self::ParenRight => ")",
+            Self::BracketLeft => "[",
+            Self::BracketRight => "]",
+            Self::BraceLeft => "{",
+            Self::BraceRight => "}",
+            Self::Vert => "|",
+            Self::DoubleVert => "‖",
+            Self::AngleLeft => "⟨",
+            Self::AngleRight => "⟩",
+            Self::FloorLeft => "⌊",
+            Self::FloorRight => "⌋",
+            Self::CeilLeft => "⌈",
+            Self::CeilRight => "⌉",
+            Self::Slash => "/",
+            Self::Backslash => "\\",
+            Self::None => "",
+        }
+    }
+}
+
 /// Matrix / piecewise environment variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum MatrixKind {
@@ -218,6 +242,8 @@ pub(crate) struct MathFontIds {
     pub(crate) regular: FontId,
     pub(crate) bold: FontId,
     pub(crate) italic: FontId,
+    /// Has many symbols that the serif fonts lack.
+    pub(crate) mono: FontId,
 }
 
 /// Borrowed font byte slices paired with [`MathFontIds`].
@@ -227,6 +253,7 @@ pub(crate) struct MathFontData<'a> {
     pub(crate) regular_bytes: &'a [u8],
     pub(crate) bold_bytes: &'a [u8],
     pub(crate) italic_bytes: &'a [u8],
+    pub(crate) mono_bytes: &'a [u8],
 }
 
 /// Maps byte offsets inside a math expression back to line-level [`SpanId`]s.
@@ -283,8 +310,8 @@ pub(crate) fn math_symbol_unicode(cmd: &str) -> Option<&'static str> {
         "beta" => "β",
         "gamma" => "γ",
         "delta" => "δ",
-        "epsilon" => "ε",
-        "varepsilon" => "ϵ",
+        "epsilon" => "ϵ",
+        "varepsilon" => "ε",
         "zeta" => "ζ",
         "eta" => "η",
         "theta" => "θ",
@@ -303,8 +330,8 @@ pub(crate) fn math_symbol_unicode(cmd: &str) -> Option<&'static str> {
         "varsigma" => "ς",
         "tau" => "τ",
         "upsilon" => "υ",
-        "phi" => "φ",
-        "varphi" => "ϕ",
+        "phi" => "ϕ",
+        "varphi" => "φ",
         "chi" => "χ",
         "psi" => "ψ",
         "omega" => "ω",
@@ -405,6 +432,78 @@ pub(crate) fn math_symbol_unicode(cmd: &str) -> Option<&'static str> {
         "#" => "#",
         "_" => "_",
         "backslash" => "\\",
+        "lVert" | "rVert" | "Vert" => "‖",
+        "lvert" | "rvert" | "vert" => "|",
+        "lbrace" => "{",
+        "rbrace" => "}",
+        "lbrack" => "[",
+        "rbrack" => "]",
+        "colon" => ":",
+        "lt" => "<",
+        "gt" => ">",
+        "dotsc" | "dotso" => "…",
+        "dotsb" | "dotsm" | "dotsi" => "⋯",
+        "degree" => "°",
+        "dagger" => "†",
+        "ddagger" => "‡",
+        "square" | "Box" | "qed" => "□",
+        "bigstar" => "★",
+        "diamond" => "⋄",
+        "surd" => "√",
+        "imath" => "ı",
+        "jmath" => "ȷ",
+        "complement" => "∁",
+        "therefore" => "∴",
+        "because" => "∵",
+        "gets" => "←",
+        "uparrow" => "↑",
+        "downarrow" => "↓",
+        "updownarrow" => "↕",
+        "Uparrow" => "⇑",
+        "Downarrow" => "⇓",
+        "nearrow" => "↗",
+        "searrow" => "↘",
+        "swarrow" => "↙",
+        "nwarrow" => "↖",
+        "leftrightarrows" => "⇆",
+        "rightleftharpoons" => "⇌",
+        "rightharpoonup" => "⇀",
+        "hookleftarrow" => "↩",
+        "rightsquigarrow" | "leadsto" => "⇝",
+        "longrightarrow" => "⟶",
+        "longleftarrow" => "⟵",
+        "longleftrightarrow" => "⟷",
+        "longmapsto" => "⟼",
+        "Longrightarrow" => "⟹",
+        "Longleftarrow" => "⟸",
+        "Longleftrightarrow" => "⟺",
+        "ominus" => "⊖",
+        "oslash" => "⊘",
+        "uplus" => "⊎",
+        "sqcup" => "⊔",
+        "sqcap" => "⊓",
+        "vdash" => "⊢",
+        "dashv" => "⊣",
+        "models" | "vDash" => "⊨",
+        "prec" => "≺",
+        "succ" => "≻",
+        "preceq" => "⪯",
+        "succeq" => "⪰",
+        "lesssim" => "≲",
+        "gtrsim" => "≳",
+        "leqslant" => "⩽",
+        "geqslant" => "⩾",
+        "subsetneq" => "⊊",
+        "supsetneq" => "⊋",
+        "nsubseteq" => "⊈",
+        "triangleq" => "≜",
+        "coloneqq" | "coloneq" => "≔",
+        "nmid" => "∤",
+        "trianglelefteq" => "⊴",
+        "triangleleft" => "◁",
+        "triangleright" => "▷",
+        "ltimes" => "⋉",
+        "rtimes" => "⋊",
         _ => return None,
     })
 }
@@ -423,6 +522,9 @@ fn big_op_spec(cmd: &str) -> Option<(&'static str, bool, bool)> {
         "bigcap" => ("⋂", false, true),
         "bigoplus" => ("⊕", false, true),
         "bigotimes" => ("⊗", false, true),
+        "bigvee" => ("∨", false, true),
+        "bigwedge" => ("∧", false, true),
+        "bigsqcup" => ("⊔", false, true),
         "lim" => ("lim", true, true),
         "limsup" => ("lim sup", true, true),
         "liminf" => ("lim inf", true, true),
@@ -561,6 +663,42 @@ fn is_relation_or_binop(s: &str) -> bool {
             | "∧"
             | "∨"
             | "∣"
+            | "⊖"
+            | "⊘"
+            | "⊎"
+            | "⊔"
+            | "⊓"
+            | "⊢"
+            | "⊣"
+            | "⊨"
+            | "≺"
+            | "≻"
+            | "⪯"
+            | "⪰"
+            | "≲"
+            | "≳"
+            | "⩽"
+            | "⩾"
+            | "⊊"
+            | "⊋"
+            | "⊈"
+            | "≜"
+            | "≔"
+            | "∤"
+            | "⊴"
+            | "⋉"
+            | "⋊"
+            | "⟶"
+            | "⟵"
+            | "⟷"
+            | "⟼"
+            | "⟹"
+            | "⟸"
+            | "⟺"
+            | "⇌"
+            | "⇀"
+            | "↩"
+            | "⇝"
     )
 }
 
@@ -983,6 +1121,14 @@ impl<'a> MathParser<'a> {
                 self.bump();
                 Some(DelimKind::None)
             }
+            '<' => {
+                self.bump();
+                Some(DelimKind::AngleLeft)
+            }
+            '>' => {
+                self.bump();
+                Some(DelimKind::AngleRight)
+            }
             '/' => {
                 self.bump();
                 Some(DelimKind::Slash)
@@ -1002,6 +1148,12 @@ impl<'a> MathParser<'a> {
                     "lceil" => Some(DelimKind::CeilLeft),
                     "rceil" => Some(DelimKind::CeilRight),
                     "backslash" => Some(DelimKind::Backslash),
+                    "lVert" | "rVert" | "Vert" => Some(DelimKind::DoubleVert),
+                    "lvert" | "rvert" | "vert" => Some(DelimKind::Vert),
+                    "lbrace" => Some(DelimKind::BraceLeft),
+                    "rbrace" => Some(DelimKind::BraceRight),
+                    "lbrack" => Some(DelimKind::BracketLeft),
+                    "rbrack" => Some(DelimKind::BracketRight),
                     _ => {
                         self.pos = save;
                         None
@@ -1220,7 +1372,7 @@ impl<'a> MathParser<'a> {
                 self.bump();
                 let cmd = self.read_command_name();
                 match cmd {
-                    "frac" | "dfrac" | "tfrac" => {
+                    "frac" | "dfrac" | "tfrac" | "cfrac" => {
                         let num = self.parse_group_or_atom();
                         let den = self.parse_group_or_atom();
                         Some(MathNode::Frac {
@@ -1268,11 +1420,81 @@ impl<'a> MathParser<'a> {
                             under: Some(Box::new(under)),
                         })
                     }
-                    "text" | "textrm" | "mbox" | "hbox" => {
+                    "text" | "textrm" | "textnormal" | "textsf" | "mbox" | "hbox" => {
                         let raw = self.parse_raw_braced_text();
                         Some(parse_text_in_math(&raw))
                     }
-                    "mathrm" => {
+                    "textbf" | "textit" | "texttt" => {
+                        let raw = self.parse_raw_braced_text();
+                        let style = match cmd {
+                            "textbf" => MathFontStyle::Bold,
+                            "textit" => MathFontStyle::Italic,
+                            _ => MathFontStyle::Text,
+                        };
+                        Some(MathNode::StyledText {
+                            style,
+                            text: clean_text_escapes(&raw),
+                        })
+                    }
+                    "ensuremath" | "mathop" | "mathbin" | "mathrel" | "mathord" | "mathopen"
+                    | "mathclose" | "mathinner" | "smash" => Some(self.parse_group_or_atom()),
+                    "mathstrut" | "strut" | "relax" | "protect" | "hline" | "xspace"
+                    | "allowbreak" | "displaylimits" => Some(MathNode::Text(String::new())),
+                    "color" => {
+                        let _ = self.parse_raw_braced_text();
+                        Some(MathNode::Text(String::new()))
+                    }
+                    "xrightarrow" | "xleftarrow" => {
+                        let arrow = if cmd == "xrightarrow" { "⟶" } else { "⟵" };
+                        let under = self.parse_bracket_opt().map(Box::new);
+                        let over = self.parse_group_or_atom();
+                        Some(MathNode::OverUnder {
+                            base: Box::new(MathNode::Op(arrow.to_owned())),
+                            over: Some(Box::new(over)),
+                            under,
+                        })
+                    }
+                    "pmod" => {
+                        let modulus = self.parse_group_or_atom();
+                        Some(MathNode::Seq(vec![
+                            MathNode::Space(444),
+                            MathNode::Text("(".to_owned()),
+                            MathNode::StyledText {
+                                style: MathFontStyle::Roman,
+                                text: "mod".to_owned(),
+                            },
+                            MathNode::Space(333),
+                            modulus,
+                            MathNode::Text(")".to_owned()),
+                        ]))
+                    }
+                    "substack" => {
+                        let raw = self.parse_raw_braced_text();
+                        Some(parse_math(&raw))
+                    }
+                    "middle" => Some(self.parse_delim_token().map_or_else(
+                        || MathNode::Text(String::new()),
+                        |kind| MathNode::SizedDelim {
+                            kind,
+                            scale_milli: 1200,
+                        },
+                    )),
+                    "not" => match self.parse_group_or_atom() {
+                        MathNode::Op(symbol) => {
+                            let negated = match symbol.as_str() {
+                                "=" => "≠".to_owned(),
+                                "∈" => "∉".to_owned(),
+                                "≡" => "≢".to_owned(),
+                                "∣" => "∤".to_owned(),
+                                "⊂" => "⊄".to_owned(),
+                                "⊆" => "⊈".to_owned(),
+                                other => format!("{other}\u{0338}"),
+                            };
+                            Some(MathNode::Op(negated))
+                        }
+                        other => Some(other),
+                    },
+                    "mathrm" | "mathsf" | "mathtt" | "mathnormal" => {
                         let inner = self.parse_group_or_atom();
                         Some(MathNode::Styled {
                             style: MathFontStyle::Roman,
@@ -1300,6 +1522,20 @@ impl<'a> MathParser<'a> {
                             inner: Box::new(inner),
                         })
                     }
+                    "mathfrak" => {
+                        // The built-in fonts have no Fraktur, so the letters stay upright.
+                        self.diagnostics.push(MathDiagnostic {
+                            offset: start_pos,
+                            code: DiagnosticCode::Unsupported,
+                            message: "`\\mathfrak` letters are drawn in the regular font"
+                                .to_owned(),
+                        });
+                        let inner = self.parse_group_or_atom();
+                        Some(MathNode::Styled {
+                            style: MathFontStyle::Roman,
+                            inner: Box::new(inner),
+                        })
+                    }
                     "mathbb" => {
                         let inner = self.parse_group_or_atom();
                         Some(MathNode::Styled {
@@ -1309,7 +1545,7 @@ impl<'a> MathParser<'a> {
                     }
                     "operatorname" => {
                         let is_limits = self.consume_star();
-                        let raw = self.parse_raw_braced_text();
+                        let raw = clean_text_escapes(&self.parse_raw_braced_text());
                         if is_limits {
                             Some(MathNode::BigOp {
                                 symbol: raw,
@@ -1496,6 +1732,11 @@ impl<'a> MathParser<'a> {
                             return Some(MathNode::Text(uni.to_owned()));
                         }
                         // Fallback: render unrecognized math command verbatim as text.
+                        self.diagnostics.push(MathDiagnostic {
+                            offset: start_pos,
+                            code: DiagnosticCode::UnknownCommand,
+                            message: format!("unknown math command `\\{other}`"),
+                        });
                         Some(MathNode::Text(other.to_owned()))
                     }
                 }
@@ -1694,9 +1935,16 @@ fn clean_text_escapes(s: &str) -> String {
     while let Some(ch) = chars.next() {
         if ch == '\\'
             && let Some(&next) = chars.peek()
-            && matches!(next, '{' | '}' | '$' | '%' | '&' | '#' | '_' | ' ')
+            && matches!(
+                next,
+                '{' | '}' | '$' | '%' | '&' | '#' | '_' | ' ' | ',' | ';' | ':' | '!'
+            )
         {
-            out.push(next);
+            match next {
+                ',' | ';' | ':' => out.push('\u{2009}'),
+                '!' => {}
+                _ => out.push(next),
+            }
             chars.next();
             continue;
         }
@@ -3337,6 +3585,13 @@ impl MathLayoutCtx<'_> {
         size: f32,
         text: &str,
     ) -> LaidOutMath {
+        if let Some(symbol) = single_char(text)
+            && !symbol.is_ascii()
+            && !font_has_char(font_bytes, symbol)
+            && let Some(substitute) = self.layout_missing_symbol(symbol, size, text)
+        {
+            return substitute;
+        }
         let shaped = shape_text_run(font_bytes, size, text);
         let width = f64::from(shaped.total_advance_pt).max(0.0);
         let (v_asc, v_desc) = text_visual_bounds(font_bytes, size, text);
@@ -3371,6 +3626,69 @@ impl MathLayoutCtx<'_> {
         }
     }
 
+    /// Draws a symbol that the serif fonts lack from their other glyphs or from the mono font.
+    fn layout_missing_symbol(
+        &mut self,
+        symbol: char,
+        size: f32,
+        text: &str,
+    ) -> Option<LaidOutMath> {
+        let (ids, math_bytes, mono_bytes) =
+            (self.fonts.ids, self.fonts.math_bytes, self.fonts.mono_bytes);
+        // Each shape after the first is moved by `(dx, dy)` em from where it would naturally go.
+        let (shape, dx, dy): (&str, f32, f32) = match symbol {
+            '≪' => ("<<", -0.36, 0.0),
+            '≫' => (">>", -0.36, 0.0),
+            '⋮' => ("...", -0.32, -0.3),
+            '⋱' => ("...", -0.02, 0.3),
+            '⋯' => ("···", 0.0, 0.0),
+            '∖' => ("\\", 0.0, 0.0),
+            'ℓ' => ("𝑙", 0.0, 0.0),
+            'ℜ' => ("Re", 0.0, 0.0),
+            'ℑ' => ("Im", 0.0, 0.0),
+            '⩽' => ("≤", 0.0, 0.0),
+            '⩾' => ("≥", 0.0, 0.0),
+            _ => {
+                let in_mono = match symbol {
+                    '⪯' => '≼',
+                    '⪰' => '≽',
+                    other => other,
+                };
+                return font_has_char(mono_bytes, in_mono).then(|| {
+                    let shape = in_mono.to_string();
+                    self.layout_glyph_run_with_unicode(ids.mono, mono_bytes, size, &shape, text)
+                });
+            }
+        };
+        if !shape.chars().all(|c| font_has_char(math_bytes, c)) {
+            return None;
+        }
+        let mut laid = self.layout_glyph_run_with_unicode(ids.math, math_bytes, size, shape, text);
+        let mut removed = 0.0f32;
+        for item in &mut laid.items {
+            let SceneKind::GlyphRun(run) = &mut item.kind else {
+                continue;
+            };
+            let last = run.glyphs.len().saturating_sub(1);
+            for (index, glyph) in run.glyphs.iter_mut().enumerate() {
+                if index < last {
+                    glyph.x_advance += dx * size;
+                    removed += dx * size;
+                }
+                // The three dots of `⋱` descend to the baseline, those of `⋮` rise from it.
+                let step = if dy > 0.0 {
+                    index as f32 - last as f32
+                } else {
+                    index as f32
+                };
+                glyph.y_offset += step * dy.abs() * size * if dy > 0.0 { 1.0 } else { -1.0 };
+            }
+            item.bbox.width = canonical_f64(item.bbox.width + f64::from(removed));
+        }
+        laid.width = canonical_f64(laid.width + f64::from(removed));
+        Some(laid)
+    }
+
     fn layout_glyph_run_with_unicode(
         &mut self,
         font_id: FontId,
@@ -3380,10 +3698,11 @@ impl MathLayoutCtx<'_> {
         semantic_unicode: &str,
     ) -> LaidOutMath {
         let mut shaped = shape_text_run(font_bytes, size, shape_text);
-        if shaped.glyphs.len() == 1
-            && let Some(first) = shaped.glyphs.first_mut()
-        {
-            first.unicode_cluster = semantic_unicode.to_owned();
+        for (index, glyph) in shaped.glyphs.iter_mut().enumerate() {
+            glyph.unicode_cluster = match index {
+                0 => semantic_unicode.to_owned(),
+                _ => String::new(),
+            };
         }
         let width = f64::from(shaped.total_advance_pt).max(0.0);
         let (v_asc, v_desc) = text_visual_bounds(font_bytes, size, shape_text);
@@ -3447,6 +3766,107 @@ fn to_calligraphic_char(ch: char) -> char {
         'R' => 'ℛ',
         'A'..='Z' => char::from_u32(0x1D49C + (ch as u32 - 'A' as u32)).unwrap_or(ch),
         _ => ch,
+    }
+}
+
+fn single_char(text: &str) -> Option<char> {
+    let mut chars = text.chars();
+    let first = chars.next()?;
+    chars.next().is_none().then_some(first)
+}
+
+/// Plain Unicode for a formula in a title or bookmark, where no math layout happens.
+pub(crate) fn math_to_plain(latex: &str) -> String {
+    let mut out = String::new();
+    push_plain_math(&parse_math(latex), &mut out);
+    out
+}
+
+fn push_plain_math(node: &MathNode, out: &mut String) {
+    let script = |node: &Option<Box<MathNode>>, mark: char, digits: &str, out: &mut String| {
+        let Some(node) = node else { return };
+        let mut text = String::new();
+        push_plain_math(node, &mut text);
+        let raised: Option<String> = text
+            .chars()
+            .map(|c| match c {
+                '+' => digits.chars().nth(10),
+                '-' | '−' => digits.chars().nth(11),
+                'n' => digits.chars().nth(12),
+                _ => c
+                    .to_digit(10)
+                    .and_then(|digit| digits.chars().nth(digit as usize)),
+            })
+            .collect();
+        match raised {
+            Some(raised) => out.push_str(&raised),
+            None => {
+                out.push(mark);
+                out.push_str(&text);
+            }
+        }
+    };
+    const SUPERSCRIPTS: &str = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿ";
+    const SUBSCRIPTS: &str = "₀₁₂₃₄₅₆₇₈₉₊₋";
+    match node {
+        MathNode::Seq(children) => {
+            for child in children {
+                push_plain_math(child, out);
+            }
+        }
+        MathNode::Text(text) | MathNode::StyledText { text, .. } => {
+            out.push_str(&text.replace('ℓ', "l"));
+        }
+        MathNode::Styled {
+            style: MathFontStyle::Blackboard,
+            inner,
+        } => {
+            let mut text = String::new();
+            push_plain_math(inner, &mut text);
+            out.extend(text.chars().map(to_blackboard_char));
+        }
+        MathNode::Styled { inner, .. } => push_plain_math(inner, out),
+        MathNode::Op(op) => {
+            out.push(' ');
+            out.push_str(op);
+            out.push(' ');
+        }
+        MathNode::Space(width) => {
+            if *width > 0 {
+                out.push(' ');
+            }
+        }
+        MathNode::BigOp {
+            symbol, sub, sup, ..
+        } => {
+            out.push_str(symbol);
+            script(sub, '_', SUBSCRIPTS, out);
+            script(sup, '^', SUPERSCRIPTS, out);
+        }
+        MathNode::Script { base, sub, sup } => {
+            push_plain_math(base, out);
+            script(sub, '_', SUBSCRIPTS, out);
+            script(sup, '^', SUPERSCRIPTS, out);
+        }
+        MathNode::Accent { base, .. } | MathNode::OverUnder { base, .. } => {
+            push_plain_math(base, out);
+        }
+        MathNode::Frac { num, den, .. } => {
+            push_plain_math(num, out);
+            out.push('/');
+            push_plain_math(den, out);
+        }
+        MathNode::Sqrt { radicand, .. } => {
+            out.push('√');
+            push_plain_math(radicand, out);
+        }
+        MathNode::Delimited { left, right, body } => {
+            out.push_str(left.as_str());
+            push_plain_math(body, out);
+            out.push_str(right.as_str());
+        }
+        MathNode::SizedDelim { kind, .. } => out.push_str(kind.as_str()),
+        MathNode::Matrix { .. } | MathNode::AlignRows(_) | MathNode::DisplayStyle(_) => {}
     }
 }
 

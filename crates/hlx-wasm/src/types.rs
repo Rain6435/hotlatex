@@ -210,6 +210,7 @@ const fn diagnostic_code_name(code: DiagnosticCode) -> &'static str {
         DiagnosticCode::InvalidUtf8 => "invalidUtf8",
         DiagnosticCode::LayoutWarning => "layoutWarning",
         DiagnosticCode::OverfullVBox => "overfullVBox",
+        DiagnosticCode::Unsupported => "unsupported",
     }
 }
 
