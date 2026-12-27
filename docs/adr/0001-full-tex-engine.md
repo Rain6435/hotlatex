@@ -33,22 +33,47 @@ the real engines do not have. It stays a possible long-term track.
 
 ## Measurements
 
-Candidate b, the engine of PR 62 in Node.js 22 on 4 shared cores. Times are for TeX alone, without
-the translation to `PageScene`, the PDF patch or the rendering. The TeX files were on the local disk.
-Edits were 12 single characters in the middle of the document; the table has the median.
+All on 4 shared cores, with the TeX files on the local disk.
 
-| Document | Pages | First page | Complete | Edit, first page | Edit, settled |
-| --- | --- | --- | --- | --- | --- |
-| Article | 1 | 0.3 s | 0.4 s | 6 ms | 7 ms |
-| Book with contents and BibTeX | 83 | 0.3 s | 1.3 s | 7 ms | 105 ms |
-| 20 TikZ pictures | 7 | 1.2 s | 7.9 s | 10 ms | 11 ms |
-| Beamer, 20 frames with overlays | 40 | 0.9 s | 5.4 s | 43 ms | 726 ms |
-| `fontspec`, TeX Gyre Pagella | 10 | 0.5 s | 0.8 s | 10 ms | 34 ms |
+**One pass over the whole document**, in seconds. The native engines are those of TeX Live 2023.
 
-The Node.js process took 430 to 610 MB. An edit of the preamble repeats everything.
+| Document | Pages | pdfLaTeX | XeLaTeX | LuaLaTeX | `xetex.wasm`, Node.js 22 | `xetex.wasm`, Wasmtime 52 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Article | 1 | 0.3 | 0.6 | 0.7 | 0.2 | 0.2 |
+| Book with contents and BibTeX | 83 | 0.5 | 0.8 | 1.4 | 0.4 | 0.4 |
+| 20 TikZ pictures | 7 | 3.3 | 3.7 | 4.3 | 3.8 | 4.3 |
+| Beamer, 20 frames with overlays | 40 | 1.8 | 2.0 | 2.6 | 2.1 to 2.5 | 2.2 |
 
-Not measured yet: candidate a, native engines for comparison, CJK (its packages are not packed),
-Biber (missing), and candidate b in a native runtime. These need downloads.
+XeLaTeX writes a PDF here, while `xetex.wasm` stops at XDV. The first pass of the book has 82 pages.
+Memory: pdfLaTeX about 65 MB, LuaLaTeX 135 to 160 MB, XeLaTeX about 205 MB, `xetex.wasm` 254 MB
+without checkpoints. The Node.js process took 430 to 610 MB with them.
+
+Native only, last of three passes: CJK with `xeCJK` 0.9 s with XeLaTeX; `biblatex` with 3 pages 0.8 to 1.8 s, plus
+1.0 to 1.2 s for Biber.
+
+**Edits of one word**, median in milliseconds:
+
+| Document | Fork worker, whole engine | `xetex.wasm` in Node.js, first page | Settled |
+| --- | --- | --- | --- |
+| Article | 16 | 6 | 7 |
+| Book | 44 | 7 | 105 |
+| 20 TikZ pictures | 687 | 10 | 11 |
+| Beamer | 80 | 43 | 726 |
+
+The two columns are not the same measurement. The fork worker's times come from `hlx bench` and
+include the PDF patch, and the edited word differs. Those for `xetex.wasm` are TeX alone.
+An edit of the preamble repeats everything.
+
+**From opening to the first page and to the complete document**, `xetex.wasm` in Node.js with all passes:
+article 0.3 and 0.4 s, book 0.3 and 1.3 s, TikZ 1.2 and 7.9 s, Beamer 0.9 and 5.4 s. The fork worker
+needs 0.7, 4.6, 8.0 and 5.1 s for complete documents.
+
+**Native runtime.** A trial host in Rust ran `xetex.wasm` in Wasmtime on the four documents. It left
+the engine after each page and continued, as the browser does for checkpoints; the output had the same
+size. The module compiles in 1.1 s once and then loads in under 1 ms. The trial did not restore
+an older memory, and it ran on Linux only.
+
+Not measured: Tectonic. Its default bundle is on a host that the test environment does not allow.
 
 ## Why XeTeX alone is not enough
 
@@ -61,17 +86,15 @@ Biber (missing), and candidate b in a native runtime. These need downloads.
 
 Others have compiled pdfTeX, LuaHBTeX and Biber to WebAssembly
 ([texlyre-busytex](https://texlyre.github.io/texlyre-busytex),
-[busytex](https://github.com/busytex/busytex)), so the builds are feasible. Checkpoints for these
-engines have not been shown, and Lua's heap needs a check of its own.
+[busytex](https://github.com/busytex/busytex)), so the builds are feasible. Nobody has shown checkpoints for these
+engines, as far as we know, and Lua's heap needs a check of its own.
 
 ## Risks
 
-- **Exceptions.** The engine uses WebAssembly exceptions for `longjmp`. Wasmtime
-  [supports the final proposal](https://docs.wasmtime.dev/stability-wasm-proposals.html); its page does
-  not mention the older encoding, which Emscripten may still emit. The first task has to
-  check this, and may have to build with the new encoding.
-- **Speed.** A native runtime may compile the module slower or faster than Node.js. T25 has a limit
-  at which the decision is revisited.
+- **Exceptions.** Wasmtime refuses the module as built, because it uses the older encoding of
+  WebAssembly exceptions. `wasm-opt --translate-to-exnref` converts it.
+- **Size of the runtime.** Wasmtime becomes a dependency of the native builds, which makes them larger.
+  By how much is not measured.
 - **Licence.** hotlatex is `MIT OR Apache-2.0`. `xetex.wasm` falls under the GPL because of image
   code from dvipdfmx, and pdfTeX and LuaTeX are GPL as a whole. The engines therefore must
   stay separate files that hotlatex loads at run time, never part of `libhlx_ffi`. Whoever ships

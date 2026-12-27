@@ -1,10 +1,11 @@
 /**
  * Typesets every document below DOCUMENTS with both engines of a built web app, and writes the
- * exported PDFs and `results.json` to OUTPUT.
+ * exported PDFs and `results.json` to OUTPUT. A document is a `.tex` file, or a folder whose file
+ * `MAIN` names its main file.
  *
  * Usage: node run.mjs SITE DOCUMENTS OUTPUT [PATTERN]
  */
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
@@ -21,9 +22,7 @@ if (!output) {
 }
 const { chromium } = loadPlaywright();
 
-const paths = readdirSync(documents, { recursive: true, withFileTypes: true })
-  .filter((entry) => entry.isFile() && entry.name.endsWith('.tex'))
-  .map((entry) => relative(documents, join(entry.parentPath, entry.name)))
+const paths = findDocuments(documents)
   .filter((path) => new RegExp(pattern).test(path))
   .sort();
 const worker = readdirSync(join(site, 'assets')).find((name) => /^hlx\.worker.*\.js$/.test(name));
@@ -49,11 +48,44 @@ mkdirSync(output, { recursive: true });
 writeFileSync(join(output, 'results.json'), `${JSON.stringify(results, null, 1)}\n`);
 console.log(`${paths.length} documents, ${results.filter((r) => r.error).length} runs without a PDF`);
 
+function findDocuments(folder) {
+  return readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(folder, entry.name);
+    if (entry.isDirectory()) {
+      return existsSync(join(path, 'MAIN')) ? [relative(documents, path)] : findDocuments(path);
+    }
+    return entry.isFile() && entry.name.endsWith('.tex') ? [relative(documents, path)] : [];
+  });
+}
+
+/** Returns the main file and the other files, encoded for `page.evaluate`. */
+function readDocument(path) {
+  const folder = join(documents, path);
+  if (path.endsWith('.tex')) {
+    // Some documents read a second file.
+    const part = Buffer.from('Included text.\n').toString('base64');
+    return { main: 'doc.tex', source: readFileSync(folder, 'utf8'), files: { 'part.tex': part } };
+  }
+  const main = readFileSync(join(folder, 'MAIN'), 'utf8').trim();
+  const files = {};
+  for (const entry of readdirSync(folder, { recursive: true, withFileTypes: true })) {
+    const file = join(entry.parentPath, entry.name);
+    const name = relative(folder, file);
+    if (entry.isFile() && name !== main && name !== 'MAIN') {
+      files[name] = readFileSync(file).toString('base64');
+    }
+  }
+  return { main, source: readFileSync(join(folder, main), 'utf8'), files };
+}
+
 async function typeset(page, { path, engine }) {
-  const source = readFileSync(join(documents, path), 'utf8');
-  const { pdf, ...result } = await page.evaluate(typesetInPage, { worker, source, engine });
+  const { pdf, ...result } = await page.evaluate(typesetInPage, {
+    worker,
+    engine,
+    ...readDocument(path),
+  });
   if (pdf) {
-    const target = join(output, engine, path.replace(/\.tex$/, '.pdf'));
+    const target = join(output, engine, `${path.replace(/\.tex$/, '')}.pdf`);
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, Buffer.from(pdf, 'base64'));
   }
@@ -61,7 +93,7 @@ async function typeset(page, { path, engine }) {
 }
 
 /** Runs in the browser. */
-async function typesetInPage({ worker, source, engine }) {
+async function typesetInPage({ worker, engine, main, source, files }) {
   const host = new Worker(`/assets/${worker}`, { type: 'module' });
   const waiting = new Map();
   let lastId = 0;
@@ -79,9 +111,11 @@ async function typesetInPage({ worker, source, engine }) {
     });
   try {
     await call({ type: 'init' });
-    // Some documents read a second file.
-    const assets = [{ path: 'part.tex', bytes: new TextEncoder().encode('Included text.\n') }];
-    const opened = await call({ type: 'openRoot', rootPath: 'doc.tex', source, engine, assets });
+    const assets = Object.entries(files).map(([path, base64]) => ({
+      path,
+      bytes: Uint8Array.from(atob(base64), (character) => character.charCodeAt(0)),
+    }));
+    const opened = await call({ type: 'openRoot', rootPath: main, source, engine, assets });
     let state = opened;
     for (let i = 0; !state.converged && i < 60; i += 1) {
       state = await call({ type: 'driveBackground', dpi: 72 });

@@ -2,25 +2,41 @@
 
 What works, measured, and what is known to fail. Update this file with every change of the coverage.
 
-**There is no scoreboard yet.** No real-world corpus and no reference TeX Live has been compared.
-Everything below comes from 103 small documents in [`tools/coverage`](../tools/coverage), run on
-2026-12-27 with a web build from before PR 61. They probe suspected gaps, so the counts are not pass rates.
+**There is no full scoreboard yet.** This is a first sample from 2026-12-27, compared with TeX Live 2023.
+A document passes if the page count is equal and 95% of its longer words are within a point of
+their place. Graphics, fonts and links are not compared. See [`tools/coverage`](../tools/coverage).
+"Full LaTeX" is XeTeX in the web page, in a build from before PR 61.
 
 ## Results
 
-| Group | Documents | Full LaTeX (XeTeX) finished without errors |
-| --- | --- | --- |
-| Everyday LaTeX | 30 | 30 |
-| Classes | 16 | 15 |
-| Packages | 31 | 28 |
-| Engine features | 11 | 6 |
-| Languages | 10 | 3 |
-| Broken input, where errors are expected | 5 | 0 |
+| Documents | With a reference | Full LaTeX passes | Built-in passes |
+| --- | --- | --- | --- |
+| arXiv papers, 1999 to 2025 | 22 of 27 | 13 | 0 |
+| Everyday LaTeX | 30 of 30 | 29 | 1 |
+| Classes | 15 of 16 | 11 | 0 |
+| Packages | 29 of 31 | 22 | 0 |
+| Engine features | 6 of 11 | 2 | 0 |
+| Languages | 9 of 10 | 2 | 0 |
 
-"Without errors" is not "correct"; see the silent losses below.
+Five arXiv papers do not compile with this TeX Live either. The small documents probe suspected gaps,
+so only the arXiv row says something about real documents, and it is far too small for a rate.
+The references use a fixed date and the web page uses today's, which explains some of the failures
+of the small documents, such as `beamer` and `german`.
 
-The built-in backend reported nothing for 24 of the 30 everyday documents. In 15 of these 24, its text
-or page count differed from XeTeX's.
+The built-in backend never passes on papers because it sets even plain paragraphs differently:
+other margins, no paragraph indent, ragged lines and no hyphenation. In 23 of the 30 everyday
+documents it said nothing about the difference.
+
+## Why arXiv papers fail with full LaTeX
+
+| Paper | Reason |
+| --- | --- |
+| 1806.00674, 1906.00274, 2506.02360 | The paper comes with a `.bbl` file and without `.bib`, as arXiv asks. The web page runs BibTeX anyway and replaces the list with an empty one (`web/src/tex/texSession.ts`). |
+| 1806.00265 | One interlaced PNG image stops the whole document after the first page. |
+| 2506.01282 | `microtype` cannot stretch fonts in XeTeX, so lines break elsewhere. |
+| math/9906005 | AMS-TeX, not LaTeX. |
+| 1906.01441 | `hyperref` with the option `dvipdfm` is an error in XeTeX. Whether this explains the missing page is not checked. |
+| 1906.00487, 2506.01359 | Not known yet. The first reports floats that cannot be placed, the second undefined citations. |
 
 ## Known failures
 
@@ -67,7 +83,7 @@ native backend reads them.
 - **Missing tools:** Biber, `minted`, TikZ externalization.
 - **Not LaTeX:** plain TeX and AMS-TeX documents.
 
-`svjour3` and the Devanagari font also failed. Neither may be part of TeX Live, which is not checked.
+`svjour3` is not part of TeX Live, and the Devanagari font of the test comes from the system.
 
 ## Limits found in the code, not run
 

@@ -2,55 +2,84 @@
 
 Usage: python3 compare.py OUTPUT [CANDIDATE [REFERENCE]]
 
-OUTPUT is the directory that run.mjs filled. A reference TeX Live adds a third folder of PDFs there.
+OUTPUT is the directory that run.mjs and reference.py filled. For each document it prints the page
+counts, the share of words that both have, and the share of the reference's longer words that
+are on the same page within a point of the same place. A document passes if the page counts are
+equal and 95% of these words are in place. This does not look at graphics, fonts or links.
 Needs Poppler's pdftotext and pdfinfo.
 """
 
+import collections
 import concurrent.futures
+import html
 import json
 import pathlib
 import re
 import subprocess
 import sys
 
-
-def text_of(path):
-    """Returns the letters and digits of a PDF in reading order."""
-    command = ["pdftotext", "-layout", path, "-"]
-    text = subprocess.run(command, capture_output=True, text=True, check=True).stdout
-    return re.sub(r"[\W_]+", "", text)
+PASS_SHARE = 0.95
+LIGATURES = {0xFB00: "ff", 0xFB01: "fi", 0xFB02: "fl", 0xFB03: "ffi", 0xFB04: "ffl"}
+WORD = re.compile(r'<word xMin="([\d.-]+)" yMin="[\d.-]+" xMax="[\d.-]+" yMax="([\d.-]+)">([^<]*)<')
 
 
-def pages_of(path):
-    text = subprocess.run(["pdfinfo", path], capture_output=True, text=True, check=True).stdout
-    return int(re.search(r"^Pages:\s*(\d+)", text, re.M).group(1))
+def words_of(path):
+    """Returns the page count and the words as (page, text, left, bottom)."""
+    command = ["pdftotext", "-bbox", path, "-"]
+    pages = subprocess.run(command, capture_output=True, text=True, check=True).stdout.split("<page ")[1:]
+    words = [
+        (number, html.unescape(text).translate(LIGATURES), float(left), float(bottom))
+        for number, page in enumerate(pages)
+        for left, bottom, text in WORD.findall(page)
+    ]
+    return len(pages), words
 
 
-def verdict(output, document, candidate, reference):
-    paths = [output / engine / document.replace(".tex", ".pdf") for engine in (candidate, reference)]
-    if not paths[1].exists():
-        return "no reference"
-    if not paths[0].exists():
-        return "no output"
-    if pages_of(paths[0]) != pages_of(paths[1]):
-        return "page count"
-    return "same text" if text_of(paths[0]) == text_of(paths[1]) else "text"
+def compare(candidate, reference):
+    pages, words = words_of(candidate)
+    expected_pages, expected = words_of(reference)
+    ours, theirs = (collections.Counter(word[1] for word in side) for side in (words, expected))
+    common = sum((ours & theirs).values()) / max(1, sum((ours | theirs).values()))
+
+    places = collections.defaultdict(list)
+    for page, text, left, bottom in words:
+        places[page, text].append((left, bottom))
+    long_words = [word for word in expected if re.fullmatch(r"[^\W\d_]{3,}", word[1])]
+    in_place = sum(
+        any(abs(left - x) <= 1 and abs(bottom - y) <= 3 for x, y in places[page, text])
+        for page, text, left, bottom in long_words
+    )
+    # Fonts differ in how high their boxes are, so the baseline has more room than the left edge.
+    return expected_pages, pages, common, in_place / len(long_words) if long_words else common
 
 
 def main():
     output = pathlib.Path(sys.argv[1])
-    candidate, reference = (sys.argv[2:] + ["builtin", "xetex"][len(sys.argv) - 2 :])[:2]
+    candidate = sys.argv[2] if len(sys.argv) > 2 else "builtin"
+    reference = sys.argv[3] if len(sys.argv) > 3 else "xetex"
     runs = json.loads((output / "results.json").read_text())
-    reported = {run["document"]: len(run.get("diagnostics", [])) for run in runs if run["engine"] == candidate}
+    reported = {run["document"]: bool(run.get("diagnostics")) for run in runs if run["engine"] == candidate}
+
+    def row(document):
+        name = document.removesuffix(".tex") + ".pdf"
+        paths = [output / engine / name for engine in (candidate, reference)]
+        if not paths[1].exists():
+            return "no reference", ""
+        if not paths[0].exists():
+            return "no output", ""
+        expected, pages, common, in_place = compare(*paths)
+        passed = pages == expected and in_place >= PASS_SHARE
+        detail = f"pages {pages}/{expected}, words {common:.0%}, in place {in_place:.0%}"
+        if not passed and not reported.get(document):
+            detail += ", NOT REPORTED"
+        return "pass" if passed else "fail", detail
+
     documents = sorted({run["document"] for run in runs})
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
-        verdicts = pool.map(lambda name: verdict(output, name, candidate, reference), documents)
-        rows = list(zip(documents, verdicts))
-    for document, result in rows:
-        silent = result in ("page count", "text") and not reported.get(document)
-        print(f"{document:42} {result}{'  (NOT REPORTED)' if silent else ''}")
-    for result in sorted({result for _, result in rows}):
-        print(f"{sum(row[1] == result for row in rows):5} {result}")
+        rows = list(pool.map(row, documents))
+    for document, (result, detail) in zip(documents, rows):
+        print(f"{document:40} {result:13} {detail}".rstrip())
+    print(dict(collections.Counter(result for result, _ in rows)))
 
 
 if __name__ == "__main__":

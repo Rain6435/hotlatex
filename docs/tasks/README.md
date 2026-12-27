@@ -91,7 +91,7 @@ flowchart TD
 | **T22** | [T22-academic-corpus-and-parity-suite.md](T22-academic-corpus-and-parity-suite.md) | 6A+6B | `tests/corpus/`, `web/` | T17, T18, T19, T21 |
 
 ### Milestone 7: Full LaTeX Everywhere *(Planned)*
-The choice of engine is in [ADR 1](../adr/0001-full-tex-engine.md), and the known failures are in [COVERAGE.md](../COVERAGE.md).
+The order and the owners are in the [plan](M7-plan.md). The choice of engine is in [ADR 1](../adr/0001-full-tex-engine.md), and the known failures are in [COVERAGE.md](../COVERAGE.md).
 
 | ID | File | Crate(s) / Dir | Depends On |
 | :--- | :--- | :--- | :--- |

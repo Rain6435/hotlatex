@@ -11,8 +11,9 @@ an installed TeX.
 
 ## Specification
 
-1. **Trial.** Load `xetex.wasm` in a native runtime, set a page, take a checkpoint and return to it.
-   Stop and revisit the ADR if an edit in the 83-page book takes more than twice as long as in Node.js.
+1. **Trial.** Loading the engine and leaving it after a page work in Wasmtime, see the ADR. Show next that
+   it can return to a checkpoint, on Windows and macOS too. Stop and revisit the ADR if an edit in the
+   83-page book takes more than twice as long as in Node.js.
 2. **Host.** Port `engineHost.ts`, `texSession.ts` and `texTree.ts`. The crate implements
    `CompilerBackend` and hands pages to the existing translator, including its warnings.
 3. **Files.** The packed TeX Live is a `BundleProvider`. A bundle is pinned by the hash of its index.
