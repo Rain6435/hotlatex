@@ -541,7 +541,7 @@ impl FontFiles for ResolverFontFiles<'_> {
     }
 }
 
-fn tex_search_env(config: &TexBridgeConfig) -> Vec<(String, String)> {
+pub(crate) fn tex_search_env(config: &TexBridgeConfig) -> Vec<(String, String)> {
     let mut env = Vec::new();
     if let Some(cnf) = &config.texmf_cnf {
         env.push(("TEXMFCNF".to_owned(), cnf.to_string_lossy().into_owned()));
@@ -614,7 +614,7 @@ fn ensure_kpsewhich_bin(checked: &mut bool, cached_bin: &mut Option<PathBuf>) ->
     cached_bin.clone()
 }
 
-fn find_on_path(binary_name: &str) -> Option<PathBuf> {
+pub(crate) fn find_on_path(binary_name: &str) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path_var) {
         let cand = dir.join(binary_name);

@@ -12,6 +12,8 @@
 pub mod asset_resolver;
 mod backend;
 #[cfg(unix)]
+mod bibliography;
+#[cfg(unix)]
 mod channel;
 #[cfg(unix)]
 mod coordinator;

@@ -79,6 +79,7 @@ impl ProjectWorkspace {
         );
 
         let _ = workspace.scan_references_recursive(file_id, &text, 0, engine)?;
+        workspace.mount_finished_bibliography(engine)?;
         Ok(workspace)
     }
 
@@ -133,6 +134,38 @@ impl ProjectWorkspace {
         self.files
             .get(&file_id)
             .and_then(|f| f.last_text.as_deref())
+    }
+
+    /// Mounts the `.bbl` file next to the root file if the project has no `.bib` file, since papers
+    /// are often shared that way. Otherwise the citations come from the `.bib` files, because a
+    /// `.bbl` file left by an earlier LaTeX run may be out of date.
+    fn mount_finished_bibliography(&mut self, engine: &mut HotLatexEngine) -> Result<(), CliError> {
+        let has_sources = self.vpath_to_id.keys().any(|path| path.ends_with(".bib"));
+        let Some(stem) = self.root_vpath.strip_suffix(".tex") else {
+            return Ok(());
+        };
+        let vpath = format!("{stem}.bbl");
+        if has_sources || self.vpath_to_id.contains_key(&vpath) {
+            return Ok(());
+        }
+        let disk_path = self.root_dir.join(&vpath);
+        let Ok(text) = fs::read_to_string(&disk_path) else {
+            return Ok(());
+        };
+        let last_bytes = text.clone().into_bytes();
+        let file_id = engine.mount_file(&vpath, last_bytes.clone())?;
+        self.vpath_to_id.insert(vpath.clone(), file_id);
+        self.files.insert(
+            file_id,
+            TrackedFile {
+                vpath,
+                disk_path,
+                is_text: true,
+                last_text: Some(text),
+                last_bytes,
+            },
+        );
+        Ok(())
     }
 
     fn scan_references_recursive(
@@ -235,6 +268,7 @@ enum ReferenceKind {
     Tex,
     Image,
     Bib,
+    BibStyle,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -257,6 +291,7 @@ fn resolve_candidate_on_disk(
         ReferenceKind::Tex => &["", ".tex"],
         ReferenceKind::Image => &["", ".png", ".jpg", ".jpeg"],
         ReferenceKind::Bib => &["", ".bib"],
+        ReferenceKind::BibStyle => &["", ".bst"],
     };
 
     let prefixes: Vec<String> = if base_dir.is_empty() {
@@ -292,6 +327,8 @@ fn extract_references(source: &str) -> Vec<FileReference> {
         scan_command_refs(code, "\\include", ReferenceKind::Tex, &mut refs);
         scan_command_refs(code, "\\bibliography", ReferenceKind::Bib, &mut refs);
         scan_command_refs(code, "\\addbibresource", ReferenceKind::Bib, &mut refs);
+        let style = "\\bibliographystyle";
+        scan_command_refs(code, style, ReferenceKind::BibStyle, &mut refs);
     }
     refs
 }
@@ -409,7 +446,7 @@ mod tests {
     }
 
     #[test]
-    fn extracts_bibliography_lists_but_not_the_style() {
+    fn extracts_bibliography_lists_and_the_style() {
         let src =
             "\\bibliographystyle{plain}\n\\bibliography{refs, extra}\n\\addbibresource{more.bib}";
         let paths: Vec<_> = extract_references(src)
@@ -419,6 +456,7 @@ mod tests {
         assert_eq!(
             paths,
             [
+                (ReferenceKind::BibStyle, "plain".to_owned()),
                 (ReferenceKind::Bib, "refs".to_owned()),
                 (ReferenceKind::Bib, "extra".to_owned()),
                 (ReferenceKind::Bib, "more.bib".to_owned()),
