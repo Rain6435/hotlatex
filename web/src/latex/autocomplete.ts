@@ -15,6 +15,7 @@ import { EditorView, keymap } from '@codemirror/view';
 
 import catalog from './catalog.json';
 import { findUserMacros, scanLatex, type LatexContext } from './context.ts';
+import { findLabels, type ReferenceTarget } from './references.ts';
 
 /**
  * `catalog.json` lists only what the engine renders; a test in `hlx-backend` checks every entry.
@@ -110,6 +111,7 @@ function completeCommand(
   typed: string,
   text: string,
   latex: LatexContext,
+  sources: readonly ReferenceTarget[],
 ): CompletionResult | null {
   const macros: CatalogEntry[] = findUserMacros(text).map((macro) => ({
     name: macro.name,
@@ -136,6 +138,7 @@ function completeCommand(
       takesArgs: Boolean(entry.args),
       apply: applyCommand(entry.name, entry.args),
     })),
+    sources,
   );
 }
 
@@ -170,6 +173,7 @@ function completeEnvironment(
   typed: string,
   isEnd: boolean,
   latex: LatexContext,
+  sources: readonly ReferenceTarget[],
 ): CompletionResult | null {
   let entries = matchAndRank(ENVIRONMENTS, typed, latex);
   if (isEnd && latex.openEnvironments.length > 0) {
@@ -187,6 +191,77 @@ function completeEnvironment(
       takesArgs: true,
       apply: applyEnvironment(entry, isEnd),
     })),
+    sources,
+  );
+}
+
+/** Inserts a key in place of the one being typed, and closes the braces if needed. */
+function applyKey(key: string, isCitation: boolean) {
+  return (view: EditorView, completion: Completion, from: number, to: number) => {
+    const { doc } = view.state;
+    const rest = /^([^\s,{}\\]*)([,}]?)/.exec(doc.sliceString(to, doc.lineAt(to).to))!;
+    const isClosed = rest[2] !== '';
+    const end = isClosed ? to + rest[1]!.length : to;
+    // `\cite` takes several keys, so the cursor stays inside its braces.
+    const leaveBraces = !isCitation && rest[2] !== ',';
+    view.dispatch({
+      changes: { from, to: end, insert: isClosed ? key : `${key}}` },
+      selection: EditorSelection.cursor(from + key.length + (leaveBraces ? 1 : 0)),
+      scrollIntoView: true,
+      userEvent: 'input.complete',
+      annotations: pickedCompletion.of(completion),
+    });
+  };
+}
+
+/** Suggests labels or sources whose key starts with, or whose key or description contains, `typed`. */
+function completeKey(
+  context: CompletionContext,
+  command: string,
+  keys: string,
+  text: string,
+  sources: readonly ReferenceTarget[],
+): CompletionResult | null {
+  const isCitation = command.includes('cite');
+  const typed = /[^,\s]*$/.exec(keys)![0];
+  const lower = typed.toLowerCase();
+  const alreadyCited = new Set(keys.split(',').slice(0, -1).map((key) => key.trim()));
+
+  const matches = (isCitation ? sources : findLabels(text))
+    .filter((target) => !alreadyCited.has(target.key))
+    .map((target) => {
+      const index = target.key.toLowerCase().indexOf(lower);
+      const inInfo = target.info.toLowerCase().includes(lower);
+      return {
+        target,
+        index,
+        wrongKind: command === 'eqref' && !target.isEquation ? 1 : 0,
+        rank: index === 0 ? 0 : index > 0 ? 1 : inInfo ? 2 : 3,
+      };
+    })
+    .filter((match) => match.rank < 3)
+    .sort((a, b) => a.wrongKind - b.wrongKind || a.rank - b.rank);
+
+  const highlights = new Map(matches.map(({ target, index }) => [target.key, index]));
+  const result = toResult(
+    context.pos - typed.length,
+    typed.length,
+    matches.map(({ target }) => ({
+      label: target.key,
+      detail: target.info,
+      takesArgs: true,
+      apply: applyKey(target.key, isCitation),
+    })),
+    sources,
+  );
+  return (
+    result && {
+      ...result,
+      getMatch: ({ label }) => {
+        const index = highlights.get(label) ?? -1;
+        return index < 0 ? [] : [index, index + typed.length];
+      },
+    }
   );
 }
 
@@ -194,6 +269,7 @@ function toResult(
   from: number,
   matchLength: number,
   options: LatexCompletion[],
+  sources: readonly ReferenceTarget[],
 ): CompletionResult | null {
   if (options.length === 0) {
     return null;
@@ -204,23 +280,29 @@ function toResult(
     // Fuzzy matching would offer `\infty` for `\n`, so filtering and order are done here.
     filter: false,
     getMatch: () => [0, matchLength],
-    update: (_current, _from, _to, context) => latexCompletionSource(context),
+    update: (_current, _from, _to, context) => latexCompletionSource(context, sources),
   };
 }
 
-/** Suggests commands after a backslash and environment names inside `\begin{` and `\end{`. */
+/**
+ * Suggests commands after a backslash, environment names inside `\begin{` and `\end{`, labels
+ * inside `\ref{` and the given bibliography `sources` inside `\cite{`.
+ */
 export function latexCompletionSource(
   context: CompletionContext,
+  sources: readonly ReferenceTarget[] = [],
 ): CompletionResult | null {
   const { state, pos } = context;
   const line = state.doc.lineAt(pos);
   const linePrefix = line.text.slice(0, pos - line.from);
 
   const environment = /\\(begin|end)[ \t]*\{([A-Za-z]*\*?)$/.exec(linePrefix);
+  const reference =
+    /\\((?:eq|page)?ref|(?:no)?cite|cite[pt])\*?[ \t]*(?:\[[^\]]*\][ \t]*){0,2}\{([^{}\\]*)$/.exec(linePrefix);
   const command = /(\\+)([A-Za-z]*)$/.exec(linePrefix);
   // In an even run of backslashes the last one ends a `\\` line break.
   const isCommand = command !== null && command[1]!.length % 2 === 1;
-  if (!environment && !isCommand) {
+  if (!environment && !reference && !isCommand) {
     return null;
   }
   // The name being defined by `\newcommand{\name}` is the author's to choose.
@@ -233,9 +315,12 @@ export function latexCompletionSource(
   if (latex.isLiteral && environment?.[1] !== 'end') {
     return null;
   }
+  if (reference) {
+    return completeKey(context, reference[1]!, reference[2]!, text, sources);
+  }
   return environment
-    ? completeEnvironment(context, environment[2]!, environment[1] === 'end', latex)
-    : completeCommand(context, command![2]!, text, latex);
+    ? completeEnvironment(context, environment[2]!, environment[1] === 'end', latex, sources)
+    : completeCommand(context, command![2]!, text, latex, sources);
 }
 
 /** Lets Enter start a new line when the selected command is already typed in full. */
@@ -280,6 +365,7 @@ const completionTheme = EditorView.baseTheme({
     fontFamily: 'inherit',
     maxHeight: '16em',
     minWidth: '280px',
+    maxWidth: 'min(560px, 95vw)',
   },
   '.cm-tooltip.cm-tooltip-autocomplete > ul > li': {
     display: 'flex',
@@ -292,6 +378,8 @@ const completionTheme = EditorView.baseTheme({
     fontWeight: '700',
   },
   '.cm-tooltip-autocomplete .cm-completionDetail': {
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
     margin: '0',
     fontStyle: 'normal',
     opacity: '0.7',
@@ -306,8 +394,17 @@ const completionTheme = EditorView.baseTheme({
   },
 });
 
-/** Must come before the editor's own keymaps, so that Tab and Enter reach the open list first. */
-export function latexAutocomplete(): Extension {
+/** Commands whose empty braces go straight on to suggestions for the argument. */
+const COMPLETED_ARGUMENTS =
+  /^\\(?:begin|end|ref|eqref|pageref|cite|citep|citet|nocite)$/;
+
+/**
+ * Must come before the editor's own keymaps, so that Tab and Enter reach the open list first.
+ * `getSources` returns the bibliography entries to offer inside `\cite{`.
+ */
+export function latexAutocomplete(
+  getSources: () => readonly ReferenceTarget[],
+): Extension {
   return [
     Prec.highest(
       keymap.of([
@@ -317,11 +414,9 @@ export function latexAutocomplete(): Extension {
     ),
     keymap.of([{ key: 'Tab', run: tabOutOfArgument }]),
     autocompletion({
-      override: [latexCompletionSource],
+      override: [(context) => latexCompletionSource(context, getSources())],
       activateOnTypingDelay: 0,
-      // `\begin{}` and `\end{}` go straight on to the environment names.
-      activateOnCompletion: (completion) =>
-        completion.label === '\\begin' || completion.label === '\\end',
+      activateOnCompletion: (completion) => COMPLETED_ARGUMENTS.test(completion.label),
       icons: false,
       maxRenderedOptions: 400,
     }),

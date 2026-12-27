@@ -27,6 +27,7 @@ import {
 import { tags } from '@lezer/highlight';
 
 import { latexAutocomplete } from '../latex/autocomplete.ts';
+import { parseBibSources, type ReferenceTarget } from '../latex/references.ts';
 import type { Utf8EditDelta, WasmDiagnostic } from '../types/protocol.ts';
 import { lineColUtf16ToUtf8Col, utf16RangeToUtf8Range } from '../utils/utf8.ts';
 
@@ -251,6 +252,7 @@ export class LatexEditor {
   private readonly themeCompartment = new Compartment();
   private readonly highlightCompartment = new Compartment();
   private cursorTimer: number | null = null;
+  private citationSources: ReferenceTarget[] = [];
   private readonly onCursorMove: (line0: number, colUtf8: number) => void;
 
   constructor(options: LatexEditorOptions) {
@@ -316,7 +318,7 @@ export class LatexEditor {
           highlightSelectionMatches(),
           lintGutter(),
           latexLanguage,
-          latexAutocomplete(),
+          latexAutocomplete(() => this.citationSources),
           EditorView.lineWrapping,
           this.themeCompartment.of(isDark ? darkTheme : lightTheme),
           this.highlightCompartment.of(
@@ -344,6 +346,11 @@ export class LatexEditor {
       selection: EditorSelection.cursor(0),
       annotations: externalReloadAnnotation.of(true),
     });
+  }
+
+  /** Sets the BibTeX files whose entries are suggested inside `\cite{`. */
+  setBibliography(bibFiles: string[]): void {
+    this.citationSources = bibFiles.flatMap(parseBibSources);
   }
 
   setTheme(theme: 'dark' | 'light'): void {
