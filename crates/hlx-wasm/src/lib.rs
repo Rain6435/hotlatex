@@ -109,7 +109,9 @@ impl WasmHotLatexEngine {
     }
 
     /// Performs backward sync from page-space coordinates `(x_pt, y_pt)` (top-left Y-down, pt) to
-    /// `{ fileId, line, colUtf8, colUtf16, byteOffset, pdfRect, confidence } | null`.
+    /// `{ fileId, line, colUtf8, colUtf16, byteOffset, endLine, endColUtf8, endColUtf16,
+    /// endByteOffset, pdfRect, confidence } | null`, where start and end enclose the source of the
+    /// word or math symbol at that point.
     pub fn backward_sync(
         &self,
         page_index: u32,

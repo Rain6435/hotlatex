@@ -223,7 +223,11 @@ fn forward_and_backward_sync_round_trip_after_edits() {
 
     assert_eq!(hit.file_id, file_id);
     assert_eq!(hit.line, line);
-    assert!(hit.byte_offset <= source.len());
+    let selected = &source[hit.byte_offset..hit.end_byte_offset];
+    assert!(
+        !selected.is_empty() && !selected.contains(char::is_whitespace),
+        "a click on text should select one word, got {selected:?}"
+    );
     assert!(hit.col_utf16 <= hit.col_utf8 || hit.col_utf8 > 0);
     assert!(hit.pdf_rect.width > 0.0 && hit.pdf_rect.height > 0.0);
 }

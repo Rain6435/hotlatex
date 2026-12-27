@@ -350,8 +350,8 @@ impl WasmCore {
         Ok(locations)
     }
 
-    /// Maps a page-space point `(x_pt, y_pt)` (top-left Y-down, points) to the closest source
-    /// coordinate within `radius_pt`.
+    /// Maps a page-space point `(x_pt, y_pt)` (top-left Y-down, points) to the source of the closest
+    /// word or math symbol within `radius_pt`.
     pub fn backward_sync(
         &self,
         page_index: u32,
@@ -368,7 +368,7 @@ impl WasmCore {
         }
         Ok(self
             .engine
-            .backward_sync(page_index, x_pt, y_pt, radius_pt)
+            .backward_sync_target(page_index, x_pt, y_pt, radius_pt)
             .map(WasmSourceHit::from))
     }
 
