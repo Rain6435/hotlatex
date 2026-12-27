@@ -1,0 +1,367 @@
+import type { TexTree } from './texTree.ts';
+
+/** Directory of the project files, which is also the engines' working directory. */
+export const WORK = '/work';
+
+/** File that an engine is writing. It only grows, so a prefix of it is an earlier state. */
+export class OutputFile {
+  #bytes = new Uint8Array(4096);
+  length = 0;
+
+  append(data: Uint8Array): void {
+    const length = this.length + data.length;
+    if (length > this.#bytes.length) {
+      const grown = new Uint8Array(Math.max(length, this.#bytes.length * 2));
+      grown.set(this.#bytes.subarray(0, this.length));
+      this.#bytes = grown;
+    }
+    this.#bytes.set(data, this.length);
+    this.length = length;
+  }
+
+  view(): Uint8Array {
+    return this.#bytes.subarray(0, this.length);
+  }
+}
+
+/** Project files, and what earlier engine runs wrote. */
+export type WorkFiles = Map<string, Uint8Array>;
+
+/** File that a run read, and how far. */
+export interface ReadRecord {
+  /** Contents at that time, or `null` if the file did not exist. */
+  contents: Uint8Array | null;
+  /** Bytes that the engine has taken in. */
+  end: number;
+  /** Whether the file was closed again, in which case all of it counts as read. */
+  closed: boolean;
+}
+
+interface Descriptor {
+  path: string;
+  position: number;
+  output: OutputFile | null;
+  /** Set for files of the TeX tree. */
+  contents: Uint8Array | null;
+}
+
+/** State of an engine outside its memory. */
+export interface FileState {
+  descriptors: Map<number, Descriptor>;
+  outputs: Map<string, { file: OutputFile; length: number }>;
+  reads: Map<string, ReadRecord>;
+}
+
+export interface EngineHooks {
+  safePoint?(events: number): void;
+  tick?(): void;
+}
+
+/** Thrown through an engine to end its run. */
+export class EngineExit extends Error {
+  readonly status: number;
+
+  constructor(status: number) {
+    super(`engine exited with status ${status}`);
+    this.status = status;
+  }
+}
+
+const ENOENT = 44;
+const EBADF = 8;
+
+/** Runs one instance of an engine and gives it files. */
+export class EngineHost {
+  readonly instance: WebAssembly.Instance;
+  readonly memory: WebAssembly.Memory;
+  /** Project files that the engine reads; replaced contents show up in open files too. */
+  readonly work: WorkFiles;
+  files: FileState = { descriptors: new Map(), outputs: new Map(), reads: new Map() };
+  terminal = '';
+  readonly #tree: TexTree;
+  readonly #decoder = new TextDecoder();
+
+  constructor(
+    module: WebAssembly.Module,
+    args: string[],
+    tree: TexTree,
+    work: WorkFiles,
+    hooks: EngineHooks = {},
+  ) {
+    this.#tree = tree;
+    this.work = work;
+    const environment = ['TEXMFCNF=/texmf/web2c'];
+    const imports: Record<string, Record<string, unknown>> = {
+      hlx: {
+        open: (path: number, write: number, append: number) =>
+          this.#open(this.#string(path), write !== 0, append !== 0),
+        stat: (path: number, size: number) => this.#stat(this.#string(path), size),
+        fstat: (fd: number) => {
+          const file = this.files.descriptors.get(fd);
+          return file ? this.#contents(file).length : fd < 3 ? 0 : -1;
+        },
+        unlink: (path: number) => {
+          const name = resolvePath(this.#string(path));
+          return this.files.outputs.delete(name) || this.work.delete(name) ? 0 : -ENOENT;
+        },
+        watched: (fd: number) =>
+          /^\/work\/.*\.(tex|ltx)$/.test(this.files.descriptors.get(fd)?.path ?? '') ? 1 : 0,
+        position: (fd: number, position: number) => {
+          const path = this.files.descriptors.get(fd)?.path;
+          const record = path === undefined ? undefined : this.files.reads.get(path);
+          if (record && !record.closed) {
+            record.end = position;
+          }
+        },
+        safe_point: (events: number) => hooks.safePoint?.(events),
+        tick: () => hooks.tick?.(),
+      },
+      wasi_snapshot_preview1: {
+        args_sizes_get: (count: number, size: number) => this.#stringSizes(args, count, size),
+        args_get: (list: number, buffer: number) => this.#strings(args, list, buffer),
+        environ_sizes_get: (count: number, size: number) =>
+          this.#stringSizes(environment, count, size),
+        environ_get: (list: number, buffer: number) => this.#strings(environment, list, buffer),
+        clock_time_get: (_clock: number, _precision: bigint, out: number) => {
+          this.#view().setBigUint64(out, BigInt(Date.now()) * 1_000_000n, true);
+          return 0;
+        },
+        fd_read: (fd: number, list: number, count: number, out: number) =>
+          this.#read(fd, list, count, out),
+        fd_write: (fd: number, list: number, count: number, out: number) =>
+          this.#write(fd, list, count, out),
+        fd_seek: (fd: number, offset: bigint, whence: number, out: number) =>
+          this.#seek(fd, Number(offset), whence, out),
+        fd_close: (fd: number) => this.#close(fd),
+        proc_exit: (status: number) => {
+          throw new EngineExit(status);
+        },
+      },
+      env: { emscripten_notify_memory_growth: () => undefined },
+    };
+    // Pipes, sockets and programs, which TeX only uses if asked to.
+    for (const { module: namespace, name, kind } of WebAssembly.Module.imports(module)) {
+      if (kind === 'function') {
+        (imports[namespace] ??= {})[name] ??= () => -52;
+      }
+    }
+    this.instance = new WebAssembly.Instance(module, imports as WebAssembly.Imports);
+    this.memory = this.instance.exports.memory as WebAssembly.Memory;
+  }
+
+  /** Calls an export, and returns the exit status if the engine ended. */
+  call(name: string, ...args: number[]): number | undefined {
+    try {
+      return (this.instance.exports[name] as (...args: number[]) => number | undefined)(...args);
+    } catch (error) {
+      if (error instanceof EngineExit) {
+        return error.status;
+      }
+      throw error;
+    }
+  }
+
+  /** Returns a copy of the file state that later writes do not change. */
+  saveFiles(): FileState {
+    const { descriptors, outputs, reads } = this.files;
+    return {
+      descriptors: new Map([...descriptors].map(([fd, file]) => [fd, { ...file }])),
+      outputs: new Map([...outputs].map(([path, { file }]) => [path, { file, length: file.length }])),
+      reads: new Map([...reads].map(([path, record]) => [path, { ...record }])),
+    };
+  }
+
+  /** Goes back to a saved state. States that were saved after it become invalid. */
+  restoreFiles(state: FileState): void {
+    for (const { file, length } of state.outputs.values()) {
+      file.length = length;
+    }
+    this.files = state;
+    this.files = this.saveFiles();
+  }
+
+  output(path: string): Uint8Array {
+    return this.files.outputs.get(path)?.file.view() ?? new Uint8Array();
+  }
+
+  #open(name: string, write: boolean, append: boolean): number {
+    const path = resolvePath(name);
+    let output: OutputFile | null = null;
+    let contents: Uint8Array | null = null;
+    if (write) {
+      const existing = append ? this.files.outputs.get(path)?.file : undefined;
+      output = existing ?? new OutputFile();
+      this.files.outputs.set(path, { file: output, length: output.length });
+    } else {
+      if (path.startsWith(`${WORK}/`)) {
+        if (!this.files.outputs.has(path) && !this.#noteRead(path)) {
+          return -ENOENT;
+        }
+      } else {
+        contents = this.#tree.read(path);
+        if (!contents) {
+          return -ENOENT;
+        }
+      }
+    }
+    let fd = 3;
+    while (this.files.descriptors.has(fd)) {
+      fd += 1;
+    }
+    this.files.descriptors.set(fd, { path, position: 0, output, contents });
+    return fd;
+  }
+
+  #noteRead(path: string): boolean {
+    const contents = this.work.get(path) ?? null;
+    if (!this.files.reads.has(path)) {
+      this.files.reads.set(path, { contents, end: contents?.length ?? 0, closed: false });
+    }
+    return contents !== null;
+  }
+
+  #stat(name: string, size: number): number {
+    const path = resolvePath(name);
+    let kind = 0;
+    let length = 1;
+    if (path === WORK) {
+      kind = 2;
+    } else if (path.startsWith(`${WORK}/`)) {
+      const output = this.files.outputs.get(path);
+      if (output) {
+        kind = 1;
+        length = output.file.length;
+      } else if (this.#noteRead(path)) {
+        kind = 1;
+        length = this.work.get(path)!.length;
+      }
+    } else {
+      const found = this.#tree.stat(path);
+      kind = found === 'file' ? 1 : found === 'directory' ? 2 : 0;
+    }
+    this.#view().setInt32(size, length, true);
+    return kind;
+  }
+
+  #contents(file: Descriptor): Uint8Array {
+    if (file.contents) {
+      return file.contents;
+    }
+    const written = file.output ?? this.files.outputs.get(file.path)?.file;
+    // A file that was opened before it was overwritten keeps its old contents.
+    if (written && (file.output || !this.files.reads.has(file.path))) {
+      return written.view();
+    }
+    return this.work.get(file.path) ?? new Uint8Array();
+  }
+
+  #read(fd: number, list: number, count: number, out: number): number {
+    const file = this.files.descriptors.get(fd);
+    if (!file && fd !== 0) {
+      return EBADF;
+    }
+    const view = this.#view();
+    let total = 0;
+    if (file) {
+      const contents = this.#contents(file);
+      for (let i = 0; i < count; i += 1) {
+        const address = view.getUint32(list + i * 8, true);
+        const wanted = view.getUint32(list + i * 8 + 4, true);
+        const part = contents.subarray(file.position, file.position + wanted);
+        new Uint8Array(this.memory.buffer, address, part.length).set(part);
+        file.position += part.length;
+        total += part.length;
+        if (part.length < wanted) {
+          break;
+        }
+      }
+    }
+    view.setUint32(out, total, true);
+    return 0;
+  }
+
+  #write(fd: number, list: number, count: number, out: number): number {
+    const file = this.files.descriptors.get(fd);
+    if (!file && fd > 2) {
+      return EBADF;
+    }
+    const view = this.#view();
+    let total = 0;
+    for (let i = 0; i < count; i += 1) {
+      const address = view.getUint32(list + i * 8, true);
+      const length = view.getUint32(list + i * 8 + 4, true);
+      const part = new Uint8Array(this.memory.buffer, address, length);
+      if (file?.output) {
+        file.output.append(part);
+        file.position = file.output.length;
+      } else if (this.terminal.length < 100_000) {
+        this.terminal += this.#decoder.decode(part);
+      }
+      total += length;
+    }
+    view.setUint32(out, total, true);
+    return 0;
+  }
+
+  #seek(fd: number, offset: number, whence: number, out: number): number {
+    const file = this.files.descriptors.get(fd);
+    if (!file) {
+      return fd < 3 ? 29 : EBADF;
+    }
+    const base = [0, file.position, this.#contents(file).length][whence] ?? 0;
+    file.position = Math.max(0, base + offset);
+    this.#view().setBigUint64(out, BigInt(file.position), true);
+    return 0;
+  }
+
+  #close(fd: number): number {
+    const file = this.files.descriptors.get(fd);
+    const record = file && this.files.reads.get(file.path);
+    if (record?.contents) {
+      record.end = record.contents.length;
+      record.closed = true;
+    }
+    return this.files.descriptors.delete(fd) || fd < 3 ? 0 : EBADF;
+  }
+
+  #view(): DataView {
+    return new DataView(this.memory.buffer);
+  }
+
+  #string(address: number): string {
+    const bytes = new Uint8Array(this.memory.buffer);
+    return this.#decoder.decode(bytes.subarray(address, bytes.indexOf(0, address)));
+  }
+
+  #stringSizes(strings: string[], count: number, size: number): number {
+    const encoder = new TextEncoder();
+    this.#view().setUint32(count, strings.length, true);
+    const total = strings.reduce((sum, text) => sum + encoder.encode(text).length + 1, 0);
+    this.#view().setUint32(size, total, true);
+    return 0;
+  }
+
+  #strings(strings: string[], list: number, buffer: number): number {
+    const encoder = new TextEncoder();
+    for (const [i, text] of strings.entries()) {
+      const bytes = encoder.encode(`${text}\0`);
+      this.#view().setUint32(list + i * 4, buffer, true);
+      new Uint8Array(this.memory.buffer, buffer, bytes.length).set(bytes);
+      buffer += bytes.length;
+    }
+    return 0;
+  }
+}
+
+/** Makes a path absolute and removes `.`, `..` and repeated slashes. */
+export function resolvePath(name: string): string {
+  const parts: string[] = [];
+  for (const part of (name.startsWith('/') ? name : `${WORK}/${name}`).split('/')) {
+    if (part === '..') {
+      parts.pop();
+    } else if (part !== '' && part !== '.') {
+      parts.push(part);
+    }
+  }
+  return `/${parts.join('/')}`;
+}
