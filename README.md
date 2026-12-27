@@ -12,11 +12,28 @@ An embeddable **Rust** (with a stable **C ABI**) hot-reloading LaTeX-to-PDF engi
 - **Standards-Compliant Export (`hlx-pdf-inc`):** Compacted single-xref export supporting **ISO 32000-2 (PDF 2.0)**, **PDF/A-4 (ISO 19005-4)**, and **PDF/UA-2 (ISO 14289-2)** Tagged PDFs with proper font subsetting.
 - **Embeddable C SDK (`hlx-ffi`):** Opaque-handle C ABI with auto-generated `include/hotlatex.h` for embedding in C/C++, Swift, Electron/Node, Python, or custom native viewers.
 
-## Documentation & Agent Roadmap
+## Quick Start
+
+You need [Rust](https://rustup.rs) and a C compiler. The built-in backend needs no TeX installation.
+
+```bash
+git clone https://github.com/Rain6435/hotlatex && cd hotlatex
+cargo build --release -p hlx-cli
+
+./target/release/hlx compile paper.tex   # writes paper.pdf
+./target/release/hlx watch paper.tex     # updates the PDF on every save
+```
+
+`hlx --help` lists the other commands. To embed the engine in an app, start from [`examples/c_embed/main.c`](examples/c_embed/main.c) and [`include/hotlatex.h`](include/hotlatex.h).
+
+The built-in backend covers a part of LaTeX. [CHANGELOG.md](CHANGELOG.md) lists what it can't do yet; documents that need more run on the TeX backend.
+
+## Documentation
 
 - **[CHANGELOG.md](CHANGELOG.md):** What each release adds, and the known limits of each backend.
 - **[ARCHITECTURE.md](ARCHITECTURE.md):** Full technical architecture, backend trade-off analysis, PDF standards & regulatory contracts, and system data flow.
-- **[docs/tasks/README.md](docs/tasks/README.md):** Master sequential backlog of **12 detailed engineering specifications** (`T01`–`T12`) designed for autonomous coding agents to implement one after the other (mirrored 1:1 in GitHub Issues and Milestones).
+- **[docs/tasks/README.md](docs/tasks/README.md):** The 22 engineering specifications (`T01`–`T22`) that hotlatex was built from, mostly by coding agents.
+- **[CONTRIBUTING.md](CONTRIBUTING.md):** How to report bugs, build and send changes.
 
 ## Crate Map
 
@@ -32,7 +49,8 @@ crates/
 ├── hlx-render/          # Incremental tile/page rasterizer (hayro)
 ├── hlx-engine/          # Two-speed orchestrator (fast viewport + async background convergence)
 ├── hlx-ffi/             # C ABI (extern "C") + cbindgen header generation (hotlatex.h)
-└── hlx-wasm/            # WebAssembly (wasm-bindgen) SDK bindings for browser execution
+├── hlx-wasm/            # WebAssembly (wasm-bindgen) SDK bindings for browser execution
+└── hlx-cli/             # `hlx` command: compile, watch, export and bench
 web/                     # Interactive hot-reload LaTeX editor & dirty-rect Canvas2D viewer
 ```
 
@@ -51,3 +69,15 @@ To run type-checking, tests, and build the production bundle:
 cd web && npm run test && npm run build
 ```
 
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in hotlatex by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
+
+Some bundled files have their own terms:
+
+- The DejaVu fonts in `crates/hlx-backend/assets` are under the [Bitstream Vera license](crates/hlx-backend/assets/LICENSE-DEJAVU.txt). Apps that include hotlatex have to include this notice.
+- The sRGB colour profile in `crates/hlx-pdf-inc/assets` is in the public domain ([CC0](crates/hlx-pdf-inc/assets/ICC-LICENSE)).
+
+Release archives list the licenses of all Rust crates they contain in `THIRD-PARTY-LICENSES.txt`.
