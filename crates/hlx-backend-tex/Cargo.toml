@@ -13,6 +13,7 @@ hlx-backend.workspace = true
 hlx-scene.workspace = true
 hlx-span.workspace = true
 hlx-vfs.workspace = true
+read-fonts.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 ttf-parser.workspace = true

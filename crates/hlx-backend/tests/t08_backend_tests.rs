@@ -664,3 +664,31 @@ fn builtin_fonts_have_real_glyph_outlines_and_unicode_coverage() {
         }
     }
 }
+
+#[test]
+fn newline_command_breaks_the_line_like_a_double_backslash() {
+    let page_hash = |source: &str| {
+        let mut vfs = Vfs::new();
+        let root = vfs
+            .mount_file("main.tex", Arc::<[u8]>::from(source.as_bytes()))
+            .unwrap();
+        let mut backend = RustIncrementalBackend::new().unwrap();
+        backend.open_root(root, &vfs).unwrap();
+        let out = backend
+            .converge_background(&vfs, &CancelToken::new())
+            .unwrap();
+        assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+        out.pages[0].visual_hash
+    };
+    let doc = |body: &str| {
+        format!("\\documentclass{{article}}\n\\begin{{document}}\n{body}\n\\end{{document}}")
+    };
+    assert_eq!(
+        page_hash(&doc("one\\newline two")),
+        page_hash(&doc("one\\\\ two"))
+    );
+    assert_ne!(
+        page_hash(&doc("one\\newline two")),
+        page_hash(&doc("one two"))
+    );
+}

@@ -227,6 +227,7 @@ impl HotLatexEngine {
             &initial_doc.resources,
             &self.mounted_blobs,
         );
+        supply_fonts(&mut fresh_session, &output.font_data);
         let init_patch = fresh_session.initialize(&initial_doc, &initial_doc.resources)?;
 
         let spatial_index = DocumentSpatialIndex::from_pages(&initial_doc.pages)?;
@@ -822,6 +823,7 @@ impl HotLatexEngine {
 
         let displaced = advance_document(doc, output, keep_tail);
         supply_mounted_assets(&mut self.pdf_session, &doc.resources, &self.mounted_blobs);
+        supply_fonts(&mut self.pdf_session, &output.font_data);
         let patch = match self.pdf_session.apply_diff(&diff, doc, &doc.resources) {
             Ok(patch) => patch,
             Err(err) => {
@@ -1116,6 +1118,15 @@ fn supply_mounted_assets(
             && let Some(bytes) = mounted_blobs.get(&res.content_hash)
         {
             session.provide_image_bytes(res.content_hash, bytes.to_vec());
+        }
+    }
+}
+
+/// Hands over the fonts that the backend loaded itself, such as those of a TeX installation.
+fn supply_fonts(session: &mut IncrementalPdfSession, font_data: &BTreeMap<ContentHash, Arc<[u8]>>) {
+    for (&content_hash, bytes) in font_data {
+        if !session.has_font_bytes(content_hash) {
+            session.provide_font_bytes(content_hash, bytes.to_vec());
         }
     }
 }

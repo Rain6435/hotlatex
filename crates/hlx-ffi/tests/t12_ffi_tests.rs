@@ -8,17 +8,18 @@ use std::slice;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use hlx_ffi::{
-    HlxByteBuf, HlxDiagnosticList, HlxDiagnosticView, HlxDirtyRect, HlxEngine, HlxExportProfile,
-    HlxLocationList, HlxPatch, HlxPdfDate, HlxPdfLocation, HlxPixmap, HlxRect, HlxSourceHit,
-    HlxStatus, hlx_apply_edit, hlx_backward_sync, hlx_byte_buf_data, hlx_byte_buf_free,
-    hlx_byte_buf_len, hlx_diagnostic_list_free, hlx_diagnostic_list_get, hlx_diagnostic_list_len,
-    hlx_drive_background, hlx_engine_config_default, hlx_engine_diagnostics, hlx_engine_free,
-    hlx_engine_new, hlx_engine_page_count, hlx_export_config_default, hlx_export_pdf,
-    hlx_forward_sync, hlx_last_error_message, hlx_location_list_free, hlx_location_list_get,
-    hlx_location_list_len, hlx_mount_file, hlx_open_root, hlx_patch_base_offset, hlx_patch_bytes,
-    hlx_patch_dirty_rect_count, hlx_patch_dirty_rect_get, hlx_patch_free, hlx_patch_revision,
-    hlx_pixmap_free, hlx_pixmap_height, hlx_pixmap_origin_x, hlx_pixmap_origin_y, hlx_pixmap_rgba,
-    hlx_pixmap_width, hlx_render_region, hlx_set_viewport,
+    HlxBackendKind, HlxByteBuf, HlxDiagnosticList, HlxDiagnosticView, HlxDirtyRect, HlxEngine,
+    HlxExportProfile, HlxLocationList, HlxPatch, HlxPdfDate, HlxPdfLocation, HlxPixmap, HlxRect,
+    HlxSourceHit, HlxStatus, hlx_apply_edit, hlx_backward_sync, hlx_byte_buf_data,
+    hlx_byte_buf_free, hlx_byte_buf_len, hlx_diagnostic_list_free, hlx_diagnostic_list_get,
+    hlx_diagnostic_list_len, hlx_drive_background, hlx_engine_config_default,
+    hlx_engine_diagnostics, hlx_engine_free, hlx_engine_new, hlx_engine_page_count,
+    hlx_export_config_default, hlx_export_pdf, hlx_forward_sync, hlx_last_error_message,
+    hlx_location_list_free, hlx_location_list_get, hlx_location_list_len, hlx_mount_file,
+    hlx_open_root, hlx_patch_base_offset, hlx_patch_bytes, hlx_patch_dirty_rect_count,
+    hlx_patch_dirty_rect_get, hlx_patch_free, hlx_patch_revision, hlx_pixmap_free,
+    hlx_pixmap_height, hlx_pixmap_origin_x, hlx_pixmap_origin_y, hlx_pixmap_rgba, hlx_pixmap_width,
+    hlx_render_region, hlx_set_viewport,
 };
 
 static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -645,4 +646,59 @@ fn full_c_abi_roundtrip_with_qpdf() {
     assert!(qdf.contains("/DisplayDocTitle true"));
     assert!(qdf.contains("/StructTreeRoot"));
     assert!(qdf.contains("/ParentTree"));
+}
+
+/// Runs the real worker with the document's own fonts, which the C ABI has no call to supply.
+#[test]
+#[ignore = "requires HLX_XETEX_BIN pointing to a checkpointable XeTeX/TeXpresso worker binary"]
+fn tex_backend_embeds_the_real_fonts() {
+    if std::env::var_os("HLX_XETEX_BIN").is_none() {
+        eprintln!("HLX_XETEX_BIN is not set; skipping");
+        return;
+    }
+    let path = CString::new("main.tex").unwrap();
+    let source = "\\documentclass{article}\n\\begin{document}\nHello world: $\\alpha + x^2$\n\\end{document}\n";
+    let mut config = hlx_engine_config_default();
+    config.backend_kind = HlxBackendKind::HLX_BACKEND_CHECKPOINTED_TEX;
+
+    // SAFETY: Every pointer passed to `hlx_*` references a valid local variable, CString, or
+    // handle owned by this test function, and all handles are freed before return.
+    let pdf = unsafe {
+        let mut engine: *mut HlxEngine = ptr::null_mut();
+        assert_eq!(hlx_engine_new(&config, &mut engine), HlxStatus::HLX_OK);
+        let mut file_id = 0u32;
+        assert_eq!(
+            hlx_mount_file(
+                engine,
+                path.as_ptr(),
+                source.as_ptr(),
+                source.len(),
+                &mut file_id
+            ),
+            HlxStatus::HLX_OK
+        );
+        let mut buf: *mut HlxByteBuf = ptr::null_mut();
+        let status = hlx_open_root(engine, path.as_ptr(), &mut buf);
+        let message = hlx_last_error_message();
+        assert_eq!(
+            status,
+            HlxStatus::HLX_OK,
+            "{:?}",
+            (!message.is_null()).then(|| CStr::from_ptr(message))
+        );
+        let mut len = 0usize;
+        let data = hlx_byte_buf_data(buf, &mut len);
+        let pdf = slice::from_raw_parts(data, len).to_vec();
+        hlx_byte_buf_free(buf);
+        hlx_engine_free(engine);
+        pdf
+    };
+
+    assert_qpdf_clean(&pdf, "ffi_tex_fonts");
+    for font in ["LMRoman10-Regular", "CMMI10"] {
+        assert!(
+            pdf.windows(font.len()).any(|w| w == font.as_bytes()),
+            "{font} is not in the PDF"
+        );
+    }
 }

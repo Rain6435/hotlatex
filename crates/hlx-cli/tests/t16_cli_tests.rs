@@ -453,3 +453,41 @@ fn pdf_disk_writer_appends_three_incremental_patches_and_compacts() {
     assert_eq!(count_eof_markers(&compacted_on_disk), 1);
     assert_qpdf_check_file(&pdf_path, "watch_compacted_rewrite");
 }
+
+/// Runs the real worker with the document's own fonts, which nothing in this test supplies.
+#[test]
+#[ignore = "requires HLX_XETEX_BIN pointing to a checkpointable XeTeX/TeXpresso worker binary"]
+fn hlx_compile_with_the_tex_backend_embeds_the_real_fonts() {
+    if std::env::var_os("HLX_XETEX_BIN").is_none() {
+        eprintln!("HLX_XETEX_BIN is not set; skipping");
+        return;
+    }
+    let dir = TempDir::new("tex_fonts");
+    let tex = dir.path().join("main.tex");
+    let pdf = dir.path().join("main.pdf");
+    fs::write(
+        &tex,
+        "\\documentclass{article}\n\\begin{document}\nHello world: $\\alpha + x^2$\n\\end{document}\n",
+    )
+    .unwrap();
+
+    let output = Command::new(HLX_BIN)
+        .args(["compile", "--backend", "tex"])
+        .arg(&tex)
+        .arg("-o")
+        .arg(&pdf)
+        .output()
+        .expect("run hlx compile");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "hlx compile failed: {stderr}");
+    assert!(!stderr.contains("warning"), "{stderr}");
+    assert_qpdf_check_file(&pdf, "tex_fonts");
+
+    let bytes = fs::read(&pdf).unwrap();
+    for font in ["LMRoman10-Regular", "CMMI10"] {
+        assert!(
+            bytes.windows(font.len()).any(|w| w == font.as_bytes()),
+            "{font} is not in the PDF"
+        );
+    }
+}
