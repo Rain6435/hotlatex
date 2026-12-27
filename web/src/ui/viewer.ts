@@ -281,7 +281,12 @@ export class PdfCanvasViewer {
     if (scrollIntoView && first) {
       const slot = this.slots[first.pageIndex];
       if (slot && !this.isRectVisibleInViewport(slot, first.y, first.height)) {
-        slot.card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        // Centre the highlight itself: a page can be taller than the viewport.
+        slot.syncHighlightEls[0]?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'center',
+          inline: 'nearest',
+        });
       }
     }
   }
