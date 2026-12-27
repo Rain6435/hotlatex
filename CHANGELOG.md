@@ -8,6 +8,7 @@
 - Can be put online as a public demo on a free host; see [`web/demo`](web/demo/README.md).
 - Shows one pane at a time on phones, with a switch between the source and the PDF.
 - Fits pages to the width of the viewer with the zoom level "Fit".
+- Tries again when a download of the full LaTeX engine fails or stalls.
 - Opens your own `.tex` files and zipped projects, such as those from Overleaf.
 
 ### TeX backend
