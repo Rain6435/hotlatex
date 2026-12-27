@@ -228,7 +228,7 @@ fn resolve_active_file(stack: &[String], root_file: Option<FileId>, vfs: &Vfs) -
     root_file
 }
 
-fn resolve_path(path: &str, root_file: Option<FileId>, vfs: &Vfs) -> Option<FileId> {
+pub(crate) fn resolve_path(path: &str, root_file: Option<FileId>, vfs: &Vfs) -> Option<FileId> {
     if let Ok(Some(fid)) = vfs.file_id(path) {
         return Some(fid);
     }
@@ -245,7 +245,7 @@ fn resolve_path(path: &str, root_file: Option<FileId>, vfs: &Vfs) -> Option<File
     None
 }
 
-fn resolve_diag_location(
+pub(crate) fn resolve_diag_location(
     file_id: Option<FileId>,
     line_1based: Option<u32>,
     vfs: &Vfs,

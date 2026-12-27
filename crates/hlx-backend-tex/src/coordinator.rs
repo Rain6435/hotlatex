@@ -14,12 +14,13 @@ use hlx_scene::{DocumentScene, PageScene, ResourceRegistry};
 use hlx_span::{LineIndex, SpanId, SpanTable};
 use hlx_vfs::{ContentHash, EditSummary, FileId, Vfs};
 
-use crate::asset_resolver::{AssetTier, TexAssetResolver};
+use crate::asset_resolver::{AssetTier, TexAssetResolver, tex_search_env};
 use crate::backend::{TexBridgeConfig, TexCompileStats};
+use crate::bibliography::{Bibliography, BibliographyRunner};
 use crate::channel::{WorkerChannel, WorkerRequest};
 use crate::error::TexBridgeError;
 use crate::launcher::WorkerLauncher;
-use crate::log_parser::parse_tex_log;
+use crate::log_parser::{parse_tex_log, resolve_diag_location, resolve_path};
 use crate::media::PicBoundsCache;
 use crate::protocol::{ClientMessage, HandshakeMode, OpenMode, ServerMessage};
 use crate::retention::select_eviction_victim;
@@ -216,6 +217,8 @@ struct SinglePassOutcome {
     diagnostics: Vec<Diagnostic>,
     stopped_early: bool,
     written_aux: BTreeMap<String, Vec<u8>>,
+    /// `.bbl` files that the document tried to read.
+    requested_bibliographies: Vec<String>,
     /// Named destinations of the executed run; `None` when no worker finished.
     destinations: Option<DestinationTable>,
 }
@@ -230,6 +233,7 @@ pub(crate) struct SnapshotCoordinator {
     asset_resolver: TexAssetResolver,
     pic_cache: PicBoundsCache,
     aux_buffers: BTreeMap<String, AuxBuffer>,
+    bibliographies: BibliographyRunner,
     last_served_bytes: BTreeMap<FileId, Arc<[u8]>>,
     pending_edit_offsets: BTreeMap<FileId, usize>,
     pending_changed_files: BTreeSet<FileId>,
@@ -272,6 +276,7 @@ impl SnapshotCoordinator {
             asset_resolver,
             pic_cache: PicBoundsCache::new(),
             aux_buffers: BTreeMap::new(),
+            bibliographies: BibliographyRunner::default(),
             last_served_bytes: BTreeMap::new(),
             pending_edit_offsets: BTreeMap::new(),
             pending_changed_files: BTreeSet::new(),
@@ -290,6 +295,7 @@ impl SnapshotCoordinator {
         self.root_file = Some(root_file);
         self.pic_cache = PicBoundsCache::new();
         self.aux_buffers.clear();
+        self.bibliographies = BibliographyRunner::default();
         self.last_served_bytes.clear();
         self.pending_edit_offsets.clear();
         self.pending_changed_files.clear();
@@ -447,6 +453,11 @@ impl SnapshotCoordinator {
                         );
                     }
                 }
+                // The viewport doesn't wait for this; the background run that follows does it.
+                if stop_after_page.is_none() {
+                    let requested = &outcome.requested_bibliographies;
+                    aux_changed |= self.update_bibliographies(requested, vfs, root_file, cancel)?;
+                }
             }
 
             last_outcome = Some(outcome);
@@ -475,13 +486,15 @@ impl SnapshotCoordinator {
             diagnostics: Vec::new(),
             stopped_early: false,
             written_aux: BTreeMap::new(),
+            requested_bibliographies: Vec::new(),
             destinations: None,
         });
 
         let mut final_pages = outcome.final_pages;
         let pages_executed = outcome.pages_executed;
         let resumed_from_snapshot = outcome.resumed_from_snapshot;
-        let diagnostics = outcome.diagnostics;
+        let mut diagnostics = outcome.diagnostics;
+        diagnostics.extend(self.bibliography_diagnostics(root_file, vfs));
         let stopped_early = outcome.stopped_early;
 
         // Resolve internal links now that destinations on later pages are known.
@@ -802,6 +815,11 @@ impl SnapshotCoordinator {
                 resumed_from_snapshot,
                 diagnostics,
                 stopped_early,
+                requested_bibliographies: worker
+                    .seen_aux
+                    .into_keys()
+                    .filter(|key| key.ends_with(".bbl"))
+                    .collect(),
                 written_aux: worker.written_aux,
                 destinations: Some(worker.xdv_translator.destinations().clone()),
             })
@@ -824,6 +842,7 @@ impl SnapshotCoordinator {
                 diagnostics,
                 stopped_early,
                 written_aux: BTreeMap::new(),
+                requested_bibliographies: Vec::new(),
                 destinations: None,
             })
         } else {
@@ -834,9 +853,73 @@ impl SnapshotCoordinator {
                 diagnostics,
                 stopped_early,
                 written_aux: BTreeMap::new(),
+                requested_bibliographies: Vec::new(),
                 destinations: None,
             })
         }
+    }
+
+    /// Generates the `requested` `.bbl` files that the project doesn't have, and returns whether any
+    /// of them changed.
+    fn update_bibliographies(
+        &mut self,
+        requested: &[String],
+        vfs: &Vfs,
+        root_file: FileId,
+        cancel: &CancelToken,
+    ) -> Result<bool, TexBridgeError> {
+        if !self.config.allow_system_tex_search {
+            return Ok(false);
+        }
+        let env = tex_search_env(&self.config);
+        let mut changed = false;
+        for key in requested {
+            let resolver = &mut self.asset_resolver;
+            let bibliography = if resolver.resolve_read(key, Some(root_file), vfs).is_some() {
+                self.bibliographies.forget(key);
+                Bibliography::Empty
+            } else {
+                let aux_buffers = &self.aux_buffers;
+                let mut read = |name: &str| match aux_buffers.get(&normalize_aux_key(name)) {
+                    Some(written) => Some(Arc::clone(&written.bytes)),
+                    None => resolver
+                        .resolve_read(name, Some(root_file), vfs)
+                        .map(|asset| asset.bytes),
+                };
+                self.bibliographies.run(key, &mut read, &env, cancel)?
+            };
+            changed |= match bibliography {
+                Bibliography::Generated(bytes) => {
+                    let hash = ContentHash::hash_bytes(&bytes);
+                    let previous = self
+                        .aux_buffers
+                        .insert(key.clone(), AuxBuffer { bytes, hash });
+                    previous.is_none_or(|previous| previous.hash != hash)
+                }
+                Bibliography::Empty => self.aux_buffers.remove(key).is_some(),
+                Bibliography::Failed => false,
+            };
+        }
+        Ok(changed)
+    }
+
+    fn bibliography_diagnostics(&mut self, root_file: FileId, vfs: &Vfs) -> Vec<Diagnostic> {
+        let mut diagnostics = Vec::new();
+        for error in self.bibliographies.errors() {
+            let (file, line) = error.location.clone().unzip();
+            let file = file.and_then(|file| resolve_path(&file, Some(root_file), vfs));
+            let (span, location) = resolve_diag_location(file, line, vfs, &mut self.spans);
+            // The pages are still valid, so this must not look like a failed compile.
+            diagnostics.push(Diagnostic::new(
+                Severity::Warning,
+                DiagnosticCode::LayoutWarning,
+                span,
+                location,
+                error.message.clone(),
+                None,
+            ));
+        }
+        diagnostics
     }
 
     fn spawn_fresh_root_worker(

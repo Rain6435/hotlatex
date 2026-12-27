@@ -4,6 +4,7 @@
 //! `cargo test --release --test corpus_integration`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -13,8 +14,8 @@ use std::time::Instant;
 use hlx_backend::{CompileOutput, CompilerBackend, FontSlot, builtin_font_bytes};
 use hlx_backend_tex::{CheckpointedTexBackend, HandshakeMode, TexBridgeConfig, XdvTranslator};
 use hlx_engine::{
-    CancelToken, CompactionPolicy, DocumentMetadata, EngineConfig, ExportConfig, ExportProfile,
-    HotLatexEngine, Severity,
+    BackendKind, CancelToken, CompactionPolicy, DocumentMetadata, EngineConfig, ExportConfig,
+    ExportProfile, HotLatexEngine, Severity,
 };
 use hlx_pdf_inc::{IncrementalPdfSession, PdfVersion, RevisionPatch, verify_xref_chain};
 use hlx_render::{IncrementalPdfRenderer, RgbaPixmap};
@@ -749,13 +750,20 @@ fn similarity(ours: &RgbaPixmap, reference: &RgbaPixmap) -> f64 {
     same as f64 / f64::from(width * height)
 }
 
-/// Compiles `project` with plain `xelatex` often enough to settle references and the table of
-/// contents, or returns `None` when it is not installed.
+/// Compiles `project` with plain `xelatex` and `bibtex` often enough to settle citations, references
+/// and the table of contents, or returns `None` when they are not installed.
 fn reference_pdf(project: &str) -> Option<Vec<u8>> {
     let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let out = std::env::temp_dir().join(format!("hlx_t22_ref_{}_{id}", std::process::id()));
     std::fs::create_dir_all(&out).unwrap();
-    for _ in 0..3 {
+    for run in 0..4 {
+        if run == 1 {
+            let _ = Command::new("bibtex")
+                .arg("main")
+                .env("BIBINPUTS", format!("{}:", corpus_dir(project).display()))
+                .current_dir(&out)
+                .output();
+        }
         let _ = Command::new("xelatex")
             .args(["-interaction=batchmode", "-output-directory"])
             .arg(&out)
@@ -908,4 +916,83 @@ fn xetex_parity_thesis_multifile() {
         "A careful account of trace collection",
         "A careful summary of trace collection",
     );
+}
+
+/// Edits a paper and its `.bib` file under a real worker, with BibTeX from the TeX installation.
+#[test]
+#[ignore = "requires HLX_XETEX_BIN pointing to a checkpointable XeTeX/TeXpresso worker binary"]
+fn xetex_citations_follow_edits() {
+    if std::env::var_os("HLX_XETEX_BIN").is_none() {
+        eprintln!("HLX_XETEX_BIN is not set; skipping");
+        return;
+    }
+    let mut engine = HotLatexEngine::new(EngineConfig {
+        backend_kind: BackendKind::CheckpointedTex(TexBridgeConfig::default()),
+        ..EngineConfig::default()
+    })
+    .unwrap();
+    let mut sources = BTreeMap::from([
+        (
+            "main.tex",
+            "\\documentclass{article}\n\\begin{document}\nFirst \\cite{one}.\n\
+             \\bibliographystyle{plain}\n\\bibliography{refs}\n\\end{document}\n"
+                .to_owned(),
+        ),
+        (
+            "refs.bib",
+            "@book{one, title={Alpha}, author={A. Author}, publisher={P}, year=2001}\n\
+             @book{two, title={Beta}, author={B. Bauthor}, publisher={P}, year=2002}\n"
+                .to_owned(),
+        ),
+    ]);
+    let ids: BTreeMap<_, _> = sources
+        .iter()
+        .map(|(&path, text)| {
+            let id = engine.mount_file(path, text.as_bytes().to_vec());
+            (path, id.unwrap())
+        })
+        .collect();
+    engine.open_root("main.tex").unwrap();
+    while engine.step_sync().unwrap() {}
+    let text = pdftotext(engine.current_pdf_bytes());
+    assert!(
+        text.contains("First [1]") && text.contains("Alpha"),
+        "{text}"
+    );
+
+    let mut edit = |file: &str, old: &str, new: &str| {
+        let source = sources.get_mut(file).unwrap();
+        let start = source.find(old).unwrap();
+        source.replace_range(start..start + old.len(), new);
+        engine
+            .apply_edit(ids[file], start..start + old.len(), new)
+            .unwrap();
+        while engine.step_sync().unwrap() {}
+        assert_qpdf_check(engine.current_pdf_bytes(), "citations");
+        let text = pdftotext(engine.current_pdf_bytes());
+        (text, engine.diagnostics().to_vec())
+    };
+
+    let (text, _) = edit("refs.bib", "Alpha", "Gamma");
+    assert!(text.contains("Gamma") && !text.contains("Alpha"), "{text}");
+
+    let (text, _) = edit("main.tex", "\\cite{one}", "\\cite{one,two}");
+    assert!(
+        text.contains("First [1, 2]") && text.contains("Beta"),
+        "{text}"
+    );
+
+    // A faulty entry is reported at its line and leaves the other citations alone.
+    let (text, diagnostics) = edit("refs.bib", "{Beta},", "{Beta}");
+    assert!(text.contains("Gamma"), "{text}");
+    let error = diagnostics.iter().find(|d| d.message.contains("BibTeX"));
+    let location = error.and_then(|d| d.location).expect("a located error");
+    assert_eq!(location.line, 1, "{error:?}");
+
+    let (text, diagnostics) = edit("refs.bib", "{Beta}", "{Beta},");
+    assert!(
+        text.contains("First [1, 2]") && text.contains("Beta"),
+        "{text}"
+    );
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
 }

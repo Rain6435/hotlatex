@@ -66,7 +66,8 @@ pub struct TexBridgeConfig {
     /// Whether `TexAssetResolver` may search host system TeX trees (`ls-R` / `kpsewhich`).
     ///
     /// TeXpresso workers search the host tree themselves, so for them this only matters together
-    /// with `texmf_roots` or `ls_r_paths`.
+    /// with `texmf_roots` or `ls_r_paths`, for fonts, and for BibTeX and Biber: the backend runs
+    /// the host's programs when the document asks for a `.bbl` file that the project doesn't have.
     pub allow_system_tex_search: bool,
     /// Explicit `texmf` root directories scanned for `ls-R` databases.
     pub texmf_roots: Vec<PathBuf>,

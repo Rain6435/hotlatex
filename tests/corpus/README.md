@@ -22,11 +22,14 @@ also packaged as `texpresso` in nixpkgs. On Debian or Ubuntu the TeX packages ar
 
 ```sh
 HLX_XETEX_BIN=/path/to/texpresso-xetex \
-  cargo test --release -p hlx-cli --test corpus_integration xetex_parity -- --ignored --nocapture
+  cargo test --release -p hlx-cli --test corpus_integration xetex_ -- --ignored --nocapture
 ```
 
 Each test compares the pages after a rollback with a fresh compile of the edited project. The printed
 similarity to `xelatex` must stay above 0.99. It is below 1 on pages with links, because `xelatex`
 draws a frame around each link and the PDF writer does not.
+
+`xetex_citations_follow_edits` checks that citations stay right while the paper and its `.bib` file
+change. It needs `bibtex`, which comes with the packages above.
 
 Keep the directory under 200 KB; a test enforces this.
