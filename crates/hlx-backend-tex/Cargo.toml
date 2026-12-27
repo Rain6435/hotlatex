@@ -8,6 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+hayro-syntax.workspace = true
 hlx-backend.workspace = true
 hlx-scene.workspace = true
 hlx-span.workspace = true
@@ -18,6 +19,10 @@ ttf-parser.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.192"
+
+[dev-dependencies]
+hlx-pdf-inc.workspace = true
+pdf-writer.workspace = true
 
 [[test]]
 name = "mock_tex_worker"

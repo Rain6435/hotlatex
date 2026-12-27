@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use hlx_backend::BackendError;
 use hlx_scene::SceneError;
 use hlx_span::SpanError;
@@ -23,6 +25,27 @@ pub enum TexBridgeError {
     /// Underlying I/O error on sockets, pipes, or process streams.
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+
+    /// Failed to locate an external TeX worker binary during discovery.
+    #[error(
+        "TeX worker binary not found (searched: {}); install `texpresso-xetex` on PATH or set `HLX_XETEX_BIN`",
+        searched_paths
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    )]
+    WorkerNotFound {
+        /// Candidate filesystem paths inspected during discovery.
+        searched_paths: Vec<PathBuf>,
+    },
+
+    /// Worker process failed to complete the startup IPC handshake (timeout, crash, or mismatch).
+    #[error("TeX worker handshake failed: {reason}")]
+    WorkerHandshakeFailed {
+        /// Human-readable reason for the handshake failure.
+        reason: String,
+    },
 
     /// Protocol version magic mismatch during worker handshake.
     #[error("protocol handshake mismatch: expected `{expected}`, got `{actual}`")]
@@ -95,6 +118,17 @@ impl TexBridgeError {
             },
             Self::RootNotOpened => BackendError::RootNotOpened,
             Self::Cancelled => BackendError::Cancelled,
+            Self::WorkerNotFound { searched_paths } => {
+                BackendError::WorkerNotFound { searched_paths }
+            }
+            Self::WorkerHandshakeFailed { reason } => {
+                BackendError::WorkerHandshakeFailed { reason }
+            }
+            Self::HandshakeMismatch { expected, actual } => BackendError::WorkerHandshakeFailed {
+                reason: format!(
+                    "protocol handshake mismatch: expected `{expected}`, got `{actual}`"
+                ),
+            },
             Self::Vfs(err) => BackendError::Vfs(err),
             Self::Span(err) => BackendError::Span(err),
             Self::Scene(err) => BackendError::Scene(err),

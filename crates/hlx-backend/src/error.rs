@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use hlx_scene::SceneError;
 use hlx_span::SpanError;
 use hlx_vfs::{FileId, VfsError};
@@ -20,6 +22,27 @@ pub enum BackendError {
     UnsupportedPlatform {
         /// Identifier of the unsupported backend.
         backend: &'static str,
+    },
+
+    /// Failed to locate an external TeX worker binary during discovery.
+    #[error(
+        "TeX worker binary not found (searched: {}); install `texpresso-xetex` on PATH or set `HLX_XETEX_BIN`",
+        searched_paths
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    )]
+    WorkerNotFound {
+        /// Candidate filesystem paths inspected during discovery.
+        searched_paths: Vec<PathBuf>,
+    },
+
+    /// An external TeX worker failed to complete its startup IPC handshake.
+    #[error("TeX worker handshake failed: {reason}")]
+    WorkerHandshakeFailed {
+        /// Human-readable reason for the handshake failure or timeout.
+        reason: String,
     },
 
     /// Error raised by the virtual filesystem.

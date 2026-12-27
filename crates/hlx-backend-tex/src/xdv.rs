@@ -5,7 +5,6 @@
 
 use std::collections::BTreeMap;
 
-use hlx_backend::parse_image_header;
 use hlx_scene::{
     Color, ContentHash, FillRule, FillStyle, FontDescriptor, FontId, FontStyle, GlyphRun,
     ImageDescriptor, ImageFormat, ImageItem, ItemId, LinkAnnotation, LinkTarget, PageScene,
@@ -15,7 +14,9 @@ use hlx_scene::{
 use hlx_span::SpanId;
 use hlx_vfs::Vfs;
 
+use crate::asset_resolver::TexAssetResolver;
 use crate::error::TexBridgeError;
+use crate::media::probe_media;
 
 /// DVI/XDV scaled point conversion fallback (72.0 / 72.27 pt per TeX pt = 1/65536 sp).
 const DEFAULT_DVI_TO_PT: f64 = 72.0 / (72.27 * 65536.0);
@@ -142,6 +143,18 @@ impl XdvTranslator {
         resources: &mut ResourceRegistry,
         vfs: Option<&Vfs>,
     ) -> Result<Vec<PageScene>, TexBridgeError> {
+        self.push_bytes_with_resolver(bytes, resources, vfs, None)
+    }
+
+    /// Feeds an arbitrary chunk of XDV bytes into the translator using `resolver` (when supplied)
+    /// to resolve bundled/system figures across all 3 tiers.
+    pub fn push_bytes_with_resolver(
+        &mut self,
+        bytes: &[u8],
+        resources: &mut ResourceRegistry,
+        vfs: Option<&Vfs>,
+        mut resolver: Option<&mut TexAssetResolver>,
+    ) -> Result<Vec<PageScene>, TexBridgeError> {
         self.buf.extend_from_slice(bytes);
         let mut emitted = Vec::new();
 
@@ -151,7 +164,7 @@ impl XdvTranslator {
             }
             let saved_cursor = self.cursor;
             let op_offset = self.stream_base_offset + saved_cursor;
-            match self.step_opcode(op_offset, resources, vfs) {
+            match self.step_opcode(op_offset, resources, vfs, resolver.as_deref_mut()) {
                 Ok(StepOutcome::Continue) => {}
                 Ok(StepOutcome::NeedMore) => {
                     self.cursor = saved_cursor;
@@ -320,6 +333,7 @@ impl XdvTranslator {
         op_offset: usize,
         resources: &mut ResourceRegistry,
         vfs: Option<&Vfs>,
+        resolver: Option<&mut TexAssetResolver>,
     ) -> Result<StepOutcome, TexBridgeError> {
         let Some(op) = self.take_u8() else {
             return Ok(StepOutcome::NeedMore);
@@ -544,7 +558,7 @@ impl XdvTranslator {
                     return Ok(StepOutcome::NeedMore);
                 };
                 let special = String::from_utf8_lossy(payload).into_owned();
-                self.handle_special(&special, resources, vfs)?;
+                self.handle_special(&special, resources, vfs, resolver)?;
                 Ok(StepOutcome::Continue)
             }
             // fnt_def1..=fnt_def4
@@ -635,7 +649,7 @@ impl XdvTranslator {
             // begin_reflect (XDV/eTeX directional marker — ignored for LTR layout)
             250 => Ok(StepOutcome::Continue),
             // XDV_PIC_FILE (251)
-            251 => self.parse_xdv_pic_file(resources, vfs),
+            251 => self.parse_xdv_pic_file(resources, vfs, resolver),
             // XDV_DEFINE_NATIVE_FONT (252)
             252 => self.parse_xdv_native_font(resources, vfs),
             // XDV_GLYPH_ARRAY (253)
@@ -711,6 +725,7 @@ impl XdvTranslator {
         &mut self,
         resources: &mut ResourceRegistry,
         vfs: Option<&Vfs>,
+        resolver: Option<&mut TexAssetResolver>,
     ) -> Result<StepOutcome, TexBridgeError> {
         // Format: box_type(1), matrix(6*4=24), page(2), path_len(2), path(path_len).
         if self.remaining() < 29 {
@@ -726,9 +741,10 @@ impl XdvTranslator {
             };
             *slot = v;
         }
-        let Some(_page) = self.take_i16_be() else {
+        let Some(page) = self.take_i16_be() else {
             return Ok(StepOutcome::NeedMore);
         };
+        let page_num = u32::try_from(page).unwrap_or(0);
         let Some(path_len) = self.take_u16_be() else {
             return Ok(StepOutcome::NeedMore);
         };
@@ -741,7 +757,8 @@ impl XdvTranslator {
         let transform = Transform2D::new([mat[0], mat[1], mat[2], mat[3], mat[4], mat[5]])
             .unwrap_or(Transform2D::IDENTITY);
 
-        let (format, intrinsic_size, content_hash) = resolve_pic_metadata(&path, box_type, vfs);
+        let (format, intrinsic_size, content_hash) =
+            resolve_pic_metadata(&path, box_type, page_num, vfs, resolver);
         let image_id = resources.register_image(ImageDescriptor {
             format,
             intrinsic_size,
@@ -1075,6 +1092,7 @@ impl XdvTranslator {
         special: &str,
         resources: &mut ResourceRegistry,
         vfs: Option<&Vfs>,
+        resolver: Option<&mut TexAssetResolver>,
     ) -> Result<(), TexBridgeError> {
         let trimmed = special.trim();
         if let Some(rest) = trimmed.strip_prefix("color push ") {
@@ -1159,7 +1177,7 @@ impl XdvTranslator {
             .strip_prefix("pdf:image ")
             .or_else(|| trimmed.strip_prefix("pdf:box "))
         {
-            self.handle_pdf_image_special(rest.trim(), resources, vfs)?;
+            self.handle_pdf_image_special(rest.trim(), resources, vfs, resolver)?;
         }
         Ok(())
     }
@@ -1375,6 +1393,7 @@ impl XdvTranslator {
         spec: &str,
         resources: &mut ResourceRegistry,
         vfs: Option<&Vfs>,
+        resolver: Option<&mut TexAssetResolver>,
     ) -> Result<(), TexBridgeError> {
         let Some(path) = extract_pdf_paren_string(spec, "filename")
             .or_else(|| extract_quoted_arg(spec, "filename"))
@@ -1383,7 +1402,8 @@ impl XdvTranslator {
             return Ok(());
         };
         let origin = self.scene_point(self.regs.h, self.regs.v);
-        let (format, mut intrinsic_size, content_hash) = resolve_pic_metadata(&path, 0, vfs);
+        let (format, mut intrinsic_size, content_hash) =
+            resolve_pic_metadata(&path, 0, 1, vfs, resolver);
         if let Some(w) = extract_dim_param(spec, "width") {
             intrinsic_size.width = w.max(0.0);
         }
@@ -1636,31 +1656,48 @@ fn build_native_font_descriptor(
 fn resolve_pic_metadata(
     path: &str,
     box_type: u8,
+    page: u32,
     vfs: Option<&Vfs>,
+    resolver: Option<&mut TexAssetResolver>,
 ) -> (ImageFormat, Size, ContentHash) {
-    if let Some(vfs) = vfs
-        && let Ok(Some(fid)) = vfs.file_id(path)
-        && let Ok(resolved) = vfs.read(fid)
-    {
-        if let Some((fmt, w, h)) = parse_image_header(&resolved.bytes) {
+    if let Some(vfs) = vfs {
+        if let Some(res) = resolver
+            && let Some(asset) = res.resolve_read(path, None, vfs)
+        {
+            if let Some(media) = probe_media(&asset.bytes, path, box_type, page) {
+                return (media.format, media.size_pt(), asset.hash);
+            }
+            let fmt = format_from_path_or_box(path, box_type);
             return (
                 fmt,
                 Size {
-                    width: f64::from(w),
-                    height: f64::from(h),
+                    width: 100.0,
+                    height: 100.0,
                 },
-                resolved.hash,
+                asset.hash,
             );
         }
-        let fmt = format_from_path_or_box(path, box_type);
-        return (
-            fmt,
-            Size {
-                width: 100.0,
-                height: 100.0,
-            },
-            resolved.hash,
-        );
+
+        let trimmed = path.strip_prefix("./").unwrap_or(path);
+        let resolved = vfs
+            .resolve_path(path)
+            .ok()
+            .flatten()
+            .or_else(|| vfs.resolve_path(trimmed).ok().flatten());
+        if let Some(found) = resolved {
+            if let Some(media) = probe_media(&found.bytes, path, box_type, page) {
+                return (media.format, media.size_pt(), found.hash);
+            }
+            let fmt = format_from_path_or_box(path, box_type);
+            return (
+                fmt,
+                Size {
+                    width: 100.0,
+                    height: 100.0,
+                },
+                found.hash,
+            );
+        }
     }
 
     let fmt = format_from_path_or_box(path, box_type);

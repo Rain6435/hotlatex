@@ -178,6 +178,33 @@ impl VfsState {
             }),
         }
     }
+
+    fn resolve_path_with_tiers(
+        &self,
+        path: &str,
+    ) -> Result<Option<crate::types::ResolvedPath>, VfsError> {
+        let canonical = normalize_virtual_path(path)?;
+        if let Some(&id) = self.path_to_id.get(canonical.as_str()) {
+            return match self.resolve_optional(id)? {
+                Some(resolved) => Ok(Some(crate::types::ResolvedPath {
+                    file_id: Some(id),
+                    hash: resolved.hash,
+                    bytes: resolved.bytes,
+                    tier: resolved.tier,
+                })),
+                None => Ok(None),
+            };
+        }
+        match self.resolve_backing_by_path(&canonical, None)? {
+            Some(backing) => Ok(Some(crate::types::ResolvedPath {
+                file_id: None,
+                hash: backing.hash,
+                bytes: backing.bytes,
+                tier: backing.tier,
+            })),
+            None => Ok(None),
+        }
+    }
 }
 
 /// Read-only interface implemented by [`Vfs`], [`VfsSnapshot`], and [`crate::DependencyRecorder`].
@@ -595,6 +622,12 @@ impl Vfs {
     pub fn is_dirty(&self, file_id: FileId) -> Result<bool, VfsError> {
         VfsRead::is_dirty(self, file_id)
     }
+
+    /// Resolves `path` across Tier 1 (overlay), Tier 2 (mounted/`FileProvider`), and Tier 3
+    /// (`BundleProvider`) without requiring `path` to be pre-interned as a [`FileId`].
+    pub fn resolve_path(&self, path: &str) -> Result<Option<crate::types::ResolvedPath>, VfsError> {
+        self.state.resolve_path_with_tiers(path)
+    }
 }
 
 impl VfsRead for Vfs {
@@ -671,6 +704,12 @@ impl VfsSnapshot {
     /// Returns `true` if `file_id` currently has an active in-memory dirty overlay.
     pub fn is_dirty(&self, file_id: FileId) -> Result<bool, VfsError> {
         VfsRead::is_dirty(self, file_id)
+    }
+
+    /// Resolves `path` across Tier 1 (overlay), Tier 2 (mounted/`FileProvider`), and Tier 3
+    /// (`BundleProvider`) without requiring `path` to be pre-interned as a [`FileId`].
+    pub fn resolve_path(&self, path: &str) -> Result<Option<crate::types::ResolvedPath>, VfsError> {
+        self.state.resolve_path_with_tiers(path)
     }
 }
 

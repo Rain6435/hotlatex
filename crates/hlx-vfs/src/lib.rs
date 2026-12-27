@@ -19,6 +19,6 @@ pub use crate::provider::{
 };
 pub use crate::recorder::DependencyRecorder;
 pub use crate::types::{
-    ContentHash, EditSummary, FileId, FileRevision, ResolutionTier, ResolvedFile,
+    ContentHash, EditSummary, FileId, FileRevision, ResolutionTier, ResolvedFile, ResolvedPath,
 };
 pub use crate::vfs::{Vfs, VfsRead, VfsSnapshot};
