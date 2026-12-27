@@ -18,13 +18,17 @@
 #![forbid(unsafe_code)]
 
 use hlx_scene::{
-    Color, FillRule, FillStyle, GroupItem, ItemId, LineCap, LineJoin, LinkAnnotation, LinkTarget,
-    MAX_GROUP_DEPTH, PathCmd, PathItem, Point, Rect, SceneItem, SceneKind, Size, SpanId,
-    StrokeStyle, Transform2D,
+    Color, FillRule, FillStyle, GroupItem, ImageItem, ItemId, LineCap, LineJoin, LinkAnnotation,
+    LinkTarget, MAX_GROUP_DEPTH, PathCmd, PathItem, Point, Rect, SceneError, SceneItem, SceneKind,
+    Size, SpanId, StrokeStyle, Transform2D,
 };
 
-use crate::pdf_literal::{Operand, Token, tokenize};
-use crate::specials::rgb_floats_to_color;
+use crate::pdf_literal::{Operand, Token, parse_number, tokenize};
+use crate::pdf_objects::{
+    Entries, Form, FormBox, PdfObjects, Pictures, find_entry, merge_entries, number, parse_entries,
+    split_reference, write_entries,
+};
+use crate::specials::{dim_option, parse_transform_options, rgb_floats_to_color};
 
 /// Maximum depth of the graphics-state, colour and coordinate stacks.
 pub(crate) const MAX_STACK_DEPTH: usize = 128;
@@ -37,6 +41,9 @@ const CANON_SCALE: f64 = 1e6;
 
 /// Vertical gap (pt) below which consecutive link content counts as the same line.
 const LINK_LINE_GAP_PT: f64 = 1.0;
+
+/// Maximum depth of `pdf:bxobj` inside another.
+const MAX_FORM_DEPTH: usize = 8;
 
 /// Non-fatal problem found while lowering XDV specials.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,8 +83,21 @@ struct GraphicsState {
     miter_limit: f64,
     dash_array: Vec<f64>,
     dash_phase: f64,
+    fill_opacity: f32,
+    stroke_opacity: f32,
+    /// Operators that select a pattern in place of `fill`.
+    fill_pattern: Option<String>,
+    mask: Option<SoftMask>,
     /// Scene position of the literal user-space origin inside the innermost open group.
     origin: Point,
+}
+
+/// Soft mask of an `ExtGState`, in the coordinates that were in effect when it was set.
+#[derive(Debug, Clone)]
+struct SoftMask {
+    name: String,
+    origin: Point,
+    open_groups: usize,
 }
 
 impl GraphicsState {
@@ -91,6 +111,10 @@ impl GraphicsState {
             miter_limit: 10.0,
             dash_array: Vec::new(),
             dash_phase: 0.0,
+            fill_opacity: 1.0,
+            stroke_opacity: 1.0,
+            fill_pattern: None,
+            mask: None,
             origin,
         }
     }
@@ -137,6 +161,21 @@ pub(crate) struct PageGraphics {
     link: Option<ActiveLink>,
     next_item_seq: u64,
     warnings: Vec<XdvWarning>,
+    objects: PdfObjects,
+    /// Resources of the page or form.
+    pdf_resources: Entries,
+    form: Option<Box<OpenForm>>,
+}
+
+/// Form between `pdf:bxobj` and `pdf:exobj`, whose drawing goes to its own [`PageGraphics`].
+#[derive(Debug, Clone)]
+struct OpenForm {
+    name: String,
+    bounds: FormBox,
+    content: String,
+    has_shading: bool,
+    /// Graphics of the page or form around this one.
+    outer: PageGraphics,
 }
 
 impl PageGraphics {
@@ -161,6 +200,9 @@ impl PageGraphics {
             link: None,
             next_item_seq: 1,
             warnings: Vec::new(),
+            objects: PdfObjects::default(),
+            pdf_resources: Entries::new(),
+            form: None,
         }
     }
 
@@ -169,6 +211,9 @@ impl PageGraphics {
         let next_item_seq = self.next_item_seq;
         let warnings = std::mem::take(&mut self.warnings);
         let colors = std::mem::take(&mut self.colors);
+        let objects = std::mem::take(&mut self.objects);
+        // Unlike PDF, `xdvipdfmx` applies `pdf:put @resources` to all pages that follow.
+        let pdf_resources = std::mem::take(&mut self.pdf_resources);
         let origin = Point {
             x: 0.0,
             y: size.height,
@@ -181,6 +226,8 @@ impl PageGraphics {
             coords: vec![origin],
             next_item_seq,
             warnings,
+            objects,
+            pdf_resources,
             ..Self::new()
         };
         self.apply_color(self.colors.last().copied().unwrap_or(Color::BLACK));
@@ -205,6 +252,14 @@ impl PageGraphics {
     /// pushed inside an unclosed state are popped. Colours pushed at page level carry over, as in
     /// `xdvipdfmx`, because LaTeX relies on that for `\color` and for text broken across pages.
     pub(crate) fn end_page(&mut self) -> Vec<SceneItem> {
+        while self.form.is_some() {
+            self.warn("closed a form at the end of the page".to_owned());
+            self.end_form("");
+        }
+        self.close_all()
+    }
+
+    fn close_all(&mut self) -> Vec<SceneItem> {
         if !self.saved.is_empty() {
             self.warn(format!(
                 "{} unbalanced graphics state save(s) closed at end of page",
@@ -278,6 +333,10 @@ impl PageGraphics {
 
     /// Appends `kind` to the innermost open group, dropping (with a warning) invalid geometry.
     pub(crate) fn push(&mut self, bbox: Rect, kind: SceneKind) {
+        self.push_with_opacity(bbox, kind, self.state.fill_opacity);
+    }
+
+    fn push_with_opacity(&mut self, bbox: Rect, kind: SceneKind, opacity: f32) {
         if !in_range(&[bbox.x, bbox.y, bbox.width, bbox.height]) {
             self.warn("dropped an item with out-of-range geometry".to_owned());
             return;
@@ -286,7 +345,17 @@ impl PageGraphics {
         match SceneItem::new(id, bbox, SpanId::DETACHED, None, kind) {
             Ok(item) => {
                 self.track_link(bbox);
-                self.push_item(item);
+                if opacity < 1.0 {
+                    self.push_group(GroupItem {
+                        transform: Transform2D::IDENTITY,
+                        clip: None,
+                        clip_rule: FillRule::NonZero,
+                        opacity,
+                        children: vec![item],
+                    });
+                } else {
+                    self.push_item(item);
+                }
             }
             Err(err) => self.warn(format!("dropped an invalid item: {err}")),
         }
@@ -339,20 +408,18 @@ impl PageGraphics {
             Some((commands, rule)) => (Some(commands), rule),
             None => (None, FillRule::NonZero),
         };
+        self.push_group(GroupItem {
+            transform: group.transform,
+            clip,
+            clip_rule,
+            opacity: 1.0,
+            children: group.children,
+        });
+    }
+
+    fn push_group(&mut self, group: GroupItem) {
         let id = self.alloc_item_id();
-        let item = SceneItem::group(
-            id,
-            SpanId::DETACHED,
-            None,
-            GroupItem {
-                transform: group.transform,
-                clip,
-                clip_rule,
-                opacity: 1.0,
-                children: group.children,
-            },
-        );
-        match item {
+        match SceneItem::group(id, SpanId::DETACHED, None, group) {
             Ok(item)
                 if in_range(&[item.bbox.x, item.bbox.y, item.bbox.width, item.bbox.height]) =>
             {
@@ -398,7 +465,20 @@ impl PageGraphics {
     /// Concatenates the PDF matrix `m`, given relative to `cursor`.
     pub(crate) fn concat_at(&mut self, m: [f64; 6], cursor: Point) {
         let shift = self.cursor_shift(cursor);
+        let [a, b, c, d, e, f] = m.map(number);
+        self.write_at(shift, &format!("{a} {b} {c} {d} {e} {f} cm"));
         self.concat(m, shift);
+    }
+
+    /// Starts a `pdf:btrans` or similar, which ends with [`Self::end_transform`].
+    pub(crate) fn begin_transform(&mut self) {
+        self.write("q");
+        self.save();
+    }
+
+    pub(crate) fn end_transform(&mut self) {
+        self.write("Q");
+        self.restore();
     }
 
     fn concat(&mut self, m: [f64; 6], shift: Point) {
@@ -441,6 +521,11 @@ impl PageGraphics {
     /// `pdf:bcontent`: saves the state and makes `cursor` the origin for literals and TeX material.
     pub(crate) fn begin_content(&mut self, cursor: Point) {
         let shift = self.cursor_shift(cursor);
+        self.write(&format!(
+            "q 1 0 0 1 {} {} cm",
+            number(shift.x),
+            number(-shift.y)
+        ));
         let aligned = self.state.origin == self.coord_origin();
         self.save();
         self.state.origin = if aligned {
@@ -465,6 +550,7 @@ impl PageGraphics {
             self.warn("ignored pdf:econtent without a matching pdf:bcontent".to_owned());
             return;
         }
+        self.write("Q");
         self.restore();
     }
 
@@ -498,6 +584,12 @@ impl PageGraphics {
     }
 
     fn apply_color(&mut self, color: Color) {
+        if self.form.is_some() {
+            let fill = color_operator(color, false);
+            let stroke = color_operator(color, true);
+            self.write(&format!("{fill} {stroke}"));
+        }
+        self.state.fill_pattern = None;
         self.state.fill = color;
         self.state.stroke = color;
     }
@@ -560,12 +652,331 @@ impl PageGraphics {
         }
     }
 
+    // ----- Forms and other PDF objects --------------------------------------------------------
+
+    /// Handles `pdf:` specials about named objects, and returns `false` for others.
+    pub(crate) fn run_object_special(
+        &mut self,
+        command: &str,
+        args: &str,
+        cursor: Point,
+        pictures: &mut Pictures<'_>,
+    ) -> Result<bool, SceneError> {
+        match command {
+            "obj" | "object" => self.objects.define(args),
+            "put" => {
+                if let Some((name, entries)) = self.objects.put(args)
+                    && name == "resources"
+                {
+                    merge_entries(&mut self.pdf_resources, entries);
+                }
+            }
+            "stream" => self.objects.define_stream(args),
+            "bxobj" | "beginxobj" => {
+                if let Some((name, options)) = split_reference(args) {
+                    let length = |key| dim_option(options, key).unwrap_or(0.0);
+                    let bounds = FormBox {
+                        left: 0.0,
+                        bottom: -length("depth"),
+                        right: length("width"),
+                        top: length("height"),
+                    };
+                    self.begin_form(name.to_owned(), bounds, cursor);
+                }
+            }
+            "exobj" | "endxobj" => self.end_form(args),
+            "uxobj" | "usexobj" => {
+                if let Some((name, options)) = split_reference(args) {
+                    self.use_form(name, options, cursor, pictures)?;
+                }
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn begin_form(&mut self, name: String, bounds: FormBox, cursor: Point) {
+        let mut depth = 0;
+        let mut form = self.form.as_ref();
+        while let Some(open) = form {
+            depth += 1;
+            form = open.outer.form.as_ref();
+        }
+        if depth >= MAX_FORM_DEPTH {
+            self.warn(format!("forms are nested more than {MAX_FORM_DEPTH} deep"));
+            return;
+        }
+        let inner = Self {
+            page_index: self.page_index,
+            page_height: self.page_height,
+            state: GraphicsState::new(Point::ZERO),
+            coords: vec![cursor],
+            colors: self.colors.last().copied().into_iter().collect(),
+            next_item_seq: self.next_item_seq,
+            objects: std::mem::take(&mut self.objects),
+            ..Self::new()
+        };
+        let outer = std::mem::replace(self, inner);
+        self.form = Some(Box::new(OpenForm {
+            name,
+            bounds,
+            content: String::new(),
+            has_shading: false,
+            outer,
+        }));
+        self.apply_color(self.colors.last().copied().unwrap_or(Color::BLACK));
+    }
+
+    fn end_form(&mut self, attributes: &str) {
+        let Some(form) = self.form.take() else {
+            return;
+        };
+        let form = *form;
+        let items = self.close_all();
+        let inner = std::mem::replace(self, form.outer);
+        self.objects = inner.objects;
+        self.next_item_seq = inner.next_item_seq;
+        for warning in inner.warnings {
+            self.warn(warning.message);
+        }
+        self.objects.define_form(
+            form.name,
+            Form {
+                bounds: form.bounds,
+                content: form.content,
+                resources: inner.pdf_resources,
+                attributes: parse_entries(attributes)
+                    .map(|entries| write_entries(&entries))
+                    .unwrap_or_default(),
+                items,
+                has_shading: form.has_shading,
+            },
+        );
+    }
+
+    fn use_form(
+        &mut self,
+        name: &str,
+        options: &str,
+        cursor: Point,
+        pictures: &mut Pictures<'_>,
+    ) -> Result<(), SceneError> {
+        let Some(form) = self.objects.form(name) else {
+            self.warn(format!("ignored the unknown form @{name}"));
+            return Ok(());
+        };
+        let shift = self.cursor_shift(cursor);
+        let matrix = parse_transform_options(options);
+        let position = matrix.map_or_else(String::new, |m| {
+            let [a, b, c, d, e, f] = m.map(number);
+            format!("{a} {b} {c} {d} {e} {f} cm ")
+        });
+        self.write_at(shift, &format!("q {position}/{name} Do Q"));
+        if self.form.is_some() {
+            let entry = (name.to_owned(), format!("@{name}"));
+            self.add_form_resource("XObject", entry);
+        }
+
+        let at = self.place(cursor);
+        let mut transform = Transform2D([1.0, 0.0, 0.0, 1.0, at.x, at.y]);
+        if let Some(matrix) = matrix {
+            transform = transform.multiply(&scene_matrix(matrix, Point::ZERO));
+        }
+        let children = if form.has_shading {
+            let picture = self
+                .objects
+                .picture(&form.content, &form.resources, form.bounds);
+            let Some(item) = self.picture_item(picture, form.bounds, Point::ZERO, pictures)? else {
+                return Ok(());
+            };
+            vec![item]
+        } else {
+            form.items.clone()
+        };
+        if children.is_empty() {
+            return Ok(());
+        }
+        self.push_group(GroupItem {
+            transform,
+            clip: None,
+            clip_rule: FillRule::NonZero,
+            opacity: self.state.fill_opacity,
+            children,
+        });
+        Ok(())
+    }
+
+    /// Makes an image of `picture`, whose `bounds` are relative to `origin`.
+    fn picture_item(
+        &mut self,
+        picture: Option<(Vec<u8>, Size)>,
+        bounds: FormBox,
+        origin: Point,
+        pictures: &mut Pictures<'_>,
+    ) -> Result<Option<SceneItem>, SceneError> {
+        let size = picture.as_ref().map(|(_, size)| *size);
+        let image = picture.and_then(|picture| pictures.add(picture));
+        let (Some(image_id), Some(size)) = (image, size) else {
+            self.warn("dropped a gradient or pattern".to_owned());
+            return Ok(None);
+        };
+        let dest_rect = Rect::new(
+            canon(origin.x + bounds.left),
+            canon(origin.y - bounds.top),
+            canon(size.width),
+            canon(size.height),
+        )?;
+        let id = self.alloc_item_id();
+        let kind = SceneKind::Image(ImageItem {
+            image_id,
+            dest_rect,
+            transform: Transform2D::IDENTITY,
+        });
+        SceneItem::new(id, dest_rect, SpanId::DETACHED, None, kind).map(Some)
+    }
+
+    /// Fills `commands` with a pattern or through a soft mask, which only PDF can describe.
+    fn paint_as_picture(
+        &mut self,
+        commands: &[PathCmd],
+        rule: FillRule,
+        pictures: &mut Pictures<'_>,
+    ) -> Result<(), SceneError> {
+        let origin = self.state.origin;
+        let path = PathItem {
+            commands: commands.to_vec(),
+            fill: None,
+            stroke: None,
+        };
+        let Some(area) = path.bounds()? else {
+            return Ok(());
+        };
+        let bounds = FormBox {
+            left: area.x - origin.x,
+            bottom: origin.y - area.max_y(),
+            right: area.max_x() - origin.x,
+            top: origin.y - area.y,
+        };
+        let mut resources = self.pdf_resources.clone();
+        // All masks of the document are in one table, of which the picture needs one entry.
+        resources.retain(|(category, _)| category != "ExtGState");
+        let mut content = String::new();
+        if let Some(mask) = &self.state.mask {
+            let name = &mask.name;
+            let entry = self
+                .objects
+                .resource(&self.pdf_resources, "ExtGState", name);
+            let since = self.groups.get(mask.open_groups..).unwrap_or_default();
+            let inner = since.iter().fold(Transform2D::IDENTITY, |outer, group| {
+                outer.multiply(&group.transform)
+            });
+            let (Some(entry), Some(outer)) = (entry, inverse(inner)) else {
+                self.warn("dropped a path with an invalid soft mask".to_owned());
+                return Ok(());
+            };
+            content = format!(
+                "{} cm /{name} gs {} cm\n",
+                change_of_origin(outer, mask.origin, origin),
+                change_of_origin(inner, origin, mask.origin)
+            );
+            resources.push(("ExtGState".to_owned(), format!("<</{name} {entry}>>")));
+        }
+        match &self.state.fill_pattern {
+            Some(pattern) => content.push_str(pattern),
+            None => content.push_str(&color_operator(self.state.fill, false)),
+        }
+        content.push_str(&path_operators(commands, origin));
+        content.push_str(if rule == FillRule::EvenOdd { "f*" } else { "f" });
+        let picture = self.objects.picture(&content, &resources, bounds);
+        if let Some(item) = self.picture_item(picture, bounds, origin, pictures)? {
+            self.push_with_opacity(area, item.kind, self.state.fill_opacity);
+        }
+        Ok(())
+    }
+
+    fn set_graphics_state(&mut self, name: &str) {
+        let Some(value) = self
+            .objects
+            .resource(&self.pdf_resources, "ExtGState", name)
+        else {
+            // Forms may leave their resources to the page.
+            self.warn(format!("ignored the unknown graphics state /{name}"));
+            return;
+        };
+        if self.form.is_some() {
+            self.add_form_resource("ExtGState", (name.to_owned(), value.clone()));
+        }
+        let entries = self.objects.entries(&value).unwrap_or_default();
+        let opacity = |key| {
+            let value = parse_number(find_entry(&entries, key)?)?;
+            Some(value.clamp(0.0, 1.0) as f32)
+        };
+        if let Some(opacity) = opacity("ca") {
+            self.state.fill_opacity = opacity;
+        }
+        if let Some(opacity) = opacity("CA") {
+            self.state.stroke_opacity = opacity;
+        }
+        if let Some(mask) = find_entry(&entries, "SMask") {
+            self.state.mask = (mask != "/None").then(|| SoftMask {
+                name: name.to_owned(),
+                origin: self.state.origin,
+                open_groups: self.groups.len(),
+            });
+        }
+        if find_entry(&entries, "BM").is_some_and(|mode| mode != "/Normal") {
+            self.warn("ignored a blend mode".to_owned());
+        }
+    }
+
+    /// Adds `entry` to a table of the open form's resources, unless the table is shared.
+    fn add_form_resource(&mut self, category: &str, entry: (String, String)) {
+        let table = find_entry(&self.pdf_resources, category).unwrap_or("<<>>");
+        if let Some(mut entries) = parse_entries(table) {
+            merge_entries(&mut entries, vec![entry]);
+            let table = format!("<<{}>>", write_entries(&entries));
+            merge_entries(&mut self.pdf_resources, vec![(category.to_owned(), table)]);
+        }
+    }
+
+    /// Adds operators to the content of the open form.
+    fn write(&mut self, operators: &str) {
+        if let Some(form) = &mut self.form {
+            form.content.push_str(operators);
+            form.content.push('\n');
+        }
+    }
+
+    /// Like [`Self::write`], for operators relative to a point `shift` away from the origin.
+    fn write_at(&mut self, shift: Point, operators: &str) {
+        if self.form.is_none() {
+            return;
+        }
+        if shift == Point::ZERO {
+            return self.write(operators);
+        }
+        let [x, y] = [shift.x, -shift.y];
+        self.write(&format!(
+            "1 0 0 1 {} {} cm {operators} 1 0 0 1 {} {} cm",
+            number(x),
+            number(y),
+            number(-x),
+            number(-y)
+        ));
+    }
+
     // ----- Literals --------------------------------------------------------------------------
 
     /// Interprets PDF operators. With `cursor` set, coordinates are relative to that TeX position;
     /// otherwise they are in the current user space (page or `pdf:bcontent` origin).
-    pub(crate) fn run_literal(&mut self, source: &str, cursor: Option<Point>) {
+    pub(crate) fn run_literal(
+        &mut self,
+        source: &str,
+        cursor: Option<Point>,
+        pictures: &mut Pictures<'_>,
+    ) -> Result<(), SceneError> {
         let shift = cursor.map_or(Point::ZERO, |c| self.cursor_shift(c));
+        self.write_at(shift, source);
         let mut operands: Vec<Operand> = Vec::new();
         let mut in_text = false;
         for token in tokenize(source) {
@@ -579,17 +990,24 @@ impl PageGraphics {
                         self.warn("ignored a PDF text object in a literal special".to_owned());
                     } else if op == "BI" {
                         self.warn("ignored an inline image in a literal special".to_owned());
-                        return;
+                        return Ok(());
                     } else {
-                        self.execute(op, &operands, shift);
+                        self.execute(op, &operands, shift, pictures)?;
                     }
                     operands.clear();
                 }
             }
         }
+        Ok(())
     }
 
-    fn execute(&mut self, op: &str, operands: &[Operand], shift: Point) {
+    fn execute(
+        &mut self,
+        op: &str,
+        operands: &[Operand],
+        shift: Point,
+        pictures: &mut Pictures<'_>,
+    ) -> Result<(), SceneError> {
         let expected = match op {
             "q" | "Q" | "h" | "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" | "n"
             | "W" | "W*" => 0,
@@ -598,12 +1016,32 @@ impl PageGraphics {
             "rg" | "RG" => 3,
             "v" | "y" | "re" | "k" | "K" => 4,
             "c" | "cm" => 6,
-            "d" => return self.set_dash(operands),
+            "d" => {
+                self.set_dash(operands);
+                return Ok(());
+            }
+            "gs" => {
+                if let [.., Operand::Name(name)] = operands {
+                    self.set_graphics_state(name);
+                }
+                return Ok(());
+            }
+            "sh" => {
+                match &mut self.form {
+                    Some(form) => form.has_shading = true,
+                    None => self.warn("ignored a gradient outside of a form".to_owned()),
+                }
+                return Ok(());
+            }
+            "cs" | "CS" | "sc" | "SC" | "scn" | "SCN" => {
+                self.set_color_components(op, operands);
+                return Ok(());
+            }
             // Marked content and rendering hints carry nothing to draw.
-            "BMC" | "BDC" | "EMC" | "MP" | "DP" | "ri" | "i" | "BX" | "EX" => return,
+            "BMC" | "BDC" | "EMC" | "MP" | "DP" | "ri" | "i" | "BX" | "EX" => return Ok(()),
             _ => {
                 self.warn(format!("ignored unsupported PDF operator `{op}`"));
-                return;
+                return Ok(());
             }
         };
         let mut n = [0.0f64; 6];
@@ -619,7 +1057,10 @@ impl PageGraphics {
         });
         if start.is_none() || !numeric || !in_range(&n) {
             self.warn(format!("ignored PDF operator `{op}` with invalid operands"));
-            return;
+            return Ok(());
+        }
+        if matches!(op, "g" | "rg" | "k") {
+            self.state.fill_pattern = None;
         }
 
         let at = |x: f64, y: f64, origin: Point| {
@@ -694,7 +1135,60 @@ impl PageGraphics {
             "K" => self.state.stroke = cmyk(n[0], n[1], n[2], n[3]),
             "W" => self.pending_clip = Some(FillRule::NonZero),
             "W*" => self.pending_clip = Some(FillRule::EvenOdd),
-            _ => self.paint(op),
+            _ => self.paint(op, pictures)?,
+        }
+        Ok(())
+    }
+
+    /// Handles colours of a colour space other than those with their own operators.
+    fn set_color_components(&mut self, op: &str, operands: &[Operand]) {
+        let is_stroke = op.starts_with(|c: char| c.is_ascii_uppercase());
+        let numbers: Vec<f64> = operands
+            .iter()
+            .filter_map(|operand| match operand {
+                Operand::Number(value) => Some(*value),
+                _ => None,
+            })
+            .collect();
+        match operands.last() {
+            // A new space starts with black.
+            Some(Operand::Name(space)) if op.eq_ignore_ascii_case("cs") => {
+                if is_stroke {
+                    self.state.stroke = Color::BLACK;
+                } else {
+                    self.state.fill = Color::BLACK;
+                    self.state.fill_pattern = Some(format!("/{space} cs "));
+                }
+            }
+            Some(Operand::Name(pattern)) => {
+                if is_stroke {
+                    self.warn("ignored a pattern for strokes".to_owned());
+                    return;
+                }
+                let mut operators = self.state.fill_pattern.take().unwrap_or_default();
+                // Later colours in the same space replace earlier ones.
+                operators.truncate(operators.find("cs ").map_or(0, |at| at + 3));
+                for value in numbers {
+                    operators.push_str(&number(value));
+                    operators.push(' ');
+                }
+                operators.push_str(&format!("/{pattern} scn "));
+                self.state.fill_pattern = Some(operators);
+            }
+            _ => {
+                let color = match *numbers {
+                    [level] => gray(level),
+                    [r, g, b] => rgb_floats_to_color(r, g, b),
+                    [c, m, y, k] => cmyk(c, m, y, k),
+                    _ => return,
+                };
+                if is_stroke {
+                    self.state.stroke = color;
+                } else {
+                    self.state.fill = color;
+                    self.state.fill_pattern = None;
+                }
+            }
         }
     }
 
@@ -755,7 +1249,7 @@ impl PageGraphics {
         self.current_point = self.subpath_start;
     }
 
-    fn paint(&mut self, op: &str) {
+    fn paint(&mut self, op: &str, pictures: &mut Pictures<'_>) -> Result<(), SceneError> {
         if matches!(op, "s" | "b" | "b*") {
             self.close_path();
         }
@@ -767,10 +1261,10 @@ impl PageGraphics {
         }
         let clip = self.pending_clip.take();
         if commands.is_empty() {
-            return;
+            return Ok(());
         }
 
-        let fill = match op {
+        let mut fill = match op {
             "f" | "F" | "B" | "b" => Some(FillRule::NonZero),
             "f*" | "B*" | "b*" => Some(FillRule::EvenOdd),
             _ => None,
@@ -788,7 +1282,28 @@ impl PageGraphics {
             dash_array: self.state.dash_array.clone(),
             dash_phase: self.state.dash_phase,
         });
-        if fill.is_some() || stroke.is_some() {
+        let state = &self.state;
+        if let Some(style) = &fill
+            && (state.fill_pattern.is_some() || state.mask.is_some())
+        {
+            self.paint_as_picture(&commands, style.rule, pictures)?;
+            fill = None;
+        }
+        // One opacity covers a path that is filled and stroked alike.
+        let [fill_opacity, stroke_opacity] = [self.state.fill_opacity, self.state.stroke_opacity];
+        let mut parts = vec![(fill, stroke, fill_opacity)];
+        if stroke_opacity != fill_opacity {
+            parts = parts
+                .into_iter()
+                .flat_map(|(fill, stroke, _)| {
+                    [(fill, None, fill_opacity), (None, stroke, stroke_opacity)]
+                })
+                .collect();
+        }
+        for (fill, stroke, opacity) in parts {
+            if fill.is_none() && stroke.is_none() {
+                continue;
+            }
             let path = PathItem {
                 commands: commands.clone(),
                 fill,
@@ -802,7 +1317,7 @@ impl PageGraphics {
                 bounds.inflate(margin).ok()
             });
             match bbox {
-                Some(bbox) => self.push(bbox, SceneKind::Path(path)),
+                Some(bbox) => self.push_with_opacity(bbox, SceneKind::Path(path), opacity),
                 None => self.warn("dropped a path with invalid geometry".to_owned()),
             }
         }
@@ -814,7 +1329,77 @@ impl PageGraphics {
                 self.open_group(Transform2D::IDENTITY, Some((commands, rule)));
             }
         }
+        Ok(())
     }
+}
+
+fn inverse(transform: Transform2D) -> Option<Transform2D> {
+    let [a, b, c, d, e, f] = transform.as_array();
+    let determinant = a * d - b * c;
+    let inverse = [
+        d / determinant,
+        -b / determinant,
+        -c / determinant,
+        a / determinant,
+        (c * f - d * e) / determinant,
+        (b * e - a * f) / determinant,
+    ];
+    in_range(&inverse).then_some(Transform2D(inverse))
+}
+
+/// Writes the scene transform as a PDF matrix from coordinates relative to `from` to coordinates
+/// relative to `to`.
+fn change_of_origin(transform: Transform2D, from: Point, to: Point) -> String {
+    let [a, b, c, d, ..] = transform.as_array();
+    let origin = transform.transform_point(from);
+    [a, -b, -c, d, origin.x - to.x, to.y - origin.y]
+        .map(number)
+        .join(" ")
+}
+
+/// Writes `color` as an operator for fills or strokes.
+fn color_operator(color: Color, is_stroke: bool) -> String {
+    let (operands, operator) = match color {
+        Color::Gray(level) => (vec![level], "g"),
+        Color::Cmyk { c, m, y, k } => (vec![c, m, y, k], "k"),
+        Color::Rgba8 { r, g, b, .. } => ([r, g, b].map(|v| f32::from(v) / 255.0).to_vec(), "rg"),
+    };
+    let mut text = String::new();
+    for operand in operands {
+        text.push_str(&number(f64::from(operand)));
+        text.push(' ');
+    }
+    text.push_str(&if is_stroke {
+        operator.to_ascii_uppercase()
+    } else {
+        operator.to_owned()
+    });
+    text.push(' ');
+    text
+}
+
+/// Writes a path relative to `origin`.
+fn path_operators(commands: &[PathCmd], origin: Point) -> String {
+    let mut text = String::new();
+    let mut write = |points: &[Point], operator: &str| {
+        for point in points {
+            text.push_str(&number(point.x - origin.x));
+            text.push(' ');
+            text.push_str(&number(origin.y - point.y));
+            text.push(' ');
+        }
+        text.push_str(operator);
+        text.push('\n');
+    };
+    for command in commands {
+        match *command {
+            PathCmd::MoveTo(to) => write(&[to], "m"),
+            PathCmd::LineTo(to) => write(&[to], "l"),
+            PathCmd::CubicTo { ctrl1, ctrl2, to } => write(&[ctrl1, ctrl2, to], "c"),
+            PathCmd::Close => write(&[], "h"),
+        }
+    }
+    text
 }
 
 /// Converts the Y-up PDF matrix `m`, given relative to `pivot`, into a scene-space transform.

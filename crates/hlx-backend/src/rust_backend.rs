@@ -555,6 +555,7 @@ impl RustIncrementalBackend {
 
         Ok(CompileOutput {
             font_data: BTreeMap::new(),
+            image_data: BTreeMap::new(),
             document,
             pages: final_pages,
             updated_pages,

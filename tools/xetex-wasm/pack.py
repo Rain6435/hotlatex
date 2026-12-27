@@ -29,9 +29,9 @@ WANTED = re.compile(
     r"|fonts/(opentype|truetype|type1|tfm|vf|enc|cmap|map|misc))/"
 )
 UNWANTED = re.compile(
-    r"(^|/)(README|CHANGES|ls-R.*|[^/]*\.(pdf|md|log|dtx|ins|afm|pfm|lua))$"
+    r"(^|/)(README|CHANGES|ls-R.*|[^/]*\.(md|log|dtx|ins|afm|pfm|lua))$"
     r"|^tex/latex/tex-ini-files/|^fonts/map/(dvipdfm|dvipdfmx|dvips|glyphlist|vtex|dvipdfm-x)/"
-    r"|^tex/generic/context/"
+    r"|^tex/generic/context/|^fonts/.*\.pdf$"
 )
 
 # `texlive-fonts-extra` is larger than everything else together, so only its common families are
@@ -54,9 +54,9 @@ REQUIRE = re.compile(rb"\\(?:RequirePackage|usepackage|LoadClass)\s*(?:\[[^\]]*\
 
 
 def extra_font_directories():
-    """Returns the font directories of `texlive-fonts-extra`."""
+    """Returns the font directories of `texlive-fonts-extra` that are not packed."""
     listing = subprocess.run(
-        ["dpkg", "-L", "texlive-fonts-extra"], capture_output=True, text=True, check=True
+        ["dpkg", "-L", "texlive-fonts-extra", "texlive-fonts-extra-links"], capture_output=True, text=True, check=True
     ).stdout
     pattern = re.compile(r"^/usr/share/texlive/texmf-dist/(fonts/\w+/[^/]+/([^/]+))$", re.M)
     return {

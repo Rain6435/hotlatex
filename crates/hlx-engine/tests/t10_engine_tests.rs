@@ -776,6 +776,7 @@ impl FailingMockBackend {
         let doc = DocumentScene::new(vec![page], resources.clone()).unwrap();
         CompileOutput {
             font_data: BTreeMap::new(),
+            image_data: BTreeMap::new(),
             document: doc,
             pages: vec![page_arc],
             updated_pages: vec![0],
@@ -813,6 +814,7 @@ impl CompilerBackend for FailingMockBackend {
             1 => Err(BackendError::BackendFailure("simulated fatal error".into())),
             2 => Ok(CompileOutput {
                 font_data: BTreeMap::new(),
+                image_data: BTreeMap::new(),
                 document: DocumentScene::empty(),
                 pages: Vec::new(),
                 updated_pages: Vec::new(),
@@ -1085,6 +1087,7 @@ impl CompilerBackend for OwnFontBackend {
         let page = PageScene::new(0, Size::US_LETTER, vec![item], &resources).unwrap();
         Ok(CompileOutput {
             font_data: BTreeMap::from([(content_hash, Arc::from(font))]),
+            image_data: BTreeMap::new(),
             document: DocumentScene::new(vec![page.clone()], resources.clone()).unwrap(),
             pages: vec![Arc::new(page)],
             updated_pages: vec![0],

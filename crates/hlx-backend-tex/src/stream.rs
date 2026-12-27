@@ -295,6 +295,7 @@ impl StreamedTexBackend {
             updated_pages,
             resources: Arc::new(self.resources.clone()),
             font_data: self.embeddable_fonts(),
+            image_data: self.asset_resolver.image_data().clone(),
             diagnostics: self.diagnostics.clone(),
             converged: self.finished && !has_error,
             metrics,

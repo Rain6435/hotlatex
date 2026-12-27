@@ -9,7 +9,9 @@ pub(crate) enum Operand {
     Number(f64),
     /// Array of numbers (non-numeric elements are skipped).
     Array(Vec<f64>),
-    /// Name, string or dictionary; no supported operator consumes these.
+    /// Name, without its slash.
+    Name(String),
+    /// String or dictionary; no supported operator consumes these.
     Other,
 }
 
@@ -44,8 +46,7 @@ pub(crate) fn tokenize(source: &str) -> Vec<Token<'_>> {
             }
             b'/' => {
                 lexer.pos += 1;
-                lexer.word();
-                tokens.push(Token::Operand(Operand::Other));
+                tokens.push(Token::Operand(Operand::Name(lexer.word().to_owned())));
             }
             b if is_delimiter(b) => lexer.pos += 1,
             _ => {
@@ -182,7 +183,7 @@ mod tests {
                 Token::Operand(Operand::Array(vec![3.0, -0.5])),
                 Token::Operand(Operand::Number(0.0)),
                 Token::Operator("d"),
-                Token::Operand(Operand::Other),
+                Token::Operand(Operand::Name("GS1".to_owned())),
                 Token::Operator("gs"),
                 Token::Operand(Operand::Other),
                 Token::Operator("Tj"),

@@ -24,6 +24,7 @@ pub mod launcher;
 mod log_parser;
 pub mod media;
 mod pdf_literal;
+mod pdf_objects;
 pub mod protocol;
 pub mod retention;
 mod specials;

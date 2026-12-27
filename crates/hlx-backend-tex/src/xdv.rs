@@ -18,6 +18,7 @@ use crate::error::TexBridgeError;
 use crate::fonts::{OutlineFont, TexFont, TexFontShape, VfCommand, VirtualShape, scale_dimension};
 use crate::graphics::{PageGraphics, XdvWarning, scene_matrix};
 use crate::media::probe_media;
+use crate::pdf_objects::Pictures;
 use crate::specials::{
     DestY, DestinationTable, dim_option, number_option, parse_color_spec, parse_dest,
     parse_image_args, parse_link_target, parse_numbers, parse_pdf_color, parse_tex_dim_pt,
@@ -1288,8 +1289,8 @@ impl XdvTranslator {
         let cursor = self.cursor_point();
         let (command, args) = split_command(body);
         match (command, parse_numbers(args).as_slice()) {
-            ("gsave", _) => self.gfx.save(),
-            ("grestore", _) => self.gfx.restore(),
+            ("gsave", _) => self.gfx.begin_transform(),
+            ("grestore", _) => self.gfx.end_transform(),
             ("scale", &[sx, sy, ..]) => {
                 self.gfx.concat_at([sx, 0.0, 0.0, sy, 0.0, 0.0], cursor);
             }
@@ -1307,26 +1308,35 @@ impl XdvTranslator {
     ) -> Result<(), TexBridgeError> {
         let cursor = self.cursor_point();
         let (command, args) = split_command(body);
+        if matches!(command, "image" | "epdf" | "box") {
+            return self.handle_pdf_image(args, resources, vfs, resolver);
+        }
+        let mut pictures = Pictures {
+            resources,
+            resolver,
+        };
         match command {
-            "code" => self.gfx.run_literal(args, None),
+            "code" => self.gfx.run_literal(args, None, &mut pictures)?,
             "literal" => match split_command(args) {
-                ("direct" | "page", literal) => self.gfx.run_literal(literal, None),
-                _ => self.gfx.run_literal(args, Some(cursor)),
+                ("direct" | "page", literal) => {
+                    self.gfx.run_literal(literal, None, &mut pictures)?;
+                }
+                _ => self.gfx.run_literal(args, Some(cursor), &mut pictures)?,
             },
             "content" => {
-                self.gfx.save();
-                self.gfx.run_literal(args, Some(cursor));
-                self.gfx.restore();
+                self.gfx.begin_transform();
+                self.gfx.run_literal(args, Some(cursor), &mut pictures)?;
+                self.gfx.end_transform();
             }
             "bcontent" => self.gfx.begin_content(cursor),
             "econtent" => self.gfx.end_content(),
             "btrans" | "bt" | "begintransform" | "begintrans" => {
-                self.gfx.save();
+                self.gfx.begin_transform();
                 if let Some(matrix) = parse_transform_options(args) {
                     self.gfx.concat_at(matrix, cursor);
                 }
             }
-            "etrans" | "et" | "endtransform" | "endtrans" => self.gfx.restore(),
+            "etrans" | "et" | "endtransform" | "endtrans" => self.gfx.end_transform(),
             "bcolor" | "bc" | "begincolor" => self.push_color(parse_pdf_color(args), args),
             "ecolor" | "ec" | "endcolor" => self.gfx.pop_color(),
             "setcolor" | "sc" | "scolor" => {
@@ -1347,11 +1357,11 @@ impl XdvTranslator {
                 }
             }
             "eann" | "eannot" | "endann" => self.gfx.end_link(),
-            "image" | "epdf" | "box" => {
-                self.handle_pdf_image(args, resources, vfs, resolver)?;
+            // Document-level specials (`docinfo`, `outline`, ...) draw nothing.
+            _ => {
+                self.gfx
+                    .run_object_special(command, args, cursor, &mut pictures)?;
             }
-            // Document-level specials (`docinfo`, `outline`, `put`, ...) draw nothing.
-            _ => {}
         }
         Ok(())
     }
@@ -1589,7 +1599,7 @@ fn resolve_pic_metadata(
 ) -> (ImageFormat, Size, ContentHash) {
     if let Some(vfs) = vfs {
         if let Some(res) = resolver
-            && let Some(asset) = res.resolve_read(path, None, vfs)
+            && let Some(asset) = res.load_picture(path, vfs)
         {
             if let Some(media) = probe_media(&asset.bytes, path, box_type, page) {
                 return (media.format, media.size_pt(), asset.hash);
