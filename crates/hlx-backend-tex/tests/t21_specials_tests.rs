@@ -6,7 +6,9 @@ use std::process::Command;
 use std::sync::Arc;
 
 use hlx_backend::{FontSlot, builtin_font_bytes};
-use hlx_backend_tex::{XdvBuilder, XdvTranslator, pt_to_sp, resolve_named_links};
+use hlx_backend_tex::{
+    TexAssetResolver, TexBridgeConfig, XdvBuilder, XdvTranslator, pt_to_sp, resolve_named_links,
+};
 use hlx_pdf_inc::{IncrementalPdfSession, PdfVersion};
 use hlx_render::{IncrementalPdfRenderer, RgbaPixmap};
 use hlx_scene::{
@@ -458,13 +460,94 @@ fn unsupported_operators_warn_once_and_keep_the_rest_of_the_page() {
     assert_eq!(
         translated.warnings(),
         vec![
-            "ignored unsupported PDF operator `sh`",
-            "ignored unsupported PDF operator `gs`",
+            "ignored a gradient outside of a form",
+            "ignored the unknown graphics state /GS0",
             "ignored PDF operator `l` with invalid operands",
             "ignored a PDF text object in a literal special",
             "ignored an inline image in a literal special",
         ]
     );
+}
+
+/// Gradients, patterns and soft masks become PDF figures; everything else stays in the scene.
+#[test]
+fn gradients_patterns_and_transparency_are_drawn() {
+    let mut xdv = XdvBuilder::new();
+    xdv.preamble(7, "gradients");
+    xdv.bop(1);
+    for special in [
+        "pdf:obj @states <<>>",
+        "pdf:obj @patterns <<>>",
+        "pdf:put @resources <</ExtGState @states /Pattern @patterns /ColorSpace <</P [/Pattern /DeviceRGB]>>>>",
+        "pdf:put @states <</half <</ca .5 /CA 1>>>>",
+        "pdf:code q /half gs 1 0 0 rg 0 700 50 50 re f Q",
+        // A red to blue gradient.
+        "pdf:bxobj @shade width 50bp height 50bp",
+        "pdf:put @resources <</Shading <</Sh <</ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 50 0] /Function <</FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1>>>>>>>>",
+        "pdf:code /Sh sh",
+        "pdf:exobj",
+        // A mask that hides the left half, whose coordinates start at the lower left corner.
+        "pdf:bxobj @mask width 612bp height 792bp",
+        "pdf:code 1 g 75 0 8.33333 300 re f",
+        "pdf:exobj <</Group <</S /Transparency /CS /DeviceGray>>>>",
+        "pdf:put @states <</masked <</SMask <</S /Luminosity /G @mask>>>>>>",
+        "pdf:code q .5 0 0 .5 0 0 cm 2 0 0 2 0 0 cm 3 0 0 3 0 0 cm /masked gs 2 0 0 2 0 0 cm",
+        "pdf:code 0 1 0 rg 33.33333 116.66667 8.33333 8.33333 re f Q",
+        // A pattern of vertical stripes.
+        "pdf:stream @stripes (0 0 4 8 re f) <</Type /Pattern /PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 8 8] /XStep 8 /YStep 8 /Resources <<>>>>",
+        "pdf:put @patterns <</stripes @stripes>>",
+        "pdf:code /P cs 0 0 1 /stripes scn 300 700 50 50 re f",
+    ] {
+        xdv.special(special);
+    }
+    xdv.right4(pt_to_sp(28.0));
+    xdv.down4(pt_to_sp(20.0));
+    xdv.special("pdf:uxobj @shade");
+    xdv.eop();
+    xdv.post();
+
+    let mut translator = XdvTranslator::default();
+    let mut resources = ResourceRegistry::new();
+    let mut resolver = TexAssetResolver::from_config(&TexBridgeConfig::default());
+    let vfs = Vfs::new();
+    let mut translated = translator
+        .push_bytes_with_resolver(
+            &xdv.into_bytes(),
+            &mut resources,
+            Some(&vfs),
+            Some(&mut resolver),
+        )
+        .unwrap();
+    assert_eq!(translator.warnings(), []);
+    let page = translated.remove(0);
+
+    let mut session = IncrementalPdfSession::new(PdfVersion::Pdf20, [7; 16]);
+    for (&hash, bytes) in resolver.image_data() {
+        session.provide_image_bytes(hash, bytes.to_vec());
+    }
+    let doc = DocumentScene {
+        pages: vec![page],
+        resources: resources.clone(),
+    };
+    session.initialize(&doc, &resources).unwrap();
+    let pixmap = render(session.full_bytes().to_vec());
+    let at = |x: usize, y: usize| {
+        let start = (y * pixmap.width as usize + x) * 4;
+        [0, 1, 2].map(|i| pixmap.pixels[start + i])
+    };
+    let is_near = |color: [u8; 3], expected: [u8; 3]| {
+        color.iter().zip(expected).all(|(a, b)| a.abs_diff(b) < 30)
+    };
+    assert!(is_near(at(25, 67), [255, 128, 128]), "{:?}", at(25, 67));
+    assert!(is_near(at(103, 67), [240, 0, 15]), "{:?}", at(103, 67));
+    assert!(is_near(at(147, 67), [15, 0, 240]), "{:?}", at(147, 67));
+    assert_eq!(at(210, 67), [255; 3]);
+    assert!(is_near(at(240, 67), [0, 255, 0]), "{:?}", at(240, 67));
+    let stripes: Vec<bool> = (300..350)
+        .map(|x| is_near(at(x, 67), [0, 0, 255]))
+        .collect();
+    let changes = stripes.windows(2).filter(|pair| pair[0] != pair[1]).count();
+    assert!((11..=13).contains(&changes), "{stripes:?}");
 }
 
 #[test]

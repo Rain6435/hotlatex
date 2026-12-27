@@ -1,17 +1,23 @@
 import './styles.css';
 
 import { getSampleTemplates, type SampleTemplate } from './templates/samples.ts';
-import type { ExportPdfMode, Utf8EditDelta } from './types/protocol.ts';
+import { isTexAvailable } from './tex/loadTex.ts';
+import { TEX_BASE_URL } from './tex/location.ts';
+import type { ExportPdfMode, TypesettingEngine, Utf8EditDelta } from './types/protocol.ts';
 import { DiagnosticsPanel } from './ui/diagnosticsPanel.ts';
 import { LatexEditor } from './ui/editor.ts';
 import { attachSplitPane } from './ui/splitPane.ts';
 import { AppToolbar, formatBytes } from './ui/toolbar.ts';
 import { PdfCanvasViewer } from './ui/viewer.ts';
 import { extractDocumentMetadata } from './utils/metadata.ts';
+import { readProject } from './utils/projectFiles.ts';
+import { editBetween } from './utils/utf8.ts';
 import { HlxWorkerClient, HlxWorkerError } from './worker/workerClient.ts';
 
 const BG_DEBOUNCE_MS = 150;
 const MAX_BG_PASSES = 6;
+/** Time without edits before a document that could not be opened is tried again. */
+const REOPEN_DEBOUNCE_MS = 600;
 
 const templates = getSampleTemplates();
 let activeTemplate: SampleTemplate = templates[0]!;
@@ -25,6 +31,13 @@ let lastPatchSizeBytes: number | null = null;
 let bgTimer: number | null = null;
 let editQueue: Promise<void> = Promise.resolve();
 let openGeneration = 0;
+const hasXetex = await isTexAvailable(TEX_BASE_URL);
+let activeEngine: TypesettingEngine = hasXetex ? 'xetex' : 'builtin';
+/** Edits that wait in `editQueue`. */
+let waitingEdits = 0;
+/** Set while the document has never compiled, so that there is nothing to edit yet. */
+let openFailed = false;
+let reopenTimer: number | null = null;
 
 const appRoot = document.getElementById('app');
 if (!appRoot) {
@@ -73,7 +86,11 @@ viewerSubheader.append(viewerTitle, viewerHint);
 
 const viewerScroll = document.createElement('div');
 viewerScroll.className = 'viewer-scroll';
-viewerPane.append(viewerSubheader, viewerScroll);
+const loadingStatus = document.createElement('div');
+loadingStatus.className = 'loading-status';
+loadingStatus.role = 'status';
+loadingStatus.hidden = true;
+viewerPane.append(viewerSubheader, viewerScroll, loadingStatus);
 
 workspace.append(editorPane, divider, viewerPane);
 
@@ -83,7 +100,17 @@ toastContainer.className = 'toast-container';
 shell.append(toolbarHost, workspace, toastContainer);
 appRoot.appendChild(shell);
 
-const worker = new HlxWorkerClient();
+let isOpening = false;
+const worker = new HlxWorkerClient((bytes) => {
+  if (isOpening) {
+    showLoading(`Loading LaTeX… ${(bytes / 1e6).toFixed(1)} MB`);
+  }
+});
+
+function showLoading(text: string | null): void {
+  loadingStatus.hidden = text === null;
+  loadingStatus.textContent = text;
+}
 
 function showToast(
   message: string,
@@ -133,8 +160,11 @@ function scheduleBackgroundPass(): void {
       if (gen !== openGeneration || activeFileId === null) {
         return;
       }
-      for (let pass = 0; pass < MAX_BG_PASSES; pass += 1) {
-        if (gen !== openGeneration) {
+      // XeTeX reports its pages bit by bit and ends by itself.
+      const maxPasses = activeEngine === 'xetex' ? Infinity : MAX_BG_PASSES;
+      for (let pass = 0; pass < maxPasses; pass += 1) {
+        // An edit goes first and then schedules the background pass again.
+        if (gen !== openGeneration || waitingEdits > 0) {
           return;
         }
         const bg = await worker.driveBackground(viewer.currentDpi);
@@ -176,12 +206,21 @@ function scheduleBackgroundPass(): void {
 function handleEdits(edits: Utf8EditDelta[]): void {
   const gen = openGeneration;
   if (activeFileId === null) {
+    // `openDocument` compares the text when it is ready.
+    if (openFailed) {
+      if (reopenTimer !== null) {
+        window.clearTimeout(reopenTimer);
+      }
+      reopenTimer = window.setTimeout(() => void openDocument(false), REOPEN_DEBOUNCE_MS);
+    }
     return;
   }
   const fileId = activeFileId;
 
+  waitingEdits += 1;
   editQueue = editQueue
     .then(async () => {
+      waitingEdits -= 1;
       if (gen !== openGeneration || activeFileId !== fileId) {
         return;
       }
@@ -215,15 +254,7 @@ function handleEdits(edits: Utf8EditDelta[]): void {
 }
 
 async function openTemplate(template: SampleTemplate): Promise<void> {
-  openGeneration += 1;
-  const gen = openGeneration;
-  if (bgTimer !== null) {
-    window.clearTimeout(bgTimer);
-    bgTimer = null;
-  }
-
   activeTemplate = template;
-  activeFileId = null;
   editorFileLabel.textContent = template.rootPath;
   editor.setDocument(template.source);
   editor.setBibliography(
@@ -231,12 +262,34 @@ async function openTemplate(template: SampleTemplate): Promise<void> {
       .filter((asset) => asset.path.endsWith('.bib'))
       .map((asset) => new TextDecoder().decode(asset.bytes)),
   );
+  await openDocument(true);
+}
 
+/** Compiles the text in the editor from the start. */
+async function openDocument(reportsFailure: boolean): Promise<void> {
+  openGeneration += 1;
+  const gen = openGeneration;
+  for (const timer of [bgTimer, reopenTimer]) {
+    if (timer !== null) {
+      window.clearTimeout(timer);
+    }
+  }
+  bgTimer = null;
+  reopenTimer = null;
+  activeFileId = null;
+  openFailed = false;
+  isOpening = true;
+  if (activeEngine === 'xetex') {
+    showLoading('Loading LaTeX…');
+  }
+
+  const source = editor.getValue();
   try {
     const res = await worker.openRoot(
-      template.rootPath,
-      template.source,
-      template.assets,
+      activeTemplate.rootPath,
+      source,
+      activeTemplate.assets,
+      activeEngine,
     );
     if (gen !== openGeneration) {
       return;
@@ -252,10 +305,42 @@ async function openTemplate(template: SampleTemplate): Promise<void> {
     editor.setDiagnostics(res.diagnostics);
     viewer.setDocument(res.pageSizes);
     updateHud();
+    const missed = editBetween(source, editor.getValue());
+    if (missed) {
+      handleEdits([missed]);
+    } else if (!res.converged) {
+      scheduleBackgroundPass();
+    }
   } catch (err) {
     if (gen === openGeneration) {
-      showToast(`Failed to open template: ${formatError(err)}`, 'error', 8000);
+      openFailed = true;
+      if (reportsFailure) {
+        showToast(`Failed to open the document: ${formatError(err)}`, 'error', 8000);
+      }
     }
+  } finally {
+    if (gen === openGeneration) {
+      isOpening = false;
+      showLoading(null);
+    }
+  }
+}
+
+async function openFiles(files: File[]): Promise<void> {
+  try {
+    const project = readProject(
+      await Promise.all(
+        files.map(async (file) => ({
+          path: file.name,
+          bytes: new Uint8Array(await file.arrayBuffer()),
+        })),
+      ),
+    );
+    const name = files.length === 1 ? files[0]!.name : project.rootPath;
+    toolbar.showProject(name);
+    await openTemplate({ id: 'project', name, description: '', ...project });
+  } catch (err) {
+    showToast(`Cannot open these files: ${formatError(err)}`, 'error', 8000);
   }
 }
 
@@ -300,6 +385,17 @@ const toolbar = new AppToolbar({
     const found = templates.find((t) => t.id === id);
     if (found) {
       void openTemplate(found);
+    }
+  },
+  initialEngine: activeEngine,
+  hasXetex,
+  onEngineChange: (engine) => {
+    activeEngine = engine;
+    void openDocument(true);
+  },
+  onOpenFiles: (files) => {
+    if (files.length > 0) {
+      void openFiles(files);
     }
   },
   onZoomChange: (zoom) => {

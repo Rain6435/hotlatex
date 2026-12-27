@@ -6,6 +6,9 @@ export interface WasmEngineConfig {
   tileCacheBudgetMiB?: number;
 }
 
+/** `builtin` is this project's own fast typesetter, `xetex` a complete LaTeX. */
+export type TypesettingEngine = 'builtin' | 'xetex';
+
 export interface WasmPageSize {
   widthPt: number;
   heightPt: number;
@@ -193,6 +196,7 @@ export type WorkerRequest =
       source: string;
       assets?: VirtualAsset[];
       config?: WasmEngineConfig;
+      engine?: TypesettingEngine;
     }
   | { id: number; type: 'setViewport'; startPage: number; endPage: number }
   | {
@@ -236,6 +240,13 @@ export type WorkerSuccessPayload =
   | { type: 'forwardSync'; ok: true; data: WasmPdfLocation[] }
   | { type: 'backwardSync'; ok: true; data: WasmSourceHit | null }
   | { type: 'exportPdf'; ok: true; data: ExportPdfResponseData };
+
+/** Sent without a request while XeTeX is being downloaded. */
+export interface DownloadProgress {
+  id: 0;
+  type: 'downloadProgress';
+  bytes: number;
+}
 
 export type WorkerResponse =
   | ({ id: number } & WorkerSuccessPayload)

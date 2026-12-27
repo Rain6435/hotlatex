@@ -6,6 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use hayro_syntax::Pdf as HayroPdf;
+use hlx_backend_tex::{XdvBuilder, pt_to_sp};
+use hlx_vfs::EmptyBundleProvider;
 use hlx_wasm::{WasmCore, WasmEngineConfig, WasmExportMetadata, WasmPdfDate};
 
 static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -577,4 +579,44 @@ Second page body text to keep the live document realistic across edits.
     assert_eq!(count_eof_markers(core.current_pdf_bytes()), 3);
 
     assert_qpdf_check(core.current_pdf_bytes(), "two_page_ratio_8");
+}
+
+#[test]
+fn test_host_tex_engine_supplies_the_pages() {
+    let page = |number: i32, height: f64| {
+        let mut xdv = XdvBuilder::new();
+        if number == 1 {
+            xdv.preamble(7, "wasm");
+        }
+        xdv.bop(number).down4(pt_to_sp(100.0));
+        xdv.set_rule(pt_to_sp(height), pt_to_sp(50.0)).eop();
+        xdv.into_bytes()
+    };
+    let files = Arc::new(EmptyBundleProvider);
+    let mut core = WasmCore::with_tex_engine(WasmEngineConfig::default(), files).unwrap();
+    let source = "\\documentclass{article}\\begin{document}A\\end{document}";
+    let file_id = core.mount_text_file("main.tex", source).unwrap();
+    core.tex_page(&page(1, 10.0), &[]).unwrap();
+    assert_eq!(core.open_root("main.tex").unwrap().page_count, 1);
+
+    core.tex_checkpoint().unwrap();
+    core.tex_page(&page(2, 10.0), &[]).unwrap();
+    core.tex_finished("").unwrap();
+    let patch = core.drive_background().unwrap();
+    assert!(patch.changed && patch.converged);
+    assert_eq!(patch.page_count, 2);
+
+    core.tex_rewind(1).unwrap();
+    core.tex_page(&page(2, 20.0), &[]).unwrap();
+    core.tex_finished("").unwrap();
+    core.apply_edit(file_id, 39, 39, "B").unwrap();
+    let patch = core.drive_background().unwrap();
+    assert!(patch.dirty_rects.iter().all(|dirty| dirty.page_index == 1));
+    assert!(!patch.dirty_rects.is_empty());
+}
+
+#[test]
+fn test_tex_pages_need_an_engine_for_them() {
+    let core = WasmCore::new(WasmEngineConfig::default()).unwrap();
+    assert!(core.tex_page(&[], &[]).is_err());
 }

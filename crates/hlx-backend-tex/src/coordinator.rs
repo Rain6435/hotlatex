@@ -584,6 +584,7 @@ impl SnapshotCoordinator {
             pages: output_pages,
             updated_pages,
             font_data: self.embeddable_fonts(),
+            image_data: self.asset_resolver.image_data().clone(),
             resources: resources_arc,
             diagnostics,
             converged: !stopped_early && !has_fatal_error && aux_converged,

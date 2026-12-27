@@ -1,0 +1,81 @@
+# XeTeX for the browser
+
+These scripts compile XeTeX and BibTeX to WebAssembly and pack TeX Live, so that the web app can
+typeset with full LaTeX in the page. Everything runs in the visitor's browser, and the result is a
+folder of static files, which any web server can host.
+
+## Build
+
+This needs Ubuntu 24.04, about 6 GB of disk space, [Emscripten](https://emscripten.org) and
+Node.js 22.18 or later. TeX Live 2023 and the matching sources come from Ubuntu's archive, with
+`deb-src` enabled for the latter.
+
+```bash
+apt-get install dpkg-dev g++ bison flex automake libtool pkg-config fontconfig icu-devtools \
+    libicu-dev libharfbuzz-dev libgraphite2-dev libteckit-dev libfreetype-dev libfontconfig-dev \
+    libpng-dev zlib1g-dev libzzip-dev libpaper-dev libcairo2-dev libpixman-1-dev libgmp-dev \
+    libmpfr-dev libpotrace-dev
+apt-get install lmodern cm-super tex-gyre fonts-texgyre texlive-xetex texlive-latex-extra \
+    texlive-pictures texlive-science texlive-publishers texlive-humanities texlive-bibtex-extra \
+    texlive-plain-generic texlive-fonts-recommended texlive-fonts-extra texlive-fonts-extra-links \
+    texlive-lang-european texlive-lang-french texlive-lang-german texlive-lang-spanish
+
+site=/tmp/xetex-wasm/site
+OUT=$site ./build-engine.sh           # xetex.wasm and bibtex.wasm
+python3 pack.py $site                 # index.json and blobs/
+(cd ../../web && npm ci)              # build-format.ts uses modules of the web app
+node build-format.ts $site            # pdflatex.fmt.gz and xelatex.fmt.gz
+```
+
+Run all three steps after a change of the engine or of the packages, and start with an empty
+folder to get rid of old blobs. Formats only fit the engine that made them.
+
+## Use
+
+The web app offers "Full LaTeX (XeTeX)" if it finds the files at `tex/`, next to its
+`index.html`. During development, link them into the app:
+
+```bash
+ln -s /tmp/xetex-wasm/site web/public/tex
+```
+
+To host them elsewhere, set `VITE_TEX_URL` when the web app is built. That server has to allow
+requests from other origins. Files in `blobs/` never change under the same name, so they can be
+cached forever. The folder `generated/` is not needed.
+
+| Part | Size | Downloaded |
+| --- | --- | --- |
+| Engines | 4.6 MB with gzip | on the first visit |
+| `index.json` | 0.5 MB with gzip | on the first visit |
+| One of the formats | 10 MB | on the first visit |
+| Packages and fonts | 706 MB in 12,226 files | as documents need them, often 1 to 3 MB |
+
+## How it works
+
+- `hooks.py` changes the C code of XeTeX in a few places, and `src/host.c` connects it to
+  `web/src/tex/engineHost.ts`. The engine can stop between any two commands. Copies of its memory
+  serve as checkpoints, so an edit only repeats what comes after it.
+- `src/fontlist.cpp` replaces Fontconfig with a list of fonts from `pack.py`.
+- `pdflatex.ini` makes a format that sets text like pdfLaTeX, with the 8-bit fonts and encodings
+  that most documents expect. The web app uses it unless a document asks for XeLaTeX or loads
+  `fontspec`. `hlx-engine.tex` lists the packages that choose their fonts by the engine; add a
+  package there if it looks different from pdfLaTeX.
+
+## Limits
+
+- Biber, MakeIndex and shell escape (`minted`) are missing. BibTeX works, also with
+  `\usepackage[backend=bibtex]{biblatex}`.
+- `microtype` stretches no fonts, so lines may break differently from pdfLaTeX.
+- Large, rare font families and Asian fonts are not packed; see `EXTRA_FAMILIES` in `pack.py`.
+
+## Licences
+
+The scripts are licensed like the rest of hotlatex. Nothing that they download or build is part of
+this repository. Whoever hosts the result
+distributes it, under the licences of its parts:
+
+- XeTeX is under the X11 licence, but contains image code from dvipdfmx under the GNU GPL, version
+  2 or later, and Kpathsea under the GNU LGPL. `xetex.wasm` as a whole therefore falls under the
+  GPL, and its source has to be offered next to it: Ubuntu's source packages and this folder.
+- The packages and fonts of TeX Live are free software under many licences, mostly the LPPL. Their
+  licence texts are in the documentation of the Ubuntu packages, under `/usr/share/doc`.

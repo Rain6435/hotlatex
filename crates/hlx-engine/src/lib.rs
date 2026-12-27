@@ -29,9 +29,11 @@ pub use crate::source_target::SourceTarget;
 pub use hlx_backend::{
     CancelToken, CompilerBackend, Diagnostic, DiagnosticCode, RustBackendConfig, Severity,
 };
+#[cfg(feature = "tex-bridge")]
+pub use hlx_backend_tex::{StreamedTexBackend, TexPageStream};
 pub use hlx_pdf_inc::{
     DocumentMetadata, ExportConfig, ExportProfile, PdfDate, PdfVersion, RevisionPatch,
 };
 pub use hlx_scene::{ContentHash, Rect};
 pub use hlx_spatial::{ForwardLookupOptions, PdfLocation, SourceHit};
-pub use hlx_vfs::{EditSummary, FileId, FileRevision};
+pub use hlx_vfs::{BundleProvider, EditSummary, FileId, FileRevision};

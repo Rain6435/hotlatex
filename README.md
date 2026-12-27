@@ -63,6 +63,8 @@ wasm-pack build crates/hlx-wasm --target web --out-dir ../../web/src/wasm-pkg
 cd web && npm ci && npm run dev
 ```
 
+The editor can also typeset with full LaTeX in the page, with all common packages and the output of pdfLaTeX. [`tools/xetex-wasm`](tools/xetex-wasm/README.md) explains how to build the files that this needs.
+
 To run type-checking, tests, and build the production bundle:
 
 ```bash
@@ -79,5 +81,7 @@ Some bundled files have their own terms:
 
 - The DejaVu fonts in `crates/hlx-backend/assets` are under the [Bitstream Vera license](crates/hlx-backend/assets/LICENSE-DEJAVU.txt). Apps that include hotlatex have to include this notice.
 - The sRGB colour profile in `crates/hlx-pdf-inc/assets` is in the public domain ([CC0](crates/hlx-pdf-inc/assets/ICC-LICENSE)).
+
+The full LaTeX engine for the web editor is not part of this repository or its releases. If you build and host it, its [own licenses](tools/xetex-wasm/README.md#licences) apply, among them the GPL.
 
 Release archives list the licenses of all Rust crates they contain in `THIRD-PARTY-LICENSES.txt`.

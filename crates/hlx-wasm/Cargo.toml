@@ -11,7 +11,7 @@ repository.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-hlx-engine = { workspace = true, default-features = false }
+hlx-engine = { workspace = true, default-features = false, features = ["tex-bridge"] }
 hlx-pdf-inc.workspace = true
 hlx-render.workspace = true
 hlx-scene.workspace = true
@@ -24,6 +24,7 @@ thiserror.workspace = true
 wasm-bindgen.workspace = true
 
 [dev-dependencies]
+hlx-backend-tex.workspace = true
 hayro-syntax.workspace = true
 
 [lints]

@@ -227,7 +227,7 @@ impl HotLatexEngine {
             &initial_doc.resources,
             &self.mounted_blobs,
         );
-        supply_fonts(&mut fresh_session, &output.font_data);
+        supply_backend_assets(&mut fresh_session, &output);
         let init_patch = fresh_session.initialize(&initial_doc, &initial_doc.resources)?;
 
         let spatial_index = DocumentSpatialIndex::from_pages(&initial_doc.pages)?;
@@ -449,7 +449,9 @@ impl HotLatexEngine {
             return Ok(None);
         }
 
+        let backend = self.backend.as_ref();
         let has_work = self.background_dirty
+            || backend.is_some_and(|backend| backend.has_pending_work())
             || !self.pending_edits.is_empty()
             || !self.pending_vfs_changes.is_empty();
         if !has_work {
@@ -874,7 +876,7 @@ impl HotLatexEngine {
 
         let displaced = advance_document(doc, output, keep_tail);
         supply_mounted_assets(&mut self.pdf_session, &doc.resources, &self.mounted_blobs);
-        supply_fonts(&mut self.pdf_session, &output.font_data);
+        supply_backend_assets(&mut self.pdf_session, output);
         let patch = match self.pdf_session.apply_diff(&diff, doc, &doc.resources) {
             Ok(patch) => patch,
             Err(err) => {
@@ -1173,11 +1175,16 @@ fn supply_mounted_assets(
     }
 }
 
-/// Hands over the fonts that the backend loaded itself, such as those of a TeX installation.
-fn supply_fonts(session: &mut IncrementalPdfSession, font_data: &BTreeMap<ContentHash, Arc<[u8]>>) {
-    for (&content_hash, bytes) in font_data {
+/// Hands over the files that the backend loaded itself, such as fonts of a TeX installation.
+fn supply_backend_assets(session: &mut IncrementalPdfSession, output: &CompileOutput) {
+    for (&content_hash, bytes) in &output.font_data {
         if !session.has_font_bytes(content_hash) {
             session.provide_font_bytes(content_hash, bytes.to_vec());
+        }
+    }
+    for (&content_hash, bytes) in &output.image_data {
+        if !session.has_image_bytes(content_hash) {
+            session.provide_image_bytes(content_hash, bytes.to_vec());
         }
     }
 }

@@ -1,11 +1,16 @@
 /// <reference lib="webworker" />
+/// <reference types="vite/client" />
 
 import initWasm, {
   WasmHotLatexEngine,
   type InitOutput,
 } from '../wasm-pkg/hlx_wasm.js';
+import { loadTex, type TexInstallation } from '../tex/loadTex.ts';
+import { TEX_BASE_URL } from '../tex/location.ts';
+import { readTexFile, TexDocument } from '../tex/texDocument.ts';
 import type {
   DirtyRegionBitmap,
+  DownloadProgress,
   ExportPdfResponseData,
   OpenRootResponseData,
   PatchUpdateResponseData,
@@ -62,6 +67,22 @@ let wasmReady: Promise<InitOutput> | null = null;
 let engine: WasmHotLatexEngine | null = null;
 let currentConfig: WasmEngineConfig = { ...DEFAULT_CONFIG };
 const livePdf = new LivePdfBuffer();
+let texReady: Promise<TexInstallation> | null = null;
+/** The open document, if XeTeX typesets it. */
+let texDocument: TexDocument | null = null;
+let lastVisiblePage = 0;
+
+function ensureTex(): Promise<TexInstallation> {
+  texReady ??= loadTex(TEX_BASE_URL, (bytes) => {
+    const progress: DownloadProgress = { id: 0, type: 'downloadProgress', bytes };
+    self.postMessage(progress);
+  }).catch((err: unknown) => {
+    // The next document tries again.
+    texReady = null;
+    throw err;
+  });
+  return texReady;
+}
 
 function ensureWasm(): Promise<InitOutput> {
   if (!wasmReady) {
@@ -234,13 +255,22 @@ async function handleRequest(req: WorkerRequest): Promise<void> {
       }
 
       case 'openRoot': {
-        await ensureWasm();
+        const [tex] = await Promise.all([
+          req.engine === 'xetex' ? ensureTex() : null,
+          ensureWasm(),
+        ]);
         const t0 = performance.now();
         currentConfig = { ...DEFAULT_CONFIG, ...(req.config ?? currentConfig) };
         if (engine) {
           engine.free();
         }
-        engine = new WasmHotLatexEngine(currentConfig);
+        engine = null;
+        texDocument = null;
+        lastVisiblePage = 0;
+        engine = new WasmHotLatexEngine(
+          currentConfig,
+          tex && ((path: string) => readTexFile(tex, req.assets ?? [], path)),
+        );
 
         if (req.assets) {
           for (const asset of req.assets) {
@@ -248,6 +278,10 @@ async function handleRequest(req: WorkerRequest): Promise<void> {
           }
         }
         const fileId = engine.mount_text_file(req.rootPath, req.source);
+        if (tex) {
+          texDocument = new TexDocument(tex, engine, req.rootPath, req.source, req.assets ?? []);
+          await texDocument.open();
+        }
         const raw = engine.open_root(req.rootPath) as RawOpenRootResult;
         livePdf.reset(raw.pdfBytes);
         const latencyMs = performance.now() - t0;
@@ -260,7 +294,7 @@ async function handleRequest(req: WorkerRequest): Promise<void> {
           totalPdfBytes: livePdf.byteLength,
           pageSizes: raw.pageSizes,
           diagnostics: raw.diagnostics,
-          converged: raw.converged,
+          converged: !tex && raw.converged,
           latencyMs,
         };
         postReply({ id: req.id, type: 'openRoot', ok: true, data }, []);
@@ -270,6 +304,7 @@ async function handleRequest(req: WorkerRequest): Promise<void> {
       case 'setViewport': {
         const eng = requireEngine();
         eng.set_viewport(req.startPage, req.endPage);
+        lastVisiblePage = req.endPage;
         postReply({ id: req.id, type: 'setViewport', ok: true }, []);
         return;
       }
@@ -289,6 +324,9 @@ async function handleRequest(req: WorkerRequest): Promise<void> {
         const allDirty: WasmDirtyRect[] = [];
 
         for (const edit of req.edits) {
+          if (texDocument && edit === req.edits.at(-1)) {
+            await texDocument.edit(req.edits, lastVisiblePage);
+          }
           const raw = eng.apply_edit(
             req.fileId,
             edit.startByte,
@@ -343,6 +381,7 @@ async function handleRequest(req: WorkerRequest): Promise<void> {
       case 'driveBackground': {
         const eng = requireEngine();
         const t0 = performance.now();
+        const texState = await texDocument?.proceed();
         const raw = eng.drive_background() as RawPatchResult;
         applyPatchToLiveBuffer(eng, raw);
 
@@ -360,7 +399,7 @@ async function handleRequest(req: WorkerRequest): Promise<void> {
 
         const data: PatchUpdateResponseData = {
           changed: raw.changed,
-          converged: raw.converged,
+          converged: texState ? texState === 'done' : raw.converged,
           compacted: raw.compacted,
           revision: raw.revision,
           eofCount: livePdf.eofCount,
@@ -466,6 +505,9 @@ async function handleRequest(req: WorkerRequest): Promise<void> {
   }
 }
 
+let requests: Promise<void> = Promise.resolve();
+
 self.addEventListener('message', (event: MessageEvent<WorkerRequest>) => {
-  void handleRequest(event.data);
+  // Requests that wait for a download must not be overtaken.
+  requests = requests.then(() => handleRequest(event.data));
 });

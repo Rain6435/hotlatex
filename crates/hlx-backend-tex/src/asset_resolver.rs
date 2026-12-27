@@ -192,6 +192,7 @@ pub struct TexAssetResolver {
     /// Environment of the worker, so that `kpsewhich` searches the same trees.
     kpsewhich_env: Vec<(String, String)>,
     fonts: FontLoader,
+    image_data: BTreeMap<ContentHash, Arc<[u8]>>,
 }
 
 impl std::fmt::Debug for TexAssetResolver {
@@ -232,6 +233,7 @@ impl TexAssetResolver {
             allow_font_search: config.allow_system_tex_search,
             kpsewhich_env: tex_search_env(config),
             fonts: FontLoader::default(),
+            image_data: BTreeMap::new(),
         }
     }
 
@@ -254,6 +256,28 @@ impl TexAssetResolver {
     #[must_use]
     pub const fn font_data(&self) -> &BTreeMap<ContentHash, Arc<[u8]>> {
         self.fonts.data()
+    }
+
+    /// Reads a picture and keeps its bytes for [`Self::image_data`].
+    pub(crate) fn load_picture(&mut self, path: &str, vfs: &Vfs) -> Option<ResolvedAsset> {
+        let asset = self.resolve_read(path, None, vfs)?;
+        self.image_data.insert(asset.hash, Arc::clone(&asset.bytes));
+        Some(asset)
+    }
+
+    /// Keeps a picture that was made from specials.
+    pub(crate) fn add_picture(&mut self, bytes: Vec<u8>) -> ContentHash {
+        let hash = ContentHash::hash_bytes(&bytes);
+        self.image_data
+            .entry(hash)
+            .or_insert_with(|| Arc::from(bytes));
+        hash
+    }
+
+    /// Returns the files of all pictures loaded so far, keyed by content hash.
+    #[must_use]
+    pub const fn image_data(&self) -> &BTreeMap<ContentHash, Arc<[u8]>> {
+        &self.image_data
     }
 
     /// Drops loaded fonts, so that changed project files are read again.
@@ -359,7 +383,8 @@ impl TexAssetResolver {
         }
         if let Some(bundle) = &self.config_bundle_provider {
             for cand in &candidates {
-                if let Ok(canonical) = normalize_virtual_path(cand)
+                // Bundles have no root directory, so absolute paths of their engine lose the slash.
+                if let Ok(canonical) = normalize_virtual_path(cand.trim_start_matches('/'))
                     && let Ok(Some((hash, bytes))) = bundle.read_file(&canonical)
                 {
                     return Some(ResolvedAsset {

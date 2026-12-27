@@ -98,6 +98,9 @@ pub struct CompileOutput {
     /// OpenType bytes to embed for fonts in `resources`, keyed by content hash. Fonts that are
     /// built in or mounted in the project may be missing here.
     pub font_data: BTreeMap<ContentHash, Arc<[u8]>>,
+    /// Files of images in `resources`, keyed by content hash. Images that are mounted in the
+    /// project may be missing here.
+    pub image_data: BTreeMap<ContentHash, Arc<[u8]>>,
     /// Diagnostics collected across parsing, macro expansion, and layout.
     pub diagnostics: Vec<Diagnostic>,
     /// `true` when cross-references, TOC entries, and pagination reached a fixed point.
@@ -155,6 +158,11 @@ pub trait CompilerBackend: Send {
         vfs: &Vfs,
         cancel: &CancelToken,
     ) -> Result<CompileOutput, BackendError>;
+
+    /// Whether [`Self::converge_background`] has something to do although no file has changed.
+    fn has_pending_work(&self) -> bool {
+        false
+    }
 
     /// Returns the backend's current [`SpanTable`] for `file_id`, if tracked.
     fn span_table(&self, _file_id: FileId) -> Option<SpanTable> {

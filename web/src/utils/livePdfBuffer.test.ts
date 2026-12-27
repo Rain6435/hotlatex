@@ -83,12 +83,13 @@ describe('extractDocumentMetadata', () => {
 });
 
 describe('SAMPLE_TEMPLATES', () => {
-  it('provides all 3 required templates with valid embedded RGB PNG for Accessible Report', () => {
+  it('provides all required templates, with a valid embedded RGB PNG for Accessible Report', () => {
     const templates = getSampleTemplates();
     expect(templates.map((t) => t.id)).toEqual([
       'academic-paper',
       'stress-50-pages',
       'accessible-report',
+      'blank',
     ]);
 
     const stress = templates.find((t) => t.id === 'stress-50-pages')!;

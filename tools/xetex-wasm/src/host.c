@@ -1,0 +1,220 @@
+/* Connects XeTeX and BibTeX, compiled to WebAssembly, to a JavaScript host.
+ *
+ * Files: every libc file operation ends up in one of the `hlx` imports below. The host decides
+ * where a file comes from and may fetch it on first use.
+ *
+ * Checkpoints: TeX keeps its whole state in linear memory, and `main_control` holds nothing on the
+ * stack between two commands. At those points (`hlx_safe_point`) the host may copy the memory, or
+ * leave by throwing, and later continue with `hlx_resume`. This replaces the `fork()` of the
+ * native TeXpresso worker, which browsers do not have.
+ */
+#include <emscripten.h>
+#include <emscripten/heap.h>
+#include <emscripten/stack.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <wasm_simd128.h>
+
+#define IMPORT(name) __attribute__((import_module("hlx"), import_name(#name))) extern
+
+/* Opens a file and returns its descriptor, or a negated errno. */
+IMPORT(open) int host_open(const char *path, int write, int append);
+/* Returns 0 for no file, 1 for a file and 2 for a directory; stores the size of a file. */
+IMPORT(stat) int host_stat(const char *path, int *size);
+IMPORT(fstat) int host_fstat(int fd);
+IMPORT(unlink) int host_unlink(const char *path);
+
+static void fill_stat(struct stat *st, int kind, int size) {
+    memset(st, 0, sizeof *st);
+    st->st_mode = kind == 2 ? S_IFDIR | 0755 : S_IFREG | 0644;
+    st->st_size = size;
+    st->st_blksize = 4096;
+    st->st_nlink = 1;
+}
+
+int __syscall_openat(int dirfd, const char *path, int flags, ...) {
+    return host_open(path, (flags & O_ACCMODE) != O_RDONLY, (flags & O_APPEND) != 0);
+}
+
+int __syscall_stat64(const char *path, struct stat *st) {
+    int size = 0;
+    int kind = host_stat(path, &size);
+    if (kind == 0)
+        return -ENOENT;
+    fill_stat(st, kind, size);
+    return 0;
+}
+
+int __syscall_lstat64(const char *path, struct stat *st) { return __syscall_stat64(path, st); }
+
+int __syscall_newfstatat(int dirfd, const char *path, struct stat *st, int flags) {
+    return __syscall_stat64(path, st);
+}
+
+int __syscall_fstat64(int fd, struct stat *st) {
+    int size = host_fstat(fd);
+    if (size < 0)
+        return -EBADF;
+    fill_stat(st, 1, size);
+    return 0;
+}
+
+int __syscall_faccessat(int dirfd, const char *path, int mode, int flags) {
+    int size;
+    return host_stat(path, &size) == 0 ? -ENOENT : 0;
+}
+
+int __syscall_getcwd(char *buf, size_t size) {
+    strcpy(buf, "/work");
+    return 6;
+}
+
+int __syscall_ioctl(int fd, int op, ...) { return -ENOTTY; }
+int __syscall_fcntl64(int fd, int cmd, ...) { return 0; }
+int __syscall_mkdirat(int dirfd, const char *path, mode_t mode) { return -EEXIST; }
+int __syscall_unlinkat(int dirfd, const char *path, int flags) { return host_unlink(path); }
+int __syscall_renameat(int d1, const char *from, int d2, const char *to) { return -EPERM; }
+ssize_t __syscall_readlinkat(int d, const char *path, char *buf, size_t n) { return -EINVAL; }
+int __syscall_getdents64(int fd, void *dirp, size_t count) { return 0; }
+
+/* The heap, which must end before the copy of the memory that the host may keep above it. */
+
+extern unsigned char __heap_base;
+static uintptr_t heap_end = (uintptr_t)&__heap_base;
+static uintptr_t heap_limit = 0x7fff0000u;
+
+uintptr_t *emscripten_get_sbrk_ptr(void) { return &heap_end; }
+
+void *_sbrk64(int64_t increment) {
+    uintptr_t old = heap_end;
+    int64_t end = (int64_t)old + ((increment + 15) & ~(int64_t)15);
+    if (end < (int64_t)(uintptr_t)&__heap_base || end > (int64_t)heap_limit ||
+        (end > (int64_t)emscripten_get_heap_size() && !emscripten_resize_heap((size_t)end))) {
+        errno = ENOMEM;
+        return (void *)-1;
+    }
+    heap_end = (uintptr_t)end;
+    return (void *)old;
+}
+
+void *sbrk(intptr_t increment) { return _sbrk64(increment); }
+
+#ifdef HLX_XETEX
+
+#define EXTERN extern
+#include "xetexd.h"
+
+/* Something that the host wants to know about happened since the last safe point. */
+enum { EVENT_LINE = 1, EVENT_PAGE = 2 };
+
+IMPORT(watched) int host_watched(int fd);
+IMPORT(safe_point) void host_safe_point(int events);
+IMPORT(position) void host_position(int fd, int position);
+IMPORT(tick) void host_tick(void);
+
+static int events;
+static int resumed;
+static unsigned commands;
+static unsigned expansions;
+
+int hlx_is_resumed(void) { return resumed; }
+
+/* Called after a line was read from `file`. */
+void hlx_line_read(FILE *file) {
+    if (!(events & EVENT_LINE) && host_watched(fileno(file)))
+        events |= EVENT_LINE;
+}
+
+void hlx_page_shipped(void) { events |= EVENT_PAGE; }
+
+/* Called for every macro, so that the host can end a loop that never reaches a safe point. */
+void hlx_expansion(void) {
+    if ((++expansions & 0xfffff) == 0)
+        host_tick();
+}
+
+/* Called before every command of `main_control`. */
+void hlx_safe_point(void) {
+    if (events != 0 || (++commands & 0x3fff) == 0) {
+        int pending = events;
+        events = 0;
+        host_safe_point(pending);
+    }
+}
+
+static void each_input(void (*visit)(FILE *)) {
+    for (int i = 1; i <= inopen; i++)
+        if (inputfile[i] != NULL)
+            visit(inputfile[i]->f);
+    for (int i = 0; i < 16; i++)
+        if (readopen[i] != 2 && readfile[i] != NULL)
+            visit(readfile[i]->f);
+}
+
+static void report_position(FILE *file) { host_position(fileno(file), (int)ftello(file)); }
+
+/* Tells the host how far each open input was read. */
+EMSCRIPTEN_KEEPALIVE void hlx_positions(void) { each_input(report_position); }
+
+/* Hands buffered output to the host, except the DVI bytes that TeX may still change. */
+EMSCRIPTEN_KEEPALIVE void hlx_flush(void) { fflush(NULL); }
+
+/* Describes the DVI bytes that are not written yet, as two (address, length) pairs. */
+EMSCRIPTEN_KEEPALIVE void hlx_pending_dvi(int *out) {
+    int wrapped = dvilimit == halfbuf;
+    out[0] = (int)(intptr_t)(dvibuf + halfbuf);
+    out[1] = wrapped ? dvibufsize - halfbuf : 0;
+    out[2] = (int)(intptr_t)dvibuf;
+    out[3] = dviptr;
+}
+
+/* Leaving by throwing skips the code that gives stack space back, so the host does it. */
+EMSCRIPTEN_KEEPALIVE uintptr_t hlx_stack(void) { return emscripten_stack_get_current(); }
+
+void _emscripten_stack_restore(uintptr_t position);
+EMSCRIPTEN_KEEPALIVE void hlx_restore_stack(uintptr_t position) {
+    _emscripten_stack_restore(position);
+}
+
+static void drop_read_ahead(FILE *file) { fseeko(file, ftello(file), SEEK_SET); }
+
+/* Continues after the host left a safe point by throwing or put back an older memory. */
+EMSCRIPTEN_KEEPALIVE void hlx_resume(void) {
+    resumed = 1;
+    each_input(drop_read_ahead);
+    maincontrol();
+    finalcleanup();
+    closefilesandterminate();
+    fflush(stdout);
+    uexit(history == 0 || history == 1 ? 0 : 1);
+}
+
+/* Saved memory: one full copy above the heap, against which later states are compared. */
+
+EMSCRIPTEN_KEEPALIVE uint32_t hlx_heap_end(void) { return (uint32_t)heap_end; }
+EMSCRIPTEN_KEEPALIVE void hlx_limit_heap(uint32_t limit) { heap_limit = limit; }
+
+/* Lists the 4 KiB pages of [from, end) that differ from their copy at `saved`. */
+EMSCRIPTEN_KEEPALIVE int hlx_changed_pages(uint32_t end, uint32_t saved, uint32_t *list) {
+    int count = 0;
+    for (uint32_t page = 0; page < end; page += 4096) {
+        const v128_t *a = (const v128_t *)(uintptr_t)page;
+        const v128_t *b = (const v128_t *)(uintptr_t)(saved + page);
+        for (int i = 0; i < 256; i += 8) {
+            v128_t d = wasm_v128_xor(a[i], b[i]);
+            for (int k = 1; k < 8; k++)
+                d = wasm_v128_or(d, wasm_v128_xor(a[i + k], b[i + k]));
+            if (wasm_v128_any_true(d)) {
+                list[count++] = page;
+                break;
+            }
+        }
+    }
+    return count;
+}
+
+#endif

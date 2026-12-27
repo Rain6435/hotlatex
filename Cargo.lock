@@ -957,6 +957,7 @@ name = "hlx-wasm"
 version = "0.2.0"
 dependencies = [
  "hayro-syntax",
+ "hlx-backend-tex",
  "hlx-engine",
  "hlx-pdf-inc",
  "hlx-render",

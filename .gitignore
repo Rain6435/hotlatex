@@ -30,3 +30,7 @@ Desktop.ini
 web/src/wasm-pkg/
 web/node_modules/
 web/dist/
+
+# TeX Live files made by tools/xetex-wasm
+web/public/tex/
+web/public/tex

@@ -24,9 +24,11 @@ pub mod launcher;
 mod log_parser;
 pub mod media;
 mod pdf_literal;
+mod pdf_objects;
 pub mod protocol;
 pub mod retention;
 mod specials;
+mod stream;
 mod synctex;
 pub mod texpresso;
 #[cfg(unix)]
@@ -53,6 +55,7 @@ pub use crate::protocol::{
     TEXPRESSO_SERVER_MAGIC,
 };
 pub use crate::specials::{DestinationTable, resolve_named_links};
+pub use crate::stream::{StreamedTexBackend, TexPageStream};
 pub use crate::synctex::{
     SourceSpanStore, SyncTexNode, SyncTexNodeKind, SyncTexSheet, SyncTexStream,
     correlate_page_with_synctex,

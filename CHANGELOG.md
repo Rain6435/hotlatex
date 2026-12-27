@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Web editor
+
+- Typesets with full LaTeX in the page: XeTeX runs in the browser and downloads the packages and fonts that a document needs. This needs files that are built and hosted separately; see [`tools/xetex-wasm`](tools/xetex-wasm/README.md).
+- Opens your own `.tex` files and zipped projects, such as those from Overleaf.
+
+### TeX backend
+
+- Draws gradients, patterns, soft masks and transparency.
+
 ## v0.2.0
 
 The C header `include/hotlatex.h` is unchanged since v0.1.0. Release archives now include the license texts of hotlatex, its bundled fonts and the Rust crates it uses.

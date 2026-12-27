@@ -446,8 +446,17 @@ pub fn correlate_page_with_synctex(
         let Some(node) = find_nearest_node(&sheet.nodes, anchor.x, anchor.y) else {
             continue;
         };
-        let Some(&file_id) = tag_to_file.get(&node.input_tag).or(root_file.as_ref()) else {
-            continue;
+        let file_id = match (
+            tag_to_file.get(&node.input_tag),
+            inputs.get(&node.input_tag),
+        ) {
+            (Some(&file_id), _) => file_id,
+            // A `.toc` file or a package, which the project does not contain.
+            (None, Some(path)) if !names_root_file(path, root_file, vfs) => continue,
+            (None, _) => match root_file {
+                Some(root) => root,
+                None => continue,
+            },
         };
         let span_id = spans.span_for_line_col(file_id, node.line, node.column, vfs)?;
         if !span_id.is_detached() {
@@ -490,6 +499,14 @@ const fn node_specificity(kind: SyncTexNodeKind) -> u8 {
         SyncTexNodeKind::HBox | SyncTexNodeKind::VoidBox => 1,
         SyncTexNodeKind::VBox => 0,
     }
+}
+
+/// Whether `path` could be the root file under another directory.
+fn names_root_file(path: &str, root_file: Option<FileId>, vfs: &Vfs) -> bool {
+    let name = |path: &str| path.rsplit('/').next().map(str::to_owned);
+    root_file
+        .and_then(|root| vfs.path(root).ok().map(|root| name(root) == name(path)))
+        .unwrap_or(true)
 }
 
 fn resolve_synctex_input_file(path: &str, root_file: Option<FileId>, vfs: &Vfs) -> Option<FileId> {

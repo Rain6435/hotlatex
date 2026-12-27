@@ -1,0 +1,368 @@
+//! [`CompilerBackend`] for a TeX engine that its host drives, such as XeTeX in a web page.
+//!
+//! The host runs the engine, saves and restores its state, and feeds the finished pages into a
+//! [`TexPageStream`]. [`StreamedTexBackend`] turns them into scenes in the same way as
+//! [`crate::CheckpointedTexBackend`], without processes, sockets or a file system.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use hlx_backend::{
+    BackendError, CancelToken, CompileMetrics, CompileOutput, CompilerBackend, Diagnostic, Severity,
+};
+use hlx_scene::{DocumentScene, PageScene, ResourceRegistry};
+use hlx_span::{LineIndex, SpanTable};
+use hlx_vfs::{BundleProvider, FileId, Vfs};
+
+use crate::asset_resolver::TexAssetResolver;
+use crate::backend::TexBridgeConfig;
+use crate::error::TexBridgeError;
+use crate::log_parser::parse_tex_log;
+use crate::specials::{DestinationTable, resolve_named_links};
+use crate::synctex::{SourceSpanStore, SyncTexStream, correlate_page_with_synctex};
+use crate::xdv::XdvTranslator;
+
+#[derive(Debug)]
+enum Event {
+    Page { xdv: Vec<u8>, synctex: Vec<u8> },
+    Checkpoint,
+    Rewind(usize),
+    Finished { log: String },
+}
+
+/// Output of a running TeX engine on its way to a [`StreamedTexBackend`]. Clones share one stream.
+#[derive(Debug, Clone, Default)]
+pub struct TexPageStream {
+    events: Arc<Mutex<Vec<Event>>>,
+}
+
+impl TexPageStream {
+    /// Creates an empty stream.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds the next page, as the bytes that the engine appended to its XDV and SyncTeX output.
+    pub fn push_page(&self, xdv: Vec<u8>, synctex: Vec<u8>) {
+        self.events().push(Event::Page { xdv, synctex });
+    }
+
+    /// Notes that the engine saved its state, so that [`Self::rewind`] may return to this point.
+    pub fn checkpoint(&self) {
+        self.events().push(Event::Checkpoint);
+    }
+
+    /// Drops all pages after the first `page_count`, because the engine typesets them again.
+    ///
+    /// `page_count` must be zero or the number of pages at an earlier [`Self::checkpoint`].
+    pub fn rewind(&self, page_count: usize) {
+        self.events().push(Event::Rewind(page_count));
+    }
+
+    /// Notes that the engine reached the end of the document or gave up, with its complete log.
+    pub fn finish(&self, log: String) {
+        self.events().push(Event::Finished { log });
+    }
+
+    fn events(&self) -> MutexGuard<'_, Vec<Event>> {
+        self.events.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Readers of the engine's output after a number of pages.
+#[derive(Debug, Clone)]
+struct Readers {
+    page_count: usize,
+    xdv: XdvTranslator,
+    synctex: SyncTexStream,
+}
+
+/// Backend that compiles nothing itself and reports what arrived on a [`TexPageStream`].
+///
+/// `compile_viewport` returns [`BackendError::Cancelled`] until the viewport's pages have arrived.
+pub struct StreamedTexBackend {
+    stream: TexPageStream,
+    config: TexBridgeConfig,
+    asset_resolver: TexAssetResolver,
+    resources: ResourceRegistry,
+    spans: SourceSpanStore,
+    root_file: Option<FileId>,
+    readers: Readers,
+    checkpoints: Vec<Readers>,
+    /// Pages of the current run, whose links to named destinations are not resolved.
+    pages: Vec<Arc<PageScene>>,
+    /// Whether the current run is over.
+    finished: bool,
+    /// Whether the current run is over and reached the end of the document.
+    complete: bool,
+    diagnostics: Vec<Diagnostic>,
+    last_destinations: DestinationTable,
+    last_pages: Vec<Arc<PageScene>>,
+}
+
+impl std::fmt::Debug for StreamedTexBackend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamedTexBackend")
+            .field("root_file", &self.root_file)
+            .field("pages", &self.pages.len())
+            .field("finished", &self.finished)
+            .finish_non_exhaustive()
+    }
+}
+
+impl StreamedTexBackend {
+    /// Creates a backend that reads pages from `stream` and the fonts and figures of the TeX
+    /// installation from `tex_files`.
+    ///
+    /// `tex_files` is asked for paths without a leading slash and for bare file names such as
+    /// `cmr10.tfm`.
+    #[must_use]
+    pub fn new(stream: TexPageStream, tex_files: Arc<dyn BundleProvider>) -> Self {
+        let config = TexBridgeConfig {
+            bundle_provider: Some(tex_files),
+            allow_system_tex_search: false,
+            ..TexBridgeConfig::default()
+        };
+        Self {
+            stream,
+            asset_resolver: TexAssetResolver::from_config(&config),
+            readers: new_readers(&config),
+            config,
+            resources: ResourceRegistry::new(),
+            spans: SourceSpanStore::new(),
+            root_file: None,
+            checkpoints: Vec::new(),
+            pages: Vec::new(),
+            finished: false,
+            complete: false,
+            diagnostics: Vec::new(),
+            last_destinations: DestinationTable::new(),
+            last_pages: Vec::new(),
+        }
+    }
+
+    fn receive_events(&mut self, vfs: &Vfs) -> Result<(), TexBridgeError> {
+        let events = std::mem::take(&mut *self.stream.events());
+        for event in events {
+            match event {
+                Event::Page { xdv, synctex } => self.receive_page(&xdv, &synctex, vfs)?,
+                Event::Checkpoint => {
+                    self.checkpoints
+                        .retain(|saved| saved.page_count < self.pages.len());
+                    self.checkpoints.push(self.readers.clone());
+                }
+                Event::Rewind(page_count) => self.rewind(page_count)?,
+                Event::Finished { log } => {
+                    self.finished = true;
+                    self.complete = !["Emergency stop", "Fatal error", "TeX stopped"]
+                        .iter()
+                        .any(|end| log.contains(end));
+                    self.diagnostics = parse_tex_log(&log, self.root_file, vfs, &mut self.spans);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn receive_page(
+        &mut self,
+        xdv: &[u8],
+        synctex: &[u8],
+        vfs: &Vfs,
+    ) -> Result<(), TexBridgeError> {
+        let pages = self.readers.xdv.push_bytes_with_resolver(
+            xdv,
+            &mut self.resources,
+            Some(vfs),
+            Some(&mut self.asset_resolver),
+        )?;
+        let mut sheets = self.readers.synctex.push_bytes(synctex)?.into_iter();
+        for mut page in pages {
+            if let Some(sheet) = sheets.next() {
+                correlate_page_with_synctex(
+                    &mut page,
+                    &sheet,
+                    self.readers.synctex.inputs(),
+                    vfs,
+                    self.root_file,
+                    &mut self.spans,
+                    &self.resources,
+                )?;
+            }
+            self.pages.push(Arc::new(page));
+        }
+        self.readers.page_count = self.pages.len();
+        Ok(())
+    }
+
+    fn rewind(&mut self, page_count: usize) -> Result<(), TexBridgeError> {
+        self.checkpoints
+            .retain(|saved| saved.page_count <= page_count);
+        self.readers = match self.checkpoints.last() {
+            _ if page_count == 0 => new_readers(&self.config),
+            Some(saved) if saved.page_count == page_count => saved.clone(),
+            _ => {
+                return Err(TexBridgeError::Protocol(format!(
+                    "rewind to {page_count} pages, where no checkpoint was taken"
+                )));
+            }
+        };
+        self.pages.truncate(page_count);
+        self.finished = false;
+        self.complete = false;
+        Ok(())
+    }
+
+    fn output(
+        &mut self,
+        vfs: &Vfs,
+        viewport_page: Option<u32>,
+        cancel: &CancelToken,
+    ) -> Result<CompileOutput, TexBridgeError> {
+        cancel.check().map_err(|_| TexBridgeError::Cancelled)?;
+        let root_file = self.root_file.ok_or(TexBridgeError::RootNotOpened)?;
+        self.spans.ensure_indexed(root_file, vfs)?;
+        self.receive_events(vfs)?;
+
+        let mut pages = self.pages.clone();
+        let wanted = viewport_page.map_or(usize::MAX, |page| page as usize + 1);
+        if pages.len() >= wanted {
+            pages.truncate(wanted);
+        } else if !self.complete {
+            if viewport_page.is_some() && !self.finished {
+                return Err(TexBridgeError::Cancelled);
+            }
+            // Pages that this run did not reach stay as they were.
+            pages.extend(self.last_pages.iter().skip(pages.len()).cloned());
+        }
+
+        // Links to pages that are still to come lead where they led before.
+        let fresh = self.readers.xdv.destinations().clone();
+        if self.complete {
+            self.last_destinations = fresh;
+        } else {
+            self.last_destinations.extend(fresh);
+        }
+        let page_count = u32::try_from(pages.len().max(self.last_pages.len())).unwrap_or(u32::MAX);
+        for page in &mut pages {
+            let destinations = &self.last_destinations;
+            if let Some(resolved) =
+                resolve_named_links(page, destinations, page_count, &self.resources)?
+            {
+                *page = Arc::new(resolved);
+            }
+        }
+
+        let updated_pages: Vec<u32> = (0u32..)
+            .zip(&pages)
+            .filter(|(index, page)| {
+                self.last_pages
+                    .get(*index as usize)
+                    .is_none_or(|last| last.pdf_hash != page.pdf_hash)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        if viewport_page.is_none() || pages.len() >= self.last_pages.len() {
+            self.last_pages.clone_from(&pages);
+        } else {
+            self.last_pages[..pages.len()].clone_from_slice(&pages);
+        }
+
+        let has_error = self
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.severity == Severity::Error);
+        let built = pages.len() as u64;
+        let missed = updated_pages.len() as u64;
+        let mut metrics = CompileMetrics {
+            cache_hits: built.saturating_sub(missed),
+            cache_misses: missed,
+            passes: 1,
+            pages_built: u32::try_from(built).unwrap_or(u32::MAX),
+            ..CompileMetrics::default()
+        };
+        metrics.finalize_hit_rate();
+        Ok(CompileOutput {
+            document: DocumentScene {
+                resources: self.resources.clone(),
+                pages: updated_pages
+                    .iter()
+                    .filter_map(|&index| pages.get(index as usize))
+                    .map(|page| (**page).clone())
+                    .collect(),
+            },
+            updated_pages,
+            resources: Arc::new(self.resources.clone()),
+            font_data: self.embeddable_fonts(),
+            image_data: self.asset_resolver.image_data().clone(),
+            diagnostics: self.diagnostics.clone(),
+            converged: self.finished && !has_error,
+            metrics,
+            pages,
+        })
+    }
+
+    fn embeddable_fonts(&self) -> BTreeMap<hlx_scene::ContentHash, Arc<[u8]>> {
+        let data = self.asset_resolver.font_data();
+        self.resources
+            .fonts()
+            .filter_map(|font| {
+                let bytes = data.get(&font.content_hash)?;
+                Some((font.content_hash, Arc::clone(bytes)))
+            })
+            .collect()
+    }
+}
+
+impl CompilerBackend for StreamedTexBackend {
+    fn open_root(&mut self, root_file: FileId, vfs: &Vfs) -> Result<(), BackendError> {
+        self.root_file = Some(root_file);
+        self.spans
+            .ensure_indexed(root_file, vfs)
+            .map_err(TexBridgeError::into_backend_error)
+    }
+
+    fn notify_vfs_change(&mut self, _changed_files: &[FileId], _vfs: &Vfs) {
+        // The host tells the engine about changes, and spans are indexed by content.
+    }
+
+    fn compile_viewport(
+        &mut self,
+        vfs: &Vfs,
+        viewport_page: u32,
+        cancel: &CancelToken,
+    ) -> Result<CompileOutput, BackendError> {
+        self.output(vfs, Some(viewport_page), cancel)
+            .map_err(TexBridgeError::into_backend_error)
+    }
+
+    fn converge_background(
+        &mut self,
+        vfs: &Vfs,
+        cancel: &CancelToken,
+    ) -> Result<CompileOutput, BackendError> {
+        self.output(vfs, None, cancel)
+            .map_err(TexBridgeError::into_backend_error)
+    }
+
+    fn has_pending_work(&self) -> bool {
+        !self.stream.events().is_empty()
+    }
+
+    fn span_table(&self, file_id: FileId) -> Option<SpanTable> {
+        self.spans.span_table(file_id)
+    }
+
+    fn line_index(&self, file_id: FileId) -> Option<LineIndex> {
+        self.spans.line_index(file_id)
+    }
+}
+
+fn new_readers(config: &TexBridgeConfig) -> Readers {
+    Readers {
+        page_count: 0,
+        xdv: XdvTranslator::new(config.default_page_size, config.page_origin_pt),
+        synctex: SyncTexStream::new(),
+    }
+}
