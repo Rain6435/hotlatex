@@ -17,6 +17,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeSet;
+
 use hlx_scene::{
     Color, FillRule, FillStyle, GroupItem, ImageItem, ItemId, LineCap, LineJoin, LinkAnnotation,
     LinkTarget, MAX_GROUP_DEPTH, PathCmd, PathItem, Point, Rect, SceneError, SceneItem, SceneKind,
@@ -29,6 +31,7 @@ use crate::pdf_objects::{
     split_reference, write_entries,
 };
 use crate::specials::{dim_option, parse_transform_options, rgb_floats_to_color};
+use crate::unsupported;
 
 /// Maximum depth of the graphics-state, colour and coordinate stacks.
 pub(crate) const MAX_STACK_DEPTH: usize = 128;
@@ -161,6 +164,8 @@ pub(crate) struct PageGraphics {
     link: Option<ActiveLink>,
     next_item_seq: u64,
     warnings: Vec<XdvWarning>,
+    /// Messages of [`Self::warn_once`] so far.
+    reported: BTreeSet<String>,
     objects: PdfObjects,
     /// Resources of the page or form.
     pdf_resources: Entries,
@@ -200,6 +205,7 @@ impl PageGraphics {
             link: None,
             next_item_seq: 1,
             warnings: Vec::new(),
+            reported: BTreeSet::new(),
             objects: PdfObjects::default(),
             pdf_resources: Entries::new(),
             form: None,
@@ -212,6 +218,7 @@ impl PageGraphics {
         let warnings = std::mem::take(&mut self.warnings);
         let colors = std::mem::take(&mut self.colors);
         let objects = std::mem::take(&mut self.objects);
+        let reported = std::mem::take(&mut self.reported);
         // Unlike PDF, `xdvipdfmx` applies `pdf:put @resources` to all pages that follow.
         let pdf_resources = std::mem::take(&mut self.pdf_resources);
         let origin = Point {
@@ -226,6 +233,7 @@ impl PageGraphics {
             coords: vec![origin],
             next_item_seq,
             warnings,
+            reported,
             objects,
             pdf_resources,
             ..Self::new()
@@ -291,6 +299,13 @@ impl PageGraphics {
         };
         if !self.warnings.contains(&warning) {
             self.warnings.push(warning);
+        }
+    }
+
+    /// Records a warning once per document and message.
+    pub(crate) fn warn_once(&mut self, message: String) {
+        if self.reported.insert(message.clone()) {
+            self.warn(message);
         }
     }
 
@@ -667,10 +682,14 @@ impl PageGraphics {
         match command {
             "obj" | "object" => self.objects.define(args),
             "put" => {
-                if let Some((name, entries)) = self.objects.put(args)
-                    && name == "resources"
-                {
-                    merge_entries(&mut self.pdf_resources, entries);
+                if let Some((name, entries)) = self.objects.put(args) {
+                    if name == "resources" {
+                        merge_entries(&mut self.pdf_resources, entries);
+                    } else {
+                        for message in unsupported::put_into(&name, &entries) {
+                            self.warn_once(message);
+                        }
+                    }
                 }
             }
             "stream" => self.objects.define_stream(args),
@@ -716,6 +735,7 @@ impl PageGraphics {
             colors: self.colors.last().copied().into_iter().collect(),
             next_item_seq: self.next_item_seq,
             objects: std::mem::take(&mut self.objects),
+            reported: std::mem::take(&mut self.reported),
             ..Self::new()
         };
         let outer = std::mem::replace(self, inner);
@@ -737,6 +757,7 @@ impl PageGraphics {
         let items = self.close_all();
         let inner = std::mem::replace(self, form.outer);
         self.objects = inner.objects;
+        self.reported = inner.reported;
         self.next_item_seq = inner.next_item_seq;
         for warning in inner.warnings {
             self.warn(warning.message);

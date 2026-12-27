@@ -953,7 +953,7 @@ fn real_tikz_and_hyperref_output_lowers_cleanly() {
     vfs.mount_file("fig.pdf", REAL_FIGURE.to_vec()).unwrap();
     let mut translated = translate(REAL_XDV, Some(&vfs));
     assert_eq!(translated.pages.len(), 2);
-    assert_eq!(translated.warnings(), Vec::<&str>::new());
+    assert_eq!(translated.warnings(), ["PDF bookmarks are not written yet"]);
 
     let page = &translated.pages[0];
     // XeTeX writes glyph arrays without source text here, so runs are identified by length.
@@ -1079,4 +1079,81 @@ fn smooth_pgfplots_surfaces_are_drawn() {
         .filter(|pixel| pixel[0].abs_diff(pixel[2]) > 100)
         .count();
     assert!(colored > 500, "{colored} coloured pixels");
+}
+
+/// Whatever is left out and matters to a reader is reported, once per document.
+#[test]
+fn left_out_specials_and_annotations_are_reported_once() {
+    let specials = [
+        "pdf:ann @text1 width 80bp height 12bp << /Subtype/Widget/FT/Tx >>",
+        "pdf:ann width 12bp height 12bp <</Type/Annot/Subtype/Widget/A<</S/URI/URI(x)>>>>",
+        "pdf:put @catalog <</AcroForm @aform /PageMode /UseNone>>",
+        "pdf:annot width 1in height 1in << /Subtype /Text /Contents (note) >>",
+        "pdf:ann width 1in height 1in << /Subtype /FileAttachment >>",
+        "pdf:bann<</Type/Annot/Subtype/Link/A<</F(x.txt)/S/Launch>>>>",
+        "pdf:eann",
+        "pdf:out 1 <</Title(One)/A<</S/GoTo/D(section.1)>>>>",
+        "pdf:outline 1 <</Title(Two)>>",
+        "pdf:docinfo<</Title(\\376\\377\\000T)/Author()>>",
+        "pdf:put @thispage <</Rotate 90>>",
+        "pdf:put @catalog <</PageLabels<</Nums[]>>/OCProperties<<>>>>",
+        "background cmyk 0 0 0.2 0",
+        "ps: 1 0 0 setrgbcolor",
+        "PSfile=figure.eps llx=0",
+        "html:<a href=\"x\">",
+        "landscape",
+        "pn 8",
+        "x:renderingmode 1",
+        "pdf:frobnicate 1",
+        "frobnicate:now 2",
+    ];
+    let translated = translate_specials(&[&specials, &specials]);
+    let warnings = translated.translator.warnings();
+    assert!(warnings.iter().all(|warning| warning.page_index == 0));
+    assert_eq!(
+        translated.warnings(),
+        [
+            "form fields are not supported yet",
+            "PDF comments and notes are not supported yet",
+            "attached files are not embedded",
+            "links that open other files or run actions are not clickable",
+            "PDF bookmarks are not written yet",
+            "the PDF title, author and other document information are not written yet",
+            "page rotation, as from pdflscape, is not applied",
+            "PDF page labels are not written; viewers number the pages from 1",
+            "PDF layers are not supported; all layers are always shown",
+            "page background colours are not drawn yet",
+            "PostScript specials, as used by PSTricks, are not supported",
+            "links of hyperref's `hypertex` driver are not supported",
+            "the `landscape` special is not supported; the page is not turned",
+            "emTeX and tpic line drawing specials, as used by eepic, are not drawn",
+            "ignored the unsupported special `x:renderingmode`",
+            "ignored the unsupported special `pdf:frobnicate`",
+            "ignored the unsupported special `frobnicate:`",
+        ]
+    );
+}
+
+#[test]
+fn specials_without_a_visible_effect_are_not_reported() {
+    let translated = translate_specials(&[&[
+        "src:12 main.tex",
+        "dvipdfmx:config C 0x0010",
+        "pdf:docview<</OpenAction[@page1/FitH]/PageMode/UseOutlines>>",
+        "pdf:docinfo<</Title(\\376\\377)/Subject()/Creator(LaTeX)/Keywords()>>",
+        "pdf:majorversion 1",
+        "pdf:minorversion 5",
+        "pdf:mapline ptmr8r Times-Roman <ptmr8a.pfb",
+        "pdf:tounicode UTF8-UCS2",
+        "pdf:obj @a []",
+        "pdf:put @a 1",
+        "pdf:close @a",
+        "pdf:names /Dests [(a) @a]",
+        "pdf:put @catalog <</PageMode/UseOutlines/Lang(en)>>",
+        "background gray 1",
+        "pdf:put @thispage <</Trans<</S/R>>>>",
+        "x:fontmapline x y",
+        "pdf:ann width 1in height 1in <</Subtype/Link/A<</S/URI/URI(http://x.example)>>>>",
+    ]]);
+    assert_eq!(translated.warnings(), Vec::<&str>::new());
 }

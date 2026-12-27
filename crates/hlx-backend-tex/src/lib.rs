@@ -33,6 +33,7 @@ mod synctex;
 pub mod texpresso;
 #[cfg(unix)]
 pub mod unix_ipc;
+mod unsupported;
 mod xdv;
 
 pub use crate::asset_resolver::{AssetTier, LsRDatabase, ResolvedAsset, TexAssetResolver};

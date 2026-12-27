@@ -335,8 +335,20 @@ pub(crate) fn parse_link_target(dict: &str) -> Option<LinkTarget> {
         .map(LinkTarget::NamedDest)
 }
 
+/// Returns the name, without its slash, that directly follows the name `/key`.
+pub(crate) fn name_value<'a>(dict: &'a str, key: &str) -> Option<&'a str> {
+    name_positions(dict, key).find_map(|end| {
+        let value = dict.get(end..)?.trim_start().strip_prefix('/')?;
+        let length = value
+            .bytes()
+            .position(|b| is_space(b) || is_delimiter(b))
+            .unwrap_or(value.len());
+        value.get(..length)
+    })
+}
+
 /// Returns the string that directly follows the name `/key`.
-fn string_value(dict: &str, key: &str) -> Option<String> {
+pub(crate) fn string_value(dict: &str, key: &str) -> Option<String> {
     name_positions(dict, key).find_map(|end| read_string(dict.get(end..)?))
 }
 

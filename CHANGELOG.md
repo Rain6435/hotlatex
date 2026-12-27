@@ -30,6 +30,7 @@
 
 - Draws gradients, patterns, soft masks and transparency.
 - Draws smooth `pgfplots` surfaces (`shader=interp`), which were missing.
+- Warns once when a document uses something that is not written yet, such as form fields, comments, bookmarks, document information, page background colours, page rotation or PostScript specials. These were left out without a word.
 
 ## v0.2.0
 
@@ -73,6 +74,7 @@ TeX backend:
 - It doesn't run on Windows or in the browser.
 - Tests against a real TeX worker run by hand, not in CI.
 - The frames that `hyperref` draws around links are missing.
+- Bookmarks, the PDF title and author, page labels, form fields, comments, attached files, page background colours, page rotation and PostScript specials are left out, with a warning.
 - Artificial slant, stretch and bold on OpenType fonts are not drawn; they give a warning.
 - PDFs in a live session embed whole fonts, so a document with a large Chinese font can reach about 32 MB.
 - Biber is slow to start: a small `biblatex` document took about 2.4 s to compile the first time.
