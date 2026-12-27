@@ -37,6 +37,8 @@ pub enum DiagnosticCode {
     InvalidUtf8,
     /// Non-fatal layout warning.
     LayoutWarning,
+    /// Overfull vertical box warning (e.g., float exceeding column/page height).
+    OverfullVBox,
 }
 
 /// Compiler-grade diagnostic linking an issue back to its source span and line/column.
@@ -284,6 +286,17 @@ const KNOWN_COMMANDS: &[&str] = &[
     "tilde",
     "to",
     "underbrace",
+    "balance",
+    "bottomrule",
+    "cline",
+    "columnsep",
+    "midrule",
+    "multicolumn",
+    "onecolumn",
+    "rule",
+    "setlength",
+    "toprule",
+    "twocolumn",
 ];
 
 /// Returns a spelling suggestion (e.g., `"did you mean \\textbf?"`) if `name` is within

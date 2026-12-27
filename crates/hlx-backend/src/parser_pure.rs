@@ -501,6 +501,7 @@ fn diag_code_key(code: DiagnosticCode) -> u8 {
         DiagnosticCode::UndefinedReference => 8,
         DiagnosticCode::InvalidUtf8 => 9,
         DiagnosticCode::LayoutWarning => 10,
+        DiagnosticCode::OverfullVBox => 11,
     }
 }
 
@@ -1629,8 +1630,28 @@ impl<'a> ParserCursor<'a> {
                     }
                 }
             }
-            "\\maketitle" | "\\tableofcontents" => {}
-            "\\newpage" | "\\clearpage" | "\\pagebreak" => {
+            "\\setlength" => {
+                self.skip_inline_ws();
+                if self.peek_byte() == Some(b'{') {
+                    let (cg, _) = self.parse_curly_group(enclosing_envs, true);
+                    children.push(cg);
+                } else if self.peek_byte() == Some(b'\\') {
+                    let len = command_token_len(self.rest());
+                    children.push(CstNode::leaf(
+                        CstNodeKind::Command,
+                        self.pos,
+                        self.pos + len,
+                    ));
+                    self.pos += len;
+                }
+                self.skip_inline_ws();
+                if self.peek_byte() == Some(b'{') {
+                    let (cg, _) = self.parse_curly_group(enclosing_envs, true);
+                    children.push(cg);
+                }
+            }
+            "\\maketitle" | "\\tableofcontents" | "\\onecolumn" | "\\balance" => {}
+            "\\newpage" | "\\clearpage" | "\\pagebreak" | "\\twocolumn" => {
                 self.skip_inline_ws();
                 if let Some(bg) = self.try_parse_bracket_group(enclosing_envs) {
                     children.push(bg);
@@ -2219,6 +2240,7 @@ fn is_preamble_command(cmd: &str) -> bool {
             | "\\definecolor"
             | "\\def"
             | "\\let"
+            | "\\setlength"
     )
 }
 
@@ -2234,6 +2256,9 @@ fn is_standalone_command(cmd: &str) -> bool {
             | "\\include"
             | "\\bibliography"
             | "\\printbibliography"
+            | "\\twocolumn"
+            | "\\onecolumn"
+            | "\\balance"
     )
 }
 

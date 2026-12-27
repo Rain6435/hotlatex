@@ -3,14 +3,15 @@ use std::sync::Arc;
 
 use comemo::Tracked;
 use hlx_scene::{
-    Color, FontId, GlyphRun, ImageItem, ItemId, LinkAnnotation, LinkTarget, PathCmd, PathItem,
-    Point, PositionedGlyph, Rect, SceneItem, SceneKind, StrokeStyle, StructTag, Transform2D,
+    Color, FillRule, FillStyle, FontId, GlyphRun, ImageItem, ItemId, LinkAnnotation, LinkTarget,
+    PathCmd, PathItem, Point, PositionedGlyph, Rect, SceneItem, SceneKind, StrokeStyle, StructTag,
+    Transform2D,
 };
 use hlx_span::SpanId;
 
 use crate::eval::{
-    CiteKind, ColAlign, DisplayMathKind, DisplayMathRow, DocBlock, HashedParagraph, InlineAtom,
-    ResolvedFigureImage, TableRow, TextStyle,
+    CiteKind, DisplayMathKind, DisplayMathRow, DocBlock, FloatKind, HashedParagraph, InlineAtom,
+    ResolvedFigureImage, TableCell, TableColAlign, TableRow, TableRuleKind, TextStyle,
 };
 use crate::font::{FontSlot, shape_text_run};
 use crate::math::{
@@ -65,6 +66,8 @@ pub(crate) enum StructKindKey {
     Heading(u8),
     ListItem,
     FigureCaption,
+    FigureBody,
+    TableCell,
 }
 
 impl StructKindKey {
@@ -74,6 +77,10 @@ impl StructKindKey {
             Self::Heading(l) => StructTag::Heading(l.max(1)),
             Self::ListItem => StructTag::ListItem,
             Self::FigureCaption => StructTag::Paragraph,
+            Self::FigureBody => StructTag::Figure {
+                alt_text: "Figure".to_owned(),
+            },
+            Self::TableCell => StructTag::Table,
         }
     }
 }
@@ -177,7 +184,8 @@ impl Hash for HashedVerbatim {
 pub(crate) struct HashedTable {
     pub(crate) span_id: SpanId,
     pub(crate) content_hash: [u8; 32],
-    pub(crate) col_specs: Vec<ColAlign>,
+    pub(crate) col_specs: Vec<TableColAlign>,
+    pub(crate) vrules: Vec<u8>,
     pub(crate) rows: Arc<Vec<TableRow>>,
 }
 
@@ -869,8 +877,59 @@ pub(crate) fn layout_paragraph_memo(
                     content_hash: fn_hash,
                 });
             }
+            InlineAtom::Rule {
+                width,
+                height,
+                color,
+                span,
+            } => {
+                let w = width.resolve(max_w).min(max_w);
+                let h = height.resolve(max_w).max(0.4);
+                let col = Color::rgba8(color[0], color[1], color[2], color[3]);
+                let rect = Rect {
+                    x: 0.0,
+                    y: -h,
+                    width: w,
+                    height: h,
+                };
+                let item = SceneItem {
+                    id: ItemId::from_span(*span, occ),
+                    bbox: rect,
+                    span: *span,
+                    struct_tag: Some(style.struct_kind.to_struct_tag()),
+                    kind: SceneKind::Path(PathItem {
+                        commands: vec![
+                            PathCmd::MoveTo(Point { x: 0.0, y: -h }),
+                            PathCmd::LineTo(Point { x: w, y: -h }),
+                            PathCmd::LineTo(Point { x: w, y: 0.0 }),
+                            PathCmd::LineTo(Point { x: 0.0, y: 0.0 }),
+                            PathCmd::Close,
+                        ],
+                        fill: Some(FillStyle {
+                            color: col,
+                            rule: FillRule::NonZero,
+                        }),
+                        stroke: None,
+                    }),
+                };
+                occ = occ.saturating_add(1);
+                tokens.push(KpToken::InlineBox {
+                    width: w,
+                    items: vec![item],
+                    ascent: h,
+                    descent: 0.0,
+                });
+            }
             InlineAtom::LineBreak => {
                 tokens.push(KpToken::ForcedBreak);
+            }
+        }
+    }
+
+    if style.struct_kind == StructKindKey::TableCell {
+        for tok in &mut tokens {
+            if let KpToken::Glue { shrink, .. } = tok {
+                *shrink = 0.0;
             }
         }
     }
@@ -886,6 +945,8 @@ pub(crate) fn layout_paragraph_memo(
         StructKindKey::Heading(_) => (8.0, 3.0, true, true),
         StructKindKey::ListItem => (1.5, 2.5, false, false),
         StructKindKey::FigureCaption => (4.0, 8.0, true, false),
+        StructKindKey::FigureBody => (4.0, 4.0, true, true),
+        StructKindKey::TableCell => (0.0, 0.0, false, false),
         StructKindKey::Paragraph => (0.0, 6.0, false, false),
     };
 
@@ -1301,7 +1362,8 @@ pub(crate) fn layout_verbatim_memo(
     })
 }
 
-/// Memoized `tabular` layout with `l`/`c`/`r` column alignment and `\hline` rules.
+/// Memoized `tabular` layout supporting `l`/`c`/`r`/`p{dim}`, `|`, `\multicolumn`, `\hline`,
+/// `\cline`, and `booktabs` (`\toprule`, `\midrule`, `\bottomrule`).
 #[comemo::memoize]
 pub(crate) fn layout_table_memo(
     block: HashedTable,
@@ -1311,44 +1373,130 @@ pub(crate) fn layout_table_memo(
 ) -> Arc<LaidOutBlock> {
     record_memo_miss();
 
-    let max_w = max_width.to_pt();
+    let max_w = max_width.to_pt().max(36.0);
     let num_cols = block.col_specs.len().max(1);
     let size_pt = ((style.base_size_dp as f32) / 10.0 * 0.94).max(6.5);
-    let cell_pad_x = 8.0f64;
-    let row_h = f64::from(size_pt) * 1.55;
+    let cell_pad_x = 6.0f64;
+    let row_pad_y = 2.0f64;
+    let min_row_h = f64::from(size_pt) * 1.45;
     let mut occ = 0u32;
+    let mut unresolved_refs = Vec::new();
 
-    // First pass: measure column natural widths.
-    type TableCellRender = (String, f64, FontId, Color, SpanId);
-    let mut col_widths = vec![24.0f64; num_cols];
-    let mut rendered_rows: Vec<(bool, Vec<TableCellRender>)> = Vec::new();
+    let cell_style = ParagraphStyleKey {
+        base_size_dp: (size_pt * 10.0).round().max(40.0) as u32,
+        line_height: PtQuant::from_pt(f64::from(size_pt) * 1.32),
+        indent: PtQuant::from_pt(0.0),
+        hanging_indent: PtQuant::from_pt(0.0),
+        centered: false,
+        struct_kind: StructKindKey::TableCell,
+        ..style
+    };
 
-    for row in block.rows.iter() {
-        match row {
-            TableRow::HLine => rendered_rows.push((true, Vec::new())),
-            TableRow::Cells(cells) => {
-                let mut r_cells = Vec::new();
-                for (c_idx, atoms) in cells.iter().enumerate() {
-                    if c_idx >= num_cols {
-                        break;
-                    }
-                    let txt = collect_simple_text(atoms);
-                    let font_id = atoms.first().map_or(style.regular_font, |a| match a {
-                        InlineAtom::Text { style: ts, .. } => style.font_for_slot(ts.font_slot()),
-                        _ => style.regular_font,
-                    });
-                    let bytes = world.font_bytes(font_id);
-                    let w = shape_advance(bytes.as_ref().map(|b| b.as_slice()), size_pt, &txt);
-                    col_widths[c_idx] = col_widths[c_idx].max(w + 2.0 * cell_pad_x);
-                    let col = Color::BLACK;
-                    let sp = atoms.first().map_or(block.span_id, |a| match a {
-                        InlineAtom::Text { span, .. } => *span,
-                        _ => block.span_id,
-                    });
-                    r_cells.push((txt, w, font_id, col, sp));
-                }
-                rendered_rows.push((false, r_cells));
+    let make_cell_para = |row_idx: usize, col_idx: usize, cell: &TableCell| -> HashedParagraph {
+        let mut h = blake3::Hasher::new();
+        h.update(&block.content_hash);
+        h.update(&(row_idx as u32).to_le_bytes());
+        h.update(&(col_idx as u32).to_le_bytes());
+        h.update(&(cell.atoms.len() as u32).to_le_bytes());
+        HashedParagraph {
+            span_id: block.span_id,
+            content_hash: *h.finalize().as_bytes(),
+            atoms: Arc::new(cell.atoms.clone()),
+            labels: Arc::new(Vec::new()),
+        }
+    };
+
+    let measure_natural_width = |laid: &LaidOutBlock| -> f64 {
+        laid.lines
+            .iter()
+            .map(|l| {
+                l.items
+                    .iter()
+                    .map(|it| it.bbox.max_x())
+                    .fold(0.0f64, f64::max)
+            })
+            .fold(0.0f64, f64::max)
+    };
+
+    // Pass 1: initialize column widths from p{dim} specs and single-column cells.
+    let mut col_widths = vec![16.0f64; num_cols];
+    for (c_idx, spec) in block.col_specs.iter().enumerate() {
+        if let TableColAlign::Paragraph { width } = spec {
+            col_widths[c_idx] = width.resolve(max_w) + 2.0 * cell_pad_x;
+        }
+    }
+
+    for (r_idx, row) in block.rows.iter().enumerate() {
+        let TableRow::Cells(cells) = row else {
+            continue;
+        };
+        let mut c_idx = 0usize;
+        for cell in cells {
+            if c_idx >= num_cols {
+                break;
             }
+            let span = cell.span_cols.max(1).min(num_cols - c_idx);
+            let eff_align = cell.override_align.unwrap_or_else(|| {
+                block
+                    .col_specs
+                    .get(c_idx)
+                    .copied()
+                    .unwrap_or(TableColAlign::Left)
+            });
+            if span == 1 && !matches!(eff_align, TableColAlign::Paragraph { .. }) {
+                let para = make_cell_para(r_idx, c_idx, cell);
+                let laid = layout_paragraph_memo(
+                    para,
+                    PtQuant::from_pt(10_000.0),
+                    cell_style,
+                    None,
+                    world,
+                );
+                let nat_w = measure_natural_width(&laid);
+                col_widths[c_idx] = col_widths[c_idx].max(nat_w + 2.0 * cell_pad_x);
+            }
+            c_idx += span;
+        }
+    }
+
+    // Pass 2: expand spanned columns if \multicolumn content needs more width.
+    for (r_idx, row) in block.rows.iter().enumerate() {
+        let TableRow::Cells(cells) = row else {
+            continue;
+        };
+        let mut c_idx = 0usize;
+        for cell in cells {
+            if c_idx >= num_cols {
+                break;
+            }
+            let span = cell.span_cols.max(1).min(num_cols - c_idx);
+            if span > 1 {
+                let end_c = (c_idx + span).min(num_cols);
+                let spanned_w: f64 = col_widths[c_idx..end_c].iter().sum();
+                let needed = match cell.override_align {
+                    Some(TableColAlign::Paragraph { width }) => {
+                        width.resolve(max_w) + 2.0 * cell_pad_x
+                    }
+                    _ => {
+                        let para = make_cell_para(r_idx, c_idx, cell);
+                        let laid = layout_paragraph_memo(
+                            para,
+                            PtQuant::from_pt(10_000.0),
+                            cell_style,
+                            None,
+                            world,
+                        );
+                        measure_natural_width(&laid) + 2.0 * cell_pad_x
+                    }
+                };
+                if needed > spanned_w {
+                    let extra = (needed - spanned_w) / (span as f64);
+                    for cw in &mut col_widths[c_idx..end_c] {
+                        *cw += extra;
+                    }
+                }
+            }
+            c_idx += span;
         }
     }
 
@@ -1362,83 +1510,228 @@ pub(crate) fn layout_table_memo(
     let table_w: f64 = col_widths.iter().sum();
     let table_x = ((max_w - table_w) * 0.5).max(0.0);
 
+    let mut col_x = Vec::with_capacity(num_cols + 1);
+    let mut acc_x = table_x;
+    col_x.push(acc_x);
+    for &cw in &col_widths {
+        acc_x += cw;
+        col_x.push(acc_x);
+    }
+
     let mut lines = Vec::new();
-    for (is_hline, cells) in rendered_rows {
-        if is_hline {
-            let mut items = Vec::new();
-            if let Ok(stroke) = StrokeStyle::solid(Color::BLACK, 0.6) {
-                items.push(SceneItem {
-                    id: ItemId::from_span(block.span_id, occ),
-                    bbox: Rect {
-                        x: table_x,
-                        y: 0.0,
-                        width: table_w,
-                        height: 0.6,
-                    },
-                    span: block.span_id,
-                    struct_tag: Some(StructTag::Table),
-                    kind: SceneKind::Path(PathItem {
-                        commands: vec![
-                            PathCmd::MoveTo(Point { x: table_x, y: 0.3 }),
-                            PathCmd::LineTo(Point {
-                                x: table_x + table_w,
-                                y: 0.3,
-                            }),
-                        ],
-                        fill: None,
-                        stroke: Some(stroke),
-                    }),
+    for (r_idx, row) in block.rows.iter().enumerate() {
+        match row {
+            TableRow::Rule(rule_kind) => {
+                let (x0, x1, thickness, stroke_y, line_h, tag_byte) = match *rule_kind {
+                    TableRuleKind::HLine => (table_x, table_x + table_w, 0.6, 1.0, 2.0, 0x11u8),
+                    TableRuleKind::TopRule => (table_x, table_x + table_w, 0.8, 2.4, 5.8, 0x12u8),
+                    TableRuleKind::MidRule => (table_x, table_x + table_w, 0.5, 2.75, 5.5, 0x13u8),
+                    TableRuleKind::BottomRule => {
+                        (table_x, table_x + table_w, 0.8, 3.4, 5.8, 0x14u8)
+                    }
+                    TableRuleKind::CLine { start_col, end_col } => {
+                        let c0 = start_col.saturating_sub(1).min(num_cols.saturating_sub(1));
+                        let c1 = end_col.min(num_cols).max(c0 + 1);
+                        (col_x[c0], col_x[c1], 0.5, 1.5, 3.0, 0x15u8)
+                    }
+                };
+                let mut items = Vec::new();
+                if x1 > x0
+                    && let Ok(stroke) = StrokeStyle::solid(Color::BLACK, thickness)
+                {
+                    items.push(SceneItem {
+                        id: ItemId::from_span(block.span_id, occ),
+                        bbox: Rect {
+                            x: x0,
+                            y: (stroke_y - thickness * 0.5).max(0.0),
+                            width: x1 - x0,
+                            height: thickness,
+                        },
+                        span: block.span_id,
+                        struct_tag: Some(StructTag::Table),
+                        kind: SceneKind::Path(PathItem {
+                            commands: vec![
+                                PathCmd::MoveTo(Point { x: x0, y: stroke_y }),
+                                PathCmd::LineTo(Point { x: x1, y: stroke_y }),
+                            ],
+                            fill: None,
+                            stroke: Some(stroke),
+                        }),
+                    });
+                    occ = occ.saturating_add(1);
+                }
+                let mut rh = blake3::Hasher::new();
+                rh.update(&[tag_byte]);
+                rh.update(&PtQuant::from_pt(x0).into_raw().to_le_bytes());
+                rh.update(&PtQuant::from_pt(x1).into_raw().to_le_bytes());
+                lines.push(LaidOutLine {
+                    items,
+                    height: line_h,
+                    content_hash: *rh.finalize().as_bytes(),
                 });
-                occ = occ.saturating_add(1);
             }
-            lines.push(LaidOutLine {
-                items,
-                height: 2.0,
-                content_hash: [0x11; 32],
-            });
-            continue;
-        }
+            TableRow::Cells(cells) => {
+                let mut row_vrules = if block.vrules.len() == num_cols + 1 {
+                    block.vrules.clone()
+                } else {
+                    vec![0u8; num_cols + 1]
+                };
 
-        let mut items = Vec::new();
-        let mut cx = table_x;
-        let baseline = f64::from(size_pt) * 1.05;
-        let mut row_hasher = blake3::Hasher::new();
+                struct LaidCell {
+                    cell_left: f64,
+                    cell_w: f64,
+                    align: TableColAlign,
+                    laid: Arc<LaidOutBlock>,
+                }
 
-        for (c_idx, (txt, text_w, font_id, color, sp)) in cells.into_iter().enumerate() {
-            let cw = col_widths.get(c_idx).copied().unwrap_or(24.0);
-            let align = block
-                .col_specs
-                .get(c_idx)
-                .copied()
-                .unwrap_or(ColAlign::Left);
-            let tx = match align {
-                ColAlign::Left => cx + cell_pad_x,
-                ColAlign::Center => cx + (cw - text_w) * 0.5,
-                ColAlign::Right => cx + cw - text_w - cell_pad_x,
-            };
-            let bytes = world.font_bytes(font_id);
-            if let Some(mut it) = make_glyph_run_item(
-                font_id,
-                bytes.as_ref().map(|b| b.as_slice()),
-                size_pt,
-                color,
-                &txt,
-                sp,
-                StructTag::Table,
-                &mut occ,
-            ) {
-                shift_items(std::slice::from_mut(&mut it), tx, baseline);
-                items.push(it);
+                let mut laid_cells: Vec<LaidCell> = Vec::with_capacity(cells.len());
+                let mut max_cell_h = 0.0f64;
+                let mut c_idx = 0usize;
+
+                for cell in cells {
+                    if c_idx >= num_cols {
+                        break;
+                    }
+                    let span = cell.span_cols.max(1).min(num_cols - c_idx);
+                    let end_c = (c_idx + span).min(num_cols);
+                    let cell_left = col_x[c_idx];
+                    let cell_right = col_x[end_c];
+                    let cell_w = cell_right - cell_left;
+
+                    if span > 1 {
+                        for vr in &mut row_vrules[(c_idx + 1)..end_c] {
+                            *vr = 0;
+                        }
+                    }
+                    if let Some(lv) = cell.left_vrule {
+                        row_vrules[c_idx] = lv;
+                    }
+                    if let Some(rv) = cell.right_vrule {
+                        row_vrules[end_c] = rv;
+                    }
+
+                    let eff_align = cell.override_align.unwrap_or_else(|| {
+                        block
+                            .col_specs
+                            .get(c_idx)
+                            .copied()
+                            .unwrap_or(TableColAlign::Left)
+                    });
+
+                    let wrap_w = match eff_align {
+                        TableColAlign::Paragraph { width } => {
+                            let target = width.resolve(max_w);
+                            (cell_w - 2.0 * cell_pad_x).min(target).max(12.0)
+                        }
+                        _ => 10_000.0,
+                    };
+
+                    let para = make_cell_para(r_idx, c_idx, cell);
+                    let laid = layout_paragraph_memo(
+                        para,
+                        PtQuant::from_pt(wrap_w),
+                        cell_style,
+                        None,
+                        world,
+                    );
+                    unresolved_refs.extend(laid.unresolved_refs.iter().cloned());
+                    let h: f64 = laid.lines.iter().map(|l| l.height).sum();
+                    max_cell_h = max_cell_h.max(h);
+                    laid_cells.push(LaidCell {
+                        cell_left,
+                        cell_w,
+                        align: eff_align,
+                        laid,
+                    });
+                    c_idx += span;
+                }
+
+                let row_h = (max_cell_h + 2.0 * row_pad_y).max(min_row_h);
+                let mut items = Vec::new();
+                let mut row_hasher = blake3::Hasher::new();
+
+                for lc in laid_cells {
+                    let content_h: f64 = lc.laid.lines.iter().map(|l| l.height).sum();
+                    // Vertically center single-line cells nicely; top-align multi-line p{} cells.
+                    let mut cur_y = if lc.laid.lines.len() <= 1 {
+                        ((row_h - content_h) * 0.5).max(row_pad_y)
+                    } else {
+                        row_pad_y
+                    };
+
+                    for line in &lc.laid.lines {
+                        let line_w = line
+                            .items
+                            .iter()
+                            .map(|it| it.bbox.max_x())
+                            .fold(0.0f64, f64::max);
+                        let dx = match lc.align {
+                            TableColAlign::Left | TableColAlign::Paragraph { .. } => {
+                                lc.cell_left + cell_pad_x
+                            }
+                            TableColAlign::Center => {
+                                lc.cell_left + ((lc.cell_w - line_w) * 0.5).max(cell_pad_x * 0.5)
+                            }
+                            TableColAlign::Right => {
+                                lc.cell_left
+                                    + (lc.cell_w - line_w - cell_pad_x).max(cell_pad_x * 0.5)
+                            }
+                        };
+                        let mut line_items = line.items.clone();
+                        shift_items(&mut line_items, dx, cur_y);
+                        for it in &mut line_items {
+                            it.id = ItemId::from_span(it.span, occ);
+                            occ = occ.saturating_add(1);
+                        }
+                        items.extend(line_items);
+                        row_hasher.update(&line.content_hash);
+                        cur_y += line.height;
+                    }
+                }
+
+                // Emit vertical rules `|` for this row.
+                if let Ok(vstroke) = StrokeStyle::solid(Color::BLACK, 0.5) {
+                    for (b_idx, &count) in row_vrules.iter().enumerate() {
+                        if count == 0 {
+                            continue;
+                        }
+                        let Some(&bx) = col_x.get(b_idx) else {
+                            continue;
+                        };
+                        let offsets: &[f64] = if count >= 2 { &[-1.0, 1.0] } else { &[0.0] };
+                        for &off_x in offsets {
+                            let vx = bx + off_x;
+                            items.push(SceneItem {
+                                id: ItemId::from_span(block.span_id, occ),
+                                bbox: Rect {
+                                    x: (vx - 0.25).max(0.0),
+                                    y: 0.0,
+                                    width: 0.5,
+                                    height: row_h,
+                                },
+                                span: block.span_id,
+                                struct_tag: Some(StructTag::Table),
+                                kind: SceneKind::Path(PathItem {
+                                    commands: vec![
+                                        PathCmd::MoveTo(Point { x: vx, y: 0.0 }),
+                                        PathCmd::LineTo(Point { x: vx, y: row_h }),
+                                    ],
+                                    fill: None,
+                                    stroke: Some(vstroke.clone()),
+                                }),
+                            });
+                            occ = occ.saturating_add(1);
+                        }
+                    }
+                }
+
+                lines.push(LaidOutLine {
+                    items,
+                    height: row_h,
+                    content_hash: *row_hasher.finalize().as_bytes(),
+                });
             }
-            row_hasher.update(txt.as_bytes());
-            cx += cw;
         }
-
-        lines.push(LaidOutLine {
-            items,
-            height: row_h,
-            content_hash: *row_hasher.finalize().as_bytes(),
-        });
     }
 
     Arc::new(LaidOutBlock {
@@ -1448,7 +1741,7 @@ pub(crate) fn layout_table_memo(
         keep_together: true,
         keep_with_next: false,
         footnotes: Vec::new(),
-        unresolved_refs: Vec::new(),
+        unresolved_refs,
         is_bib_list_item: false,
     })
 }
@@ -1733,9 +2026,15 @@ pub(crate) fn layout_figure_image(
     span_id: SpanId,
     content_hash: [u8; 32],
     max_width: f64,
+    text_width: f64,
 ) -> Arc<LaidOutBlock> {
     let target_w = if let Some(frac_bp) = img.width_frac_bp {
-        max_width * (f64::from(frac_bp) / 10_000.0)
+        let base_w = if img.width_is_textwidth {
+            text_width
+        } else {
+            max_width
+        };
+        (base_w * (f64::from(frac_bp) / 10_000.0)).min(max_width)
     } else if let Some(wdp) = img.explicit_width_dp {
         (f64::from(wdp) / 10.0).min(max_width)
     } else {
@@ -1792,6 +2091,7 @@ pub(crate) fn layout_figure_image(
 pub(crate) fn layout_doc_block(
     block: &DocBlock,
     max_width: f64,
+    text_width: f64,
     base_style: ParagraphStyleKey,
     toc_entries: &[TocEntry],
     tracked_world: Tracked<dyn EvalWorld + '_>,
@@ -1820,6 +2120,47 @@ pub(crate) fn layout_doc_block(
                 raw_world,
             );
             (vec![b], hits, misses)
+        }
+        DocBlock::Abstract {
+            title_para,
+            body_para,
+        } => {
+            let title_pt = (base_style.base_size_dp as f32 / 10.0) * 1.05;
+            let title_st = ParagraphStyleKey {
+                base_size_dp: (title_pt * 10.0).round() as u32,
+                line_height: PtQuant::from_pt(f64::from(title_pt) * 1.25),
+                centered: true,
+                struct_kind: StructKindKey::Heading(2),
+                ..base_style
+            };
+            let body_pt = (base_style.base_size_dp as f32 / 10.0) * 0.96;
+            let body_st = ParagraphStyleKey {
+                base_size_dp: (body_pt * 10.0).round() as u32,
+                line_height: PtQuant::from_pt(f64::from(body_pt) * 1.25),
+                indent: PtQuant::from_pt(14.0),
+                ..base_style
+            };
+            let mut out = Vec::with_capacity(2);
+            let (tb, m1) = crate::world::measure_memo_call(|| {
+                layout_paragraph_memo(title_para.clone(), mw, title_st, None, tracked_world)
+            });
+            if m1 {
+                misses += 1;
+            } else {
+                hits += 1;
+            }
+            out.push(tb);
+            let body_w = PtQuant::from_pt((max_width - 28.0).max(48.0));
+            let (bb, m2) = crate::world::measure_memo_call(|| {
+                layout_paragraph_memo(body_para.clone(), body_w, body_st, None, tracked_world)
+            });
+            if m2 {
+                misses += 1;
+            } else {
+                hits += 1;
+            }
+            out.push(bb);
+            (out, hits, misses)
         }
         DocBlock::Toc { span_id } => {
             let (b, did_miss) = crate::world::measure_memo_call(|| {
@@ -1969,17 +2310,13 @@ pub(crate) fn layout_doc_block(
             }
             (vec![b], hits, misses)
         }
-        DocBlock::Tabular {
-            col_specs,
-            rows,
-            span_id,
-            content_hash,
-        } => {
+        DocBlock::Tabular(tab) => {
             let ht = HashedTable {
-                span_id: *span_id,
-                content_hash: *content_hash,
-                col_specs: col_specs.clone(),
-                rows: Arc::clone(rows),
+                span_id: tab.span_id,
+                content_hash: tab.content_hash,
+                col_specs: tab.col_specs.clone(),
+                vrules: tab.vrules.clone(),
+                rows: Arc::clone(&tab.rows),
             };
             let (b, did_miss) = crate::world::measure_memo_call(|| {
                 layout_table_memo(ht, mw, base_style, tracked_world)
@@ -1991,18 +2328,12 @@ pub(crate) fn layout_doc_block(
             }
             (vec![b], hits, misses)
         }
-        DocBlock::Figure {
-            image,
-            caption,
-            span_id,
-            content_hash,
-            ..
-        } => {
+        DocBlock::Float(f) => {
             let mut out = Vec::new();
-            if let Some(img) = image {
-                out.push(layout_figure_image(img, *span_id, *content_hash, max_width));
-            }
-            if let Some(cap) = caption {
+            let push_caption = |cap: &HashedParagraph,
+                                out: &mut Vec<Arc<LaidOutBlock>>,
+                                hits: &mut u64,
+                                misses: &mut u64| {
                 let st = ParagraphStyleKey {
                     centered: true,
                     struct_kind: StructKindKey::FigureCaption,
@@ -2012,11 +2343,68 @@ pub(crate) fn layout_doc_block(
                     layout_paragraph_memo(cap.clone(), mw, st, None, tracked_world)
                 });
                 if did_miss {
+                    *misses += 1;
+                } else {
+                    *hits += 1;
+                }
+                out.push(b);
+            };
+
+            if f.caption_above
+                && let Some(cap) = &f.caption
+            {
+                push_caption(cap, &mut out, &mut hits, &mut misses);
+            }
+            if let Some(img) = &f.image {
+                out.push(layout_figure_image(
+                    img,
+                    f.span_id,
+                    f.content_hash,
+                    max_width,
+                    text_width,
+                ));
+            }
+            if let Some(tab) = &f.tabular {
+                let ht = HashedTable {
+                    span_id: tab.span_id,
+                    content_hash: tab.content_hash,
+                    col_specs: tab.col_specs.clone(),
+                    vrules: tab.vrules.clone(),
+                    rows: Arc::clone(&tab.rows),
+                };
+                let (b, did_miss) = crate::world::measure_memo_call(|| {
+                    layout_table_memo(ht, mw, base_style, tracked_world)
+                });
+                if did_miss {
                     misses += 1;
                 } else {
                     hits += 1;
                 }
                 out.push(b);
+            }
+            if let Some(bp) = &f.body_para {
+                let st = ParagraphStyleKey {
+                    centered: true,
+                    struct_kind: match f.kind {
+                        FloatKind::Figure => StructKindKey::FigureBody,
+                        FloatKind::Table => StructKindKey::TableCell,
+                    },
+                    ..base_style
+                };
+                let (b, did_miss) = crate::world::measure_memo_call(|| {
+                    layout_paragraph_memo(bp.clone(), mw, st, None, tracked_world)
+                });
+                if did_miss {
+                    misses += 1;
+                } else {
+                    hits += 1;
+                }
+                out.push(b);
+            }
+            if !f.caption_above
+                && let Some(cap) = &f.caption
+            {
+                push_caption(cap, &mut out, &mut hits, &mut misses);
             }
             (out, hits, misses)
         }
@@ -2095,7 +2483,10 @@ pub(crate) fn layout_doc_block(
             }
             (out, hits, misses)
         }
-        DocBlock::PageBreak => (Vec::new(), hits, misses),
+        DocBlock::SetColumns { .. }
+        | DocBlock::SetColumnSep(_)
+        | DocBlock::Balance
+        | DocBlock::PageBreak { .. } => (Vec::new(), hits, misses),
     }
 }
 
@@ -2420,6 +2811,17 @@ fn emit_lines_from_breaks(
                                         lh.update(uri.as_bytes());
                                     }
                                 }
+                            }
+                            SceneKind::Path(_) => {
+                                lh.update(b"PATH");
+                                lh.update(
+                                    &PtQuant::from_pt(cloned.bbox.width).into_raw().to_le_bytes(),
+                                );
+                                lh.update(
+                                    &PtQuant::from_pt(cloned.bbox.height)
+                                        .into_raw()
+                                        .to_le_bytes(),
+                                );
                             }
                             _ => {}
                         }

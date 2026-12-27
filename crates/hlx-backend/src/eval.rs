@@ -53,6 +53,9 @@ const KNOWN_PACKAGES: &[&str] = &[
     "biblatex",
     "lipsum",
     "blindtext",
+    "balance",
+    "stfloats",
+    "dblfloatfix",
 ];
 
 /// Paper, margin, typography, and metadata configuration collected from the preamble.
@@ -65,6 +68,9 @@ pub(crate) struct DocumentConfig {
     pub(crate) margin_bottom: f64,
     pub(crate) base_font_size_pt: f32,
     pub(crate) is_report: bool,
+    pub(crate) two_column: bool,
+    pub(crate) column_sep: f64,
+    pub(crate) balance_columns: bool,
     pub(crate) title: String,
     pub(crate) author: String,
     pub(crate) date: String,
@@ -80,6 +86,9 @@ impl Default for DocumentConfig {
             margin_bottom: 72.0,
             base_font_size_pt: 10.0,
             is_report: false,
+            two_column: false,
+            column_sep: 18.0,
+            balance_columns: false,
             title: String::new(),
             author: String::new(),
             date: String::new(),
@@ -275,6 +284,13 @@ pub(crate) enum InlineAtom {
         atoms: Vec<InlineAtom>,
         span: SpanId,
     },
+    /// Rectangular rule `\rule{width}{height}`.
+    Rule {
+        width: TableDim,
+        height: TableDim,
+        color: [u8; 4],
+        span: SpanId,
+    },
     /// Explicit line break (`\\` inside text).
     LineBreak,
 }
@@ -311,19 +327,142 @@ pub(crate) struct LabelDef {
     pub(crate) section_num: String,
 }
 
-/// Horizontal alignment specifier for `tabular` columns.
+/// Dimension in `tabular` `p{<dim>}` or `\rule` specifications.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum ColAlign {
+pub(crate) enum TableDim {
+    /// Fixed dimension in tenths of a point (`1440` = `144.0 pt` = `2 in`).
+    PtDp(u32),
+    /// Fraction of available width (`\linewidth`, `\columnwidth`, `\textwidth`) in basis points (`10_000` = `1.0`).
+    FracBp(u32),
+}
+
+impl TableDim {
+    pub(crate) fn resolve(self, avail_w: f64) -> f64 {
+        match self {
+            Self::PtDp(dp) => (f64::from(dp) / 10.0).max(1.0),
+            Self::FracBp(bp) => (avail_w * (f64::from(bp) / 10_000.0)).max(1.0),
+        }
+    }
+}
+
+/// Column specification for `tabular` columns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum TableColAlign {
     Left,
     Center,
     Right,
+    Paragraph { width: TableDim },
+}
+
+/// Horizontal rule kind inside a `tabular` environment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum TableRuleKind {
+    HLine,
+    TopRule,
+    MidRule,
+    BottomRule,
+    CLine {
+        /// 1-based inclusive start column index.
+        start_col: usize,
+        /// 1-based inclusive end column index.
+        end_col: usize,
+    },
+}
+
+/// Single cell inside a `tabular` row, supporting `\multicolumn`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct TableCell {
+    pub(crate) span_cols: usize,
+    pub(crate) override_align: Option<TableColAlign>,
+    pub(crate) left_vrule: Option<u8>,
+    pub(crate) right_vrule: Option<u8>,
+    pub(crate) atoms: Vec<InlineAtom>,
 }
 
 /// Row inside a `tabular` environment.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum TableRow {
-    HLine,
-    Cells(Vec<Vec<InlineAtom>>),
+    Rule(TableRuleKind),
+    Cells(Vec<TableCell>),
+}
+
+/// Lowered `tabular` table payload shared by standalone `tabular` and `table`/`table*` floats.
+#[derive(Debug, Clone)]
+pub(crate) struct TabularData {
+    pub(crate) col_specs: Vec<TableColAlign>,
+    pub(crate) vrules: Vec<u8>,
+    pub(crate) rows: Arc<Vec<TableRow>>,
+    pub(crate) span_id: SpanId,
+    pub(crate) content_hash: [u8; 32],
+}
+
+/// Placement specifier flags for `figure`, `table`, `figure*`, and `table*` floats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct FloatPlacement {
+    pub(crate) here: bool,
+    pub(crate) exact_here: bool,
+    pub(crate) top: bool,
+    pub(crate) bottom: bool,
+    pub(crate) page: bool,
+}
+
+impl Default for FloatPlacement {
+    fn default() -> Self {
+        // LaTeX default `[tbp]`.
+        Self {
+            here: false,
+            exact_here: false,
+            top: true,
+            bottom: true,
+            page: true,
+        }
+    }
+}
+
+impl FloatPlacement {
+    pub(crate) fn parse(opt: Option<&str>) -> Self {
+        let Some(raw) = opt else {
+            return Self::default();
+        };
+        let cleaned: String = raw
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '!')
+            .collect();
+        if cleaned.is_empty() {
+            return Self::default();
+        }
+        let mut p = Self {
+            here: false,
+            exact_here: false,
+            top: false,
+            bottom: false,
+            page: false,
+        };
+        for ch in cleaned.chars() {
+            match ch {
+                'H' => {
+                    p.here = true;
+                    p.exact_here = true;
+                }
+                'h' => p.here = true,
+                't' => p.top = true,
+                'b' => p.bottom = true,
+                'p' => p.page = true,
+                _ => {}
+            }
+        }
+        if !p.here && !p.top && !p.bottom && !p.page {
+            return Self::default();
+        }
+        p
+    }
+}
+
+/// Float environment kind (`figure`/`figure*` vs `table`/`table*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum FloatKind {
+    Figure,
+    Table,
 }
 
 /// Image reference resolved from `\includegraphics`.
@@ -334,6 +473,7 @@ pub(crate) struct ResolvedFigureImage {
     pub(crate) intrinsic_w_px: u32,
     pub(crate) intrinsic_h_px: u32,
     pub(crate) width_frac_bp: Option<u32>,
+    pub(crate) width_is_textwidth: bool,
     pub(crate) explicit_width_dp: Option<u32>,
     pub(crate) alt_text: String,
 }
@@ -369,6 +509,10 @@ pub(crate) enum DocBlock {
         span_id: SpanId,
         content_hash: [u8; 32],
     },
+    Abstract {
+        title_para: HashedParagraph,
+        body_para: HashedParagraph,
+    },
     Toc {
         span_id: SpanId,
     },
@@ -401,25 +545,39 @@ pub(crate) enum DocBlock {
         span_id: SpanId,
         content_hash: [u8; 32],
     },
-    Tabular {
-        col_specs: Vec<ColAlign>,
-        rows: Arc<Vec<TableRow>>,
-        span_id: SpanId,
-        content_hash: [u8; 32],
-    },
-    Figure {
-        image: Option<ResolvedFigureImage>,
-        caption: Option<HashedParagraph>,
-        span_id: SpanId,
-        content_hash: [u8; 32],
-        labels: Vec<LabelDef>,
-    },
+    Tabular(TabularData),
+    Float(Box<FloatBlock>),
     Bibliography {
         title: String,
         span_id: SpanId,
         entries: Arc<Vec<BibEntryBlock>>,
     },
-    PageBreak,
+    SetColumns {
+        two_column: bool,
+        header: Option<HashedParagraph>,
+    },
+    SetColumnSep(f64),
+    Balance,
+    PageBreak {
+        clear_floats: bool,
+    },
+}
+
+/// Boxed payload for [`DocBlock::Float`].
+#[derive(Debug, Clone)]
+pub(crate) struct FloatBlock {
+    pub(crate) kind: FloatKind,
+    pub(crate) starred: bool,
+    pub(crate) placement: FloatPlacement,
+    pub(crate) image: Option<ResolvedFigureImage>,
+    pub(crate) tabular: Option<TabularData>,
+    pub(crate) body_para: Option<HashedParagraph>,
+    pub(crate) caption: Option<HashedParagraph>,
+    pub(crate) caption_above: bool,
+    pub(crate) span_id: SpanId,
+    pub(crate) location: Option<SourceLocation>,
+    pub(crate) content_hash: [u8; 32],
+    pub(crate) labels: Vec<LabelDef>,
 }
 
 /// Single formatted bibliography entry ready for memoized layout and page tracking.
@@ -436,7 +594,8 @@ impl DocBlock {
             Self::Heading { para, .. } | Self::Paragraph { para } | Self::Quote { para } => {
                 &para.labels
             }
-            Self::DisplayMath { labels, .. } | Self::Figure { labels, .. } => labels,
+            Self::DisplayMath { labels, .. } => labels,
+            Self::Float(f) => &f.labels,
             _ => &[],
         }
     }
@@ -499,6 +658,7 @@ struct Counters {
     subsubsection: u32,
     equation: u32,
     figure: u32,
+    table: u32,
     footnote: u32,
     last_label_num: String,
 }
@@ -511,6 +671,7 @@ impl Default for Counters {
             subsubsection: 0,
             equation: 0,
             figure: 0,
+            table: 0,
             footnote: 0,
             last_label_num: "1".to_owned(),
         }
@@ -625,6 +786,10 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                         || tr.starts_with("\\addbibresource")
                         || tr.starts_with("\\bibliography")
                         || tr.starts_with("\\nocite")
+                        || tr.starts_with("\\setlength")
+                        || tr.starts_with("\\columnsep")
+                        || tr.starts_with("\\twocolumn")
+                        || tr.starts_with("\\onecolumn")
                     {
                         self.eval_preamble_block(parsed, block, slice);
                         return;
@@ -708,6 +873,43 @@ impl<V: VfsRead> EvalCtx<'_, V> {
         }
     }
 
+    fn eval_setlength(&mut self, in_body: bool, rest: &str) {
+        let rem = rest.trim_start();
+        let (target, after_target) = if rem.starts_with('{') {
+            if let Some((t, r)) = extract_braced(rem) {
+                (t, r)
+            } else {
+                return;
+            }
+        } else if let Some(after_bs) = rem.strip_prefix('\\') {
+            let len = after_bs
+                .char_indices()
+                .take_while(|&(_, c)| c.is_ascii_alphabetic())
+                .last()
+                .map_or(0, |(i, c)| i + c.len_utf8());
+            (
+                format!("\\{}", &after_bs[..len]),
+                after_bs.get(len..).unwrap_or(""),
+            )
+        } else {
+            return;
+        };
+        let (_, val_opt) = parse_opt_and_braced(after_target);
+        let Some(val) = val_opt else {
+            return;
+        };
+        if target.trim() == "\\columnsep"
+            && let Some(pt) = parse_dimension_pt_with_em(&val, self.config.base_font_size_pt)
+        {
+            let clamped = pt.max(0.0);
+            if in_body {
+                self.blocks.push(DocBlock::SetColumnSep(clamped));
+            } else {
+                self.config.column_sep = clamped;
+            }
+        }
+    }
+
     fn eval_preamble_block(&mut self, parsed: &ParsedFile, block: &RawBlock, slice: &str) {
         let trimmed = slice.trim();
         if let Some(rest) = trimmed.strip_prefix("\\documentclass") {
@@ -724,6 +926,8 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                         "12pt" => self.config.base_font_size_pt = 12.0,
                         "a4paper" => self.config.page_size = Size::A4,
                         "letterpaper" => self.config.page_size = Size::US_LETTER,
+                        "twocolumn" => self.config.two_column = true,
+                        "onecolumn" => self.config.two_column = false,
                         _ => {}
                     }
                 }
@@ -743,6 +947,9 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                         && let Some(o) = opts.as_deref()
                     {
                         apply_geometry_options(&mut self.config, o);
+                    }
+                    if pkg == "balance" {
+                        self.config.balance_columns = true;
                     }
                     if !KNOWN_PACKAGES.contains(&pkg) {
                         let loc = parsed
@@ -764,6 +971,26 @@ impl<V: VfsRead> EvalCtx<'_, V> {
             let (_, arg) = parse_opt_and_braced(rest);
             if let Some(o) = arg {
                 apply_geometry_options(&mut self.config, &o);
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("\\setlength") {
+            self.eval_setlength(block.in_document_body, rest);
+        } else if let Some(rest) = trimmed.strip_prefix("\\columnsep") {
+            let val = rest.trim_start().strip_prefix('=').unwrap_or(rest).trim();
+            if let Some(pt) = parse_dimension_pt_with_em(val, self.config.base_font_size_pt) {
+                let clamped = pt.max(0.0);
+                if block.in_document_body {
+                    self.blocks.push(DocBlock::SetColumnSep(clamped));
+                } else {
+                    self.config.column_sep = clamped;
+                }
+            }
+        } else if trimmed.starts_with("\\twocolumn") {
+            if !block.in_document_body {
+                self.config.two_column = true;
+            }
+        } else if trimmed.starts_with("\\onecolumn") {
+            if !block.in_document_body {
+                self.config.two_column = false;
             }
         } else if let Some(rest) = trimmed.strip_prefix("\\bibliographystyle") {
             let (_, arg) = parse_opt_and_braced(rest);
@@ -839,6 +1066,57 @@ impl<V: VfsRead> EvalCtx<'_, V> {
             self.blocks.push(DocBlock::Toc {
                 span_id: block.span_id,
             });
+        } else if let Some(rest) = trimmed.strip_prefix("\\twocolumn") {
+            let (opt, _) = parse_opt_and_braced(rest);
+            if !block.in_document_body {
+                self.config.two_column = true;
+            } else {
+                let header = opt.and_then(|hdr| {
+                    let t = hdr.trim();
+                    if t.is_empty() {
+                        return None;
+                    }
+                    let style = TextStyle::body(self.config.base_font_size_pt);
+                    let mut atoms = Vec::new();
+                    let mut labels = Vec::new();
+                    self.lower_inline_text(
+                        parsed,
+                        block,
+                        t,
+                        block.range.start,
+                        style,
+                        &mut atoms,
+                        &mut labels,
+                        0,
+                    );
+                    Some(HashedParagraph {
+                        span_id: block.span_id,
+                        content_hash: block.content_hash,
+                        atoms: Arc::new(atoms),
+                        labels: Arc::new(labels),
+                    })
+                });
+                self.blocks.push(DocBlock::SetColumns {
+                    two_column: true,
+                    header,
+                });
+            }
+        } else if trimmed.starts_with("\\onecolumn") {
+            if !block.in_document_body {
+                self.config.two_column = false;
+            } else {
+                self.blocks.push(DocBlock::SetColumns {
+                    two_column: false,
+                    header: None,
+                });
+            }
+        } else if trimmed.starts_with("\\balance") {
+            self.config.balance_columns = true;
+            if block.in_document_body {
+                self.blocks.push(DocBlock::Balance);
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("\\setlength") {
+            self.eval_setlength(block.in_document_body, rest);
         } else if let Some(rest) = trimmed.strip_prefix("\\bibliographystyle") {
             let (_, arg) = parse_opt_and_braced(rest);
             if let Some(s) = arg {
@@ -872,11 +1150,12 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                 span_id: block.span_id,
                 entries: Arc::new(Vec::new()),
             });
-        } else if trimmed.starts_with("\\newpage")
-            || trimmed.starts_with("\\clearpage")
-            || trimmed.starts_with("\\pagebreak")
-        {
-            self.blocks.push(DocBlock::PageBreak);
+        } else if trimmed.starts_with("\\clearpage") {
+            self.blocks.push(DocBlock::PageBreak { clear_floats: true });
+        } else if trimmed.starts_with("\\newpage") || trimmed.starts_with("\\pagebreak") {
+            self.blocks.push(DocBlock::PageBreak {
+                clear_floats: false,
+            });
         } else if let Some(rest) = trimmed
             .strip_prefix("\\input")
             .or_else(|| trimmed.strip_prefix("\\include"))
@@ -1163,15 +1442,14 @@ impl<V: VfsRead> EvalCtx<'_, V> {
 
     fn eval_environment_block(&mut self, parsed: &ParsedFile, block: &RawBlock, slice: &str) {
         let trimmed = slice.trim();
-        let Some((env_name, body)) = strip_environment(trimmed) else {
+        let Some((env_name, opt_arg, body, body_offset_rel)) = strip_environment_with_opt(trimmed)
+        else {
             // Unclosed or malformed environment: degrade gracefully as paragraph.
             self.eval_paragraph_block(parsed, block, slice);
             return;
         };
 
-        let body_offset = trimmed
-            .find('}')
-            .map_or(block.range.start, |p| block.range.start + p + 1);
+        let body_offset = block.range.start + body_offset_rel;
 
         match env_name {
             "comment" => {}
@@ -1183,6 +1461,9 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                     span_id: block.span_id,
                     content_hash: block.content_hash,
                 });
+            }
+            "abstract" => {
+                self.eval_abstract(parsed, block, body, body_offset);
             }
             "quote" | "quotation" => {
                 let style = TextStyle::body(self.config.base_font_size_pt * 0.96);
@@ -1245,23 +1526,18 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                 self.blocks.push(DocBlock::List { ordered, items });
             }
             "tabular" => {
-                self.eval_tabular(parsed, block, body, body_offset);
+                let tab = self.parse_tabular_data(parsed, block, body, body_offset);
+                self.blocks.push(DocBlock::Tabular(tab));
             }
-            "figure" => {
-                self.eval_figure(parsed, block, body, body_offset);
+            "figure" | "figure*" => {
+                let starred = env_name == "figure*";
+                let placement = FloatPlacement::parse(opt_arg);
+                self.eval_figure(parsed, block, body, body_offset, starred, placement);
             }
-            "table" => {
-                // Unwrap table float wrapper into inner tabular if present.
-                if let Some(tab_pos) = body.find("\\begin{tabular}")
-                    && let Some(end_pos) = body.find("\\end{tabular}")
-                {
-                    let tab_slice = &body[tab_pos..end_pos + "\\end{tabular}".len()];
-                    if let Some((_, tab_body)) = strip_environment(tab_slice) {
-                        self.eval_tabular(parsed, block, tab_body, body_offset + tab_pos);
-                    }
-                } else {
-                    self.eval_paragraph_block(parsed, block, body);
-                }
+            "table" | "table*" => {
+                let starred = env_name == "table*";
+                let placement = FloatPlacement::parse(opt_arg);
+                self.eval_table_float(parsed, block, body, body_offset, starred, placement);
             }
             "center" => {
                 self.eval_paragraph_block(parsed, block, body);
@@ -1278,13 +1554,60 @@ impl<V: VfsRead> EvalCtx<'_, V> {
         }
     }
 
-    fn eval_tabular(
+    fn eval_abstract(
         &mut self,
         parsed: &ParsedFile,
         block: &RawBlock,
         body: &str,
         body_offset: usize,
     ) {
+        let title_pt = self.config.base_font_size_pt * 1.05;
+        let mut title_style = TextStyle::body(title_pt);
+        title_style.bold = true;
+        let title_atoms = vec![InlineAtom::Text {
+            text: "Abstract".to_owned(),
+            style: title_style,
+            span: block.span_id,
+        }];
+        let title_para = HashedParagraph {
+            span_id: block.span_id,
+            content_hash: *blake3::hash(b"Abstract").as_bytes(),
+            atoms: Arc::new(title_atoms),
+            labels: Arc::new(Vec::new()),
+        };
+
+        let body_style = TextStyle::body(self.config.base_font_size_pt * 0.96);
+        let mut body_atoms = Vec::new();
+        let mut body_labels = Vec::new();
+        self.lower_inline_text(
+            parsed,
+            block,
+            body.trim(),
+            body_offset,
+            body_style,
+            &mut body_atoms,
+            &mut body_labels,
+            0,
+        );
+        let body_para = HashedParagraph {
+            span_id: block.span_id,
+            content_hash: block.content_hash,
+            atoms: Arc::new(body_atoms),
+            labels: Arc::new(body_labels),
+        };
+        self.blocks.push(DocBlock::Abstract {
+            title_para,
+            body_para,
+        });
+    }
+
+    fn parse_tabular_data(
+        &mut self,
+        parsed: &ParsedFile,
+        block: &RawBlock,
+        body: &str,
+        body_offset: usize,
+    ) -> TabularData {
         let trimmed = body.trim_start();
         let (col_spec_str, content) = if trimmed.starts_with('{') {
             if let Some((spec, rest)) = extract_braced(trimmed) {
@@ -1296,63 +1619,108 @@ impl<V: VfsRead> EvalCtx<'_, V> {
             ("lll".to_owned(), trimmed)
         };
 
-        let col_specs: Vec<ColAlign> = col_spec_str
-            .chars()
-            .filter_map(|c| match c {
-                'l' => Some(ColAlign::Left),
-                'c' => Some(ColAlign::Center),
-                'r' => Some(ColAlign::Right),
-                _ => None,
-            })
-            .collect();
-        let col_specs = if col_specs.is_empty() {
-            vec![ColAlign::Left]
-        } else {
-            col_specs
-        };
-
+        let (col_specs, vrules) =
+            parse_tabular_col_specs(&col_spec_str, self.config.base_font_size_pt);
         let style = TextStyle::body(self.config.base_font_size_pt * 0.94);
         let mut rows = Vec::new();
-        for raw_row in content.split("\\\\") {
-            let mut r = raw_row.trim();
-            while let Some(after) = r.strip_prefix("\\hline") {
-                rows.push(TableRow::HLine);
-                r = after.trim();
+
+        for raw_row in split_top_level_table_rows(content) {
+            let mut r = skip_ws_and_comments_slice(raw_row).trim_end();
+            loop {
+                r = skip_ws_and_comments_slice(r);
+                if let Some((rule, rest)) = strip_leading_table_rule(r) {
+                    rows.push(TableRow::Rule(rule));
+                    r = rest;
+                } else {
+                    break;
+                }
             }
-            let trailing_hline = r.ends_with("\\hline");
-            if trailing_hline {
-                r = r.strip_suffix("\\hline").unwrap_or(r).trim();
+
+            let mut trailing_rules = Vec::new();
+            loop {
+                r = r.trim_end();
+                if let Some((rule, rest)) = strip_trailing_table_rule(r) {
+                    trailing_rules.push(rule);
+                    r = rest;
+                } else {
+                    break;
+                }
             }
-            if !r.is_empty() {
+
+            let r_trimmed = r.trim();
+            if !r_trimmed.is_empty() {
                 let mut cells = Vec::new();
-                for cell_src in r.split('&') {
-                    let mut atoms = Vec::new();
-                    let mut labels = Vec::new();
-                    self.lower_inline_text(
-                        parsed,
-                        block,
-                        cell_src.trim(),
-                        body_offset,
-                        style,
-                        &mut atoms,
-                        &mut labels,
-                        0,
-                    );
-                    cells.push(atoms);
+                for cell_src in split_top_level_table_cells(r_trimmed) {
+                    let cell_t = cell_src.trim();
+                    let cell =
+                        if let Some((span_cols, spec_str, inner_src)) = parse_multicolumn(cell_t) {
+                            let (mc_cols, mc_vrules) =
+                                parse_tabular_col_specs(&spec_str, self.config.base_font_size_pt);
+                            let override_align = mc_cols.first().copied();
+                            let left_vrule = mc_vrules.first().copied();
+                            let right_vrule = mc_vrules.get(1).copied();
+                            let mut atoms = Vec::new();
+                            let mut labels = Vec::new();
+                            self.lower_inline_text(
+                                parsed,
+                                block,
+                                inner_src.trim(),
+                                body_offset,
+                                style,
+                                &mut atoms,
+                                &mut labels,
+                                0,
+                            );
+                            TableCell {
+                                span_cols: span_cols.max(1),
+                                override_align,
+                                left_vrule,
+                                right_vrule,
+                                atoms,
+                            }
+                        } else {
+                            let mut atoms = Vec::new();
+                            let mut labels = Vec::new();
+                            self.lower_inline_text(
+                                parsed,
+                                block,
+                                cell_t,
+                                body_offset,
+                                style,
+                                &mut atoms,
+                                &mut labels,
+                                0,
+                            );
+                            TableCell {
+                                span_cols: 1,
+                                override_align: None,
+                                left_vrule: None,
+                                right_vrule: None,
+                                atoms,
+                            }
+                        };
+                    cells.push(cell);
                 }
                 rows.push(TableRow::Cells(cells));
             }
-            if trailing_hline {
-                rows.push(TableRow::HLine);
+            for rule in trailing_rules.into_iter().rev() {
+                rows.push(TableRow::Rule(rule));
             }
         }
 
-        self.blocks.push(DocBlock::Tabular {
+        let mut h = blake3::Hasher::new();
+        h.update(&block.content_hash);
+        h.update(col_spec_str.as_bytes());
+        h.update(content.as_bytes());
+        let content_hash = *h.finalize().as_bytes();
+
+        TabularData {
             col_specs,
+            vrules,
             rows: Arc::new(rows),
             span_id: block.span_id,
-            content_hash: block.content_hash,
-        });
+            content_hash,
+        }
     }
 
     fn eval_figure(
@@ -1361,6 +1729,8 @@ impl<V: VfsRead> EvalCtx<'_, V> {
         block: &RawBlock,
         body: &str,
         body_offset: usize,
+        starred: bool,
+        placement: FloatPlacement,
     ) {
         self.counters.figure += 1;
         let fig_num = format!("{}", self.counters.figure);
@@ -1380,14 +1750,17 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                     if let Some(image_id) =
                         register_resolved_image(self.resources, fmt, w_px, h_px, hash)
                     {
-                        let (width_frac_bp, explicit_width_dp) =
-                            opts.as_deref().map_or((None, None), parse_graphics_width);
+                        let (width_frac_bp, width_is_textwidth, explicit_width_dp) =
+                            opts.as_deref().map_or((None, false, None), |o| {
+                                parse_graphics_width(o, self.config.base_font_size_pt)
+                            });
                         image = Some(ResolvedFigureImage {
                             image_id,
                             format: fmt,
                             intrinsic_w_px: w_px,
                             intrinsic_h_px: h_px,
                             width_frac_bp,
+                            width_is_textwidth,
                             explicit_width_dp,
                             alt_text: img_path,
                         });
@@ -1422,6 +1795,54 @@ impl<V: VfsRead> EvalCtx<'_, V> {
             });
         }
 
+        // Extract optional inner tabular if present inside figure.
+        let tabular = if let Some(tab_pos) = body.find("\\begin{tabular}")
+            && let Some(end_pos) = body.find("\\end{tabular}")
+            && end_pos >= tab_pos
+        {
+            let tab_slice = &body[tab_pos..end_pos + "\\end{tabular}".len()];
+            strip_environment(tab_slice).map(|(_, tab_body)| {
+                self.parse_tabular_data(parsed, block, tab_body, body_offset + tab_pos)
+            })
+        } else {
+            None
+        };
+
+        // Lower any remaining inline body (e.g. `\rule{...}{...}` or placeholder text) when no image/tabular.
+        let body_para = if image.is_none() && tabular.is_none() {
+            let cleaned = strip_float_control_commands(body);
+            let trimmed = cleaned.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                let style = TextStyle::body(self.config.base_font_size_pt);
+                let mut atoms = Vec::new();
+                let mut body_labels = Vec::new();
+                self.lower_inline_text(
+                    parsed,
+                    block,
+                    trimmed,
+                    body_offset,
+                    style,
+                    &mut atoms,
+                    &mut body_labels,
+                    0,
+                );
+                if atoms.is_empty() {
+                    None
+                } else {
+                    Some(HashedParagraph {
+                        span_id: block.span_id,
+                        content_hash: *blake3::hash(trimmed.as_bytes()).as_bytes(),
+                        atoms: Arc::new(atoms),
+                        labels: Arc::new(body_labels),
+                    })
+                }
+            }
+        } else {
+            None
+        };
+
         let caption = caption_text.map(|cap| {
             let style = TextStyle::body(self.config.base_font_size_pt * 0.92);
             let mut atoms = Vec::new();
@@ -1446,19 +1867,164 @@ impl<V: VfsRead> EvalCtx<'_, V> {
             );
             HashedParagraph {
                 span_id: block.span_id,
-                content_hash: block.content_hash,
+                content_hash: *blake3::hash(format!("Figure {fig_num}: {cap}").as_bytes())
+                    .as_bytes(),
                 atoms: Arc::new(atoms),
                 labels: Arc::new(cap_labels),
             }
         });
 
-        self.blocks.push(DocBlock::Figure {
+        let loc = parsed
+            .line_index
+            .source_location(parsed.file_id, block.range.start)
+            .ok();
+
+        self.blocks.push(DocBlock::Float(Box::new(FloatBlock {
+            kind: FloatKind::Figure,
+            starred,
+            placement,
             image,
+            tabular,
+            body_para,
             caption,
+            caption_above: false,
             span_id: block.span_id,
+            location: loc,
             content_hash: block.content_hash,
             labels,
+        })));
+    }
+
+    fn eval_table_float(
+        &mut self,
+        parsed: &ParsedFile,
+        block: &RawBlock,
+        body: &str,
+        body_offset: usize,
+        starred: bool,
+        placement: FloatPlacement,
+    ) {
+        self.counters.table += 1;
+        let tab_num = format!("{}", self.counters.table);
+        self.counters.last_label_num = tab_num.clone();
+
+        let cap_pos = body.find("\\caption");
+        let caption_text = cap_pos.and_then(|pos| {
+            let after = &body[pos + "\\caption".len()..];
+            let (_, arg) = parse_opt_and_braced(after);
+            arg
         });
+
+        let mut labels = Vec::new();
+        for key in extract_labels_in_str(body) {
+            labels.push(LabelDef {
+                key,
+                section_num: tab_num.clone(),
+            });
+        }
+
+        let tab_pos = body.find("\\begin{tabular}");
+        let tabular = if let Some(tp) = tab_pos
+            && let Some(end_pos) = body.find("\\end{tabular}")
+            && end_pos >= tp
+        {
+            let tab_slice = &body[tp..end_pos + "\\end{tabular}".len()];
+            strip_environment(tab_slice).map(|(_, tab_body)| {
+                self.parse_tabular_data(parsed, block, tab_body, body_offset + tp)
+            })
+        } else {
+            None
+        };
+
+        let caption_above = match (cap_pos, tab_pos) {
+            (Some(cp), Some(tp)) => cp < tp,
+            _ => true,
+        };
+
+        let body_para = if tabular.is_none() {
+            let cleaned = strip_float_control_commands(body);
+            let trimmed = cleaned.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                let style = TextStyle::body(self.config.base_font_size_pt);
+                let mut atoms = Vec::new();
+                let mut body_labels = Vec::new();
+                self.lower_inline_text(
+                    parsed,
+                    block,
+                    trimmed,
+                    body_offset,
+                    style,
+                    &mut atoms,
+                    &mut body_labels,
+                    0,
+                );
+                if atoms.is_empty() {
+                    None
+                } else {
+                    Some(HashedParagraph {
+                        span_id: block.span_id,
+                        content_hash: *blake3::hash(trimmed.as_bytes()).as_bytes(),
+                        atoms: Arc::new(atoms),
+                        labels: Arc::new(body_labels),
+                    })
+                }
+            }
+        } else {
+            None
+        };
+
+        let caption = caption_text.map(|cap| {
+            let style = TextStyle::body(self.config.base_font_size_pt * 0.92);
+            let mut atoms = Vec::new();
+            let mut cap_labels = Vec::new();
+            atoms.push(InlineAtom::Text {
+                text: format!("Table {tab_num}: "),
+                style: TextStyle {
+                    bold: true,
+                    ..style
+                },
+                span: block.span_id,
+            });
+            self.lower_inline_text(
+                parsed,
+                block,
+                &cap,
+                body_offset,
+                style,
+                &mut atoms,
+                &mut cap_labels,
+                0,
+            );
+            HashedParagraph {
+                span_id: block.span_id,
+                content_hash: *blake3::hash(format!("Table {tab_num}: {cap}").as_bytes())
+                    .as_bytes(),
+                atoms: Arc::new(atoms),
+                labels: Arc::new(cap_labels),
+            }
+        });
+
+        let loc = parsed
+            .line_index
+            .source_location(parsed.file_id, block.range.start)
+            .ok();
+
+        self.blocks.push(DocBlock::Float(Box::new(FloatBlock {
+            kind: FloatKind::Table,
+            starred,
+            placement,
+            image: None,
+            tabular,
+            body_para,
+            caption,
+            caption_above,
+            span_id: block.span_id,
+            location: loc,
+            content_hash: block.content_hash,
+            labels,
+        })));
     }
 
     fn eval_paragraph_block(&mut self, parsed: &ParsedFile, block: &RawBlock, slice: &str) {
@@ -2018,6 +2584,32 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                             });
                             pos = next_pos + consumed;
                         }
+                        "rule" => {
+                            let mut rem = cmd_rest;
+                            let mut c_total = 0usize;
+                            let lead = rem.len() - rem.trim_start().len();
+                            let tr = &rem[lead..];
+                            if tr.starts_with('[')
+                                && let Some(end) = tr.find(']')
+                            {
+                                c_total += lead + end + 1;
+                                rem = &tr[end + 1..];
+                            }
+                            let (w_str, c1) = take_braced_or_recover(rem);
+                            let after_w = rem.get(c1..).unwrap_or("");
+                            let (h_str, c2) = take_braced_or_recover(after_w);
+                            let width = parse_table_dim(&w_str, self.config.base_font_size_pt)
+                                .unwrap_or(TableDim::PtDp(100));
+                            let height = parse_table_dim(&h_str, self.config.base_font_size_pt)
+                                .unwrap_or(TableDim::PtDp(100));
+                            atoms.push(InlineAtom::Rule {
+                                width,
+                                height,
+                                color: cur_style.color,
+                                span: cmd_span,
+                            });
+                            pos = next_pos + c_total + c1 + c2;
+                        }
                         "noindent" | "centering" | "par" | "vspace" | "hspace" => {
                             if matches!(cmd, "vspace" | "hspace") {
                                 let (_, c1) = take_braced_or_recover(cmd_rest);
@@ -2458,17 +3050,24 @@ fn expand_macro(def: &MacroDef, rest: &str) -> (String, usize) {
 }
 
 fn strip_environment(src: &str) -> Option<(&str, &str)> {
+    let (env_name, _, body, _) = strip_environment_with_opt(src)?;
+    Some((env_name, body))
+}
+
+fn strip_environment_with_opt(src: &str) -> Option<(&str, Option<&str>, &str, usize)> {
     let after_begin = src.strip_prefix("\\begin{")?;
     let name_end = after_begin.find('}')?;
     let env_name = after_begin[..name_end].trim();
     let mut body_start = "\\begin{".len() + name_end + 1;
-    // Skip optional `[placement]` arg such as `\begin{figure}[htbp]`.
+    let mut opt_arg: Option<&str> = None;
+    // Extract optional `[placement]` arg such as `\begin{figure}[htbp]`.
     if let Some(after_opt) = src.get(body_start..) {
         let tr = after_opt.trim_start();
-        if tr.starts_with('[')
-            && let Some(close) = tr.find(']')
+        if let Some(after_br) = tr.strip_prefix('[')
+            && let Some(close) = after_br.find(']')
         {
-            body_start = src.len() - after_opt.len() + (after_opt.len() - tr.len()) + close + 1;
+            opt_arg = Some(&after_br[..close]);
+            body_start = src.len() - after_opt.len() + (after_opt.len() - tr.len()) + 1 + close + 1;
         }
     }
     let end_tag = format!("\\end{{{env_name}}}");
@@ -2477,7 +3076,378 @@ fn strip_environment(src: &str) -> Option<(&str, &str)> {
     } else {
         src.get(body_start..).unwrap_or("")
     };
-    Some((env_name, body))
+    Some((env_name, opt_arg, body, body_start))
+}
+
+fn parse_tabular_col_specs(
+    spec_str: &str,
+    base_font_size_pt: f32,
+) -> (Vec<TableColAlign>, Vec<u8>) {
+    let mut cols = Vec::new();
+    let mut vrules = vec![0u8];
+    parse_col_spec_into(spec_str, base_font_size_pt, &mut cols, &mut vrules, 0);
+    if cols.is_empty() {
+        cols.push(TableColAlign::Left);
+        vrules = vec![0, 0];
+    }
+    (cols, vrules)
+}
+
+fn parse_col_spec_into(
+    spec_str: &str,
+    base_font_size_pt: f32,
+    cols: &mut Vec<TableColAlign>,
+    vrules: &mut Vec<u8>,
+    depth: usize,
+) {
+    if depth > 8 {
+        return;
+    }
+    let mut pos = 0usize;
+    while pos < spec_str.len() {
+        let Some(rest) = spec_str.get(pos..) else {
+            break;
+        };
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        if ch.is_whitespace() {
+            pos += ch.len_utf8();
+            continue;
+        }
+        match ch {
+            '|' => {
+                if let Some(last) = vrules.last_mut() {
+                    *last = (*last).saturating_add(1).min(2);
+                }
+                pos += 1;
+            }
+            'l' => {
+                cols.push(TableColAlign::Left);
+                vrules.push(0);
+                pos += 1;
+            }
+            'c' => {
+                cols.push(TableColAlign::Center);
+                vrules.push(0);
+                pos += 1;
+            }
+            'r' => {
+                cols.push(TableColAlign::Right);
+                vrules.push(0);
+                pos += 1;
+            }
+            'p' | 'm' | 'b' => {
+                pos += 1;
+                let after = spec_str.get(pos..).unwrap_or("");
+                let (dim_str, consumed) = take_braced_or_recover(after);
+                let dim =
+                    parse_table_dim(&dim_str, base_font_size_pt).unwrap_or(TableDim::PtDp(720));
+                cols.push(TableColAlign::Paragraph { width: dim });
+                vrules.push(0);
+                pos += consumed;
+            }
+            '@' => {
+                pos += 1;
+                let after = spec_str.get(pos..).unwrap_or("");
+                let (_, consumed) = take_braced_or_recover(after);
+                pos += consumed;
+            }
+            '*' => {
+                pos += 1;
+                let after = spec_str.get(pos..).unwrap_or("");
+                let (count_str, c1) = take_braced_or_recover(after);
+                let after2 = after.get(c1..).unwrap_or("");
+                let (inner_spec, c2) = take_braced_or_recover(after2);
+                let count = count_str.trim().parse::<usize>().unwrap_or(0).min(64);
+                for _ in 0..count {
+                    parse_col_spec_into(&inner_spec, base_font_size_pt, cols, vrules, depth + 1);
+                }
+                pos += c1 + c2;
+            }
+            _ => {
+                pos += ch.len_utf8();
+            }
+        }
+    }
+}
+
+fn split_top_level_table_rows(content: &str) -> Vec<&str> {
+    let mut rows = Vec::new();
+    let mut row_start = 0usize;
+    let mut pos = 0usize;
+    let mut brace_depth = 0usize;
+    let mut in_math = false;
+    let mut escaped = false;
+
+    while pos < content.len() {
+        let Some(rest) = content.get(pos..) else {
+            break;
+        };
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        if escaped {
+            escaped = false;
+            pos += ch.len_utf8();
+            continue;
+        }
+        match ch {
+            '%' => {
+                if let Some(nl) = rest.find('\n') {
+                    pos += nl + 1;
+                } else {
+                    break;
+                }
+            }
+            '\\' => {
+                if brace_depth == 0 && !in_math && rest.starts_with("\\\\") {
+                    rows.push(&content[row_start..pos]);
+                    pos += 2;
+                    // Skip optional `[<dim>]` after `\\` (e.g., `\\[4pt]`).
+                    let after = content.get(pos..).unwrap_or("");
+                    let lead = after.len() - after.trim_start_matches([' ', '\t']).len();
+                    let tr = &after[lead..];
+                    if tr.starts_with('[')
+                        && let Some(close) = tr.find(']')
+                        && !tr[..close].contains('\n')
+                    {
+                        pos += lead + close + 1;
+                    }
+                    row_start = pos;
+                } else {
+                    escaped = true;
+                    pos += 1;
+                }
+            }
+            '{' => {
+                brace_depth += 1;
+                pos += 1;
+            }
+            '}' => {
+                brace_depth = brace_depth.saturating_sub(1);
+                pos += 1;
+            }
+            '$' => {
+                if rest.starts_with("$$") {
+                    pos += 2;
+                } else {
+                    in_math = !in_math;
+                    pos += 1;
+                }
+            }
+            _ => {
+                pos += ch.len_utf8();
+            }
+        }
+    }
+
+    if row_start <= content.len() {
+        rows.push(&content[row_start..]);
+    }
+    rows
+}
+
+fn split_top_level_table_cells(row: &str) -> Vec<&str> {
+    let mut cells = Vec::new();
+    let mut cell_start = 0usize;
+    let mut pos = 0usize;
+    let mut brace_depth = 0usize;
+    let mut in_math = false;
+    let mut escaped = false;
+
+    while pos < row.len() {
+        let Some(rest) = row.get(pos..) else {
+            break;
+        };
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        if escaped {
+            escaped = false;
+            pos += ch.len_utf8();
+            continue;
+        }
+        match ch {
+            '\\' => {
+                escaped = true;
+                pos += 1;
+            }
+            '{' => {
+                brace_depth += 1;
+                pos += 1;
+            }
+            '}' => {
+                brace_depth = brace_depth.saturating_sub(1);
+                pos += 1;
+            }
+            '$' => {
+                if rest.starts_with("$$") {
+                    pos += 2;
+                } else {
+                    in_math = !in_math;
+                    pos += 1;
+                }
+            }
+            '&' if brace_depth == 0 && !in_math => {
+                cells.push(&row[cell_start..pos]);
+                pos += 1;
+                cell_start = pos;
+            }
+            _ => {
+                pos += ch.len_utf8();
+            }
+        }
+    }
+    cells.push(&row[cell_start..]);
+    cells
+}
+
+fn skip_ws_and_comments_slice(mut s: &str) -> &str {
+    loop {
+        s = s.trim_start();
+        if s.starts_with('%') {
+            if let Some(nl) = s.find('\n') {
+                s = &s[nl + 1..];
+                continue;
+            }
+            return "";
+        }
+        return s;
+    }
+}
+
+fn is_cmd_prefix(s: &str, cmd: &str) -> bool {
+    if let Some(after) = s.strip_prefix(cmd) {
+        !after
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic())
+    } else {
+        false
+    }
+}
+
+fn strip_optional_bracket(s: &str) -> &str {
+    let tr = s.trim_start();
+    if let Some(after) = tr.strip_prefix('[')
+        && let Some(close) = after.find(']')
+    {
+        return &after[close + 1..];
+    }
+    s
+}
+
+fn strip_leading_table_rule(s: &str) -> Option<(TableRuleKind, &str)> {
+    if is_cmd_prefix(s, "\\hline") {
+        return Some((TableRuleKind::HLine, &s["\\hline".len()..]));
+    }
+    if is_cmd_prefix(s, "\\toprule") {
+        let rest = strip_optional_bracket(&s["\\toprule".len()..]);
+        return Some((TableRuleKind::TopRule, rest));
+    }
+    if is_cmd_prefix(s, "\\midrule") {
+        let rest = strip_optional_bracket(&s["\\midrule".len()..]);
+        return Some((TableRuleKind::MidRule, rest));
+    }
+    if is_cmd_prefix(s, "\\bottomrule") {
+        let rest = strip_optional_bracket(&s["\\bottomrule".len()..]);
+        return Some((TableRuleKind::BottomRule, rest));
+    }
+    if is_cmd_prefix(s, "\\cline") {
+        let after = s["\\cline".len()..].trim_start();
+        if let Some((arg, rest)) = extract_braced(after) {
+            let (start_col, end_col) = if let Some((a, b)) = arg.split_once('-') {
+                let s_col = a.trim().parse::<usize>().unwrap_or(1).max(1);
+                let e_col = b.trim().parse::<usize>().unwrap_or(s_col).max(s_col);
+                (s_col, e_col)
+            } else {
+                let c = arg.trim().parse::<usize>().unwrap_or(1).max(1);
+                (c, c)
+            };
+            return Some((TableRuleKind::CLine { start_col, end_col }, rest));
+        }
+    }
+    None
+}
+
+fn strip_trailing_table_rule(s: &str) -> Option<(TableRuleKind, &str)> {
+    if let Some(before) = s.strip_suffix("\\hline") {
+        return Some((TableRuleKind::HLine, before));
+    }
+    if let Some(before) = s.strip_suffix("\\toprule") {
+        return Some((TableRuleKind::TopRule, before));
+    }
+    if let Some(before) = s.strip_suffix("\\midrule") {
+        return Some((TableRuleKind::MidRule, before));
+    }
+    if let Some(before) = s.strip_suffix("\\bottomrule") {
+        return Some((TableRuleKind::BottomRule, before));
+    }
+    None
+}
+
+fn parse_multicolumn(cell: &str) -> Option<(usize, String, String)> {
+    if !is_cmd_prefix(cell, "\\multicolumn") {
+        return None;
+    }
+    let rest = cell["\\multicolumn".len()..].trim_start();
+    let (n_str, after_n) = extract_braced(rest)?;
+    let n = n_str.trim().parse::<usize>().unwrap_or(1).max(1);
+    let (spec_str, after_spec) = extract_braced(after_n.trim_start())?;
+    let (content, _) = extract_braced(after_spec.trim_start())?;
+    Some((n, spec_str, content))
+}
+
+fn strip_float_control_commands(body: &str) -> String {
+    let mut out = body.to_owned();
+    for (cmd, has_opt, num_braced) in [
+        ("\\includegraphics", true, 1),
+        ("\\caption", true, 1),
+        ("\\label", false, 1),
+        ("\\centering", false, 0),
+    ] {
+        out = remove_command_occurrences(&out, cmd, has_opt, num_braced);
+    }
+    out
+}
+
+fn remove_command_occurrences(src: &str, cmd: &str, has_opt: bool, num_braced: usize) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut pos = 0usize;
+    while let Some(rel) = src.get(pos..).and_then(|s| s.find(cmd)) {
+        let abs = pos + rel;
+        let after_cmd = src.get(abs + cmd.len()..).unwrap_or("");
+        if after_cmd
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic())
+        {
+            out.push_str(&src[pos..abs + cmd.len()]);
+            pos = abs + cmd.len();
+            continue;
+        }
+        out.push_str(&src[pos..abs]);
+        let mut cur = abs + cmd.len();
+        if has_opt {
+            let rem = src.get(cur..).unwrap_or("");
+            let lead = rem.len() - rem.trim_start().len();
+            let tr = &rem[lead..];
+            if tr.starts_with('[')
+                && let Some(close) = tr.find(']')
+            {
+                cur += lead + close + 1;
+            }
+        }
+        for _ in 0..num_braced {
+            let rem = src.get(cur..).unwrap_or("");
+            let (_, consumed) = take_braced_or_recover(rem);
+            cur += consumed;
+        }
+        pos = cur;
+    }
+    out.push_str(src.get(pos..).unwrap_or(""));
+    out
 }
 
 fn extract_labels_in_str(src: &str) -> Vec<String> {
@@ -2539,38 +3509,91 @@ fn apply_geometry_options(cfg: &mut DocumentConfig, opts: &str) {
 }
 
 fn parse_dimension_pt(raw: &str) -> Option<f64> {
-    if let Some(v) = raw.strip_suffix("pt") {
+    parse_dimension_pt_with_em(raw, 10.0)
+}
+
+fn parse_dimension_pt_with_em(raw: &str, base_font_size_pt: f32) -> Option<f64> {
+    let r = raw.trim();
+    if let Some(v) = r.strip_suffix("pt") {
         v.trim().parse::<f64>().ok()
-    } else if let Some(v) = raw.strip_suffix("in") {
+    } else if let Some(v) = r.strip_suffix("in") {
         v.trim().parse::<f64>().ok().map(|n| n * 72.0)
-    } else if let Some(v) = raw.strip_suffix("cm") {
-        v.trim().parse::<f64>().ok().map(|n| n * 28.346_457)
-    } else if let Some(v) = raw.strip_suffix("mm") {
-        v.trim().parse::<f64>().ok().map(|n| n * 2.834_645_7)
+    } else if let Some(v) = r.strip_suffix("cm") {
+        v.trim().parse::<f64>().ok().map(|n| n * (72.0 / 2.54))
+    } else if let Some(v) = r.strip_suffix("mm") {
+        v.trim().parse::<f64>().ok().map(|n| n * (72.0 / 25.4))
+    } else if let Some(v) = r.strip_suffix("em") {
+        v.trim()
+            .parse::<f64>()
+            .ok()
+            .map(|n| n * f64::from(base_font_size_pt))
+    } else if let Some(v) = r.strip_suffix("ex") {
+        v.trim()
+            .parse::<f64>()
+            .ok()
+            .map(|n| n * f64::from(base_font_size_pt) * 0.45)
     } else {
         None
     }
 }
 
-fn parse_graphics_width(opts: &str) -> (Option<u32>, Option<u32>) {
+fn parse_table_dim(raw: &str, base_font_size_pt: f32) -> Option<TableDim> {
+    let r = raw.trim();
+    if let Some(num) = r
+        .strip_suffix("\\linewidth")
+        .or_else(|| r.strip_suffix("\\columnwidth"))
+        .or_else(|| r.strip_suffix("\\textwidth"))
+    {
+        let n = num.trim();
+        let frac = if n.is_empty() {
+            1.0
+        } else {
+            n.parse::<f64>().ok()?
+        };
+        let clamped = frac.clamp(0.02, 2.0);
+        return Some(TableDim::FracBp((clamped * 10_000.0).round() as u32));
+    }
+    if let Some(pt) = parse_dimension_pt_with_em(r, base_font_size_pt) {
+        return Some(TableDim::PtDp((pt * 10.0).round().max(10.0) as u32));
+    }
+    None
+}
+
+fn parse_graphics_width(opts: &str, base_font_size_pt: f32) -> (Option<u32>, bool, Option<u32>) {
     for part in opts.split(',') {
         if let Some((k, v)) = part.split_once('=')
             && k.trim() == "width"
         {
             let v = v.trim();
-            if let Some(num) = v
-                .strip_suffix("\\textwidth")
-                .or_else(|| v.strip_suffix("\\linewidth"))
-            {
-                let frac = num.trim().parse::<f64>().unwrap_or(1.0).clamp(0.05, 1.0);
-                return (Some((frac * 10_000.0).round() as u32), None);
+            if let Some(num) = v.strip_suffix("\\textwidth") {
+                let n = num.trim();
+                let frac = if n.is_empty() {
+                    1.0
+                } else {
+                    n.parse::<f64>().unwrap_or(1.0)
+                }
+                .clamp(0.05, 1.0);
+                return (Some((frac * 10_000.0).round() as u32), true, None);
             }
-            if let Some(pt) = parse_dimension_pt(v) {
-                return (None, Some((pt * 10.0).round().max(10.0) as u32));
+            if let Some(num) = v
+                .strip_suffix("\\linewidth")
+                .or_else(|| v.strip_suffix("\\columnwidth"))
+            {
+                let n = num.trim();
+                let frac = if n.is_empty() {
+                    1.0
+                } else {
+                    n.parse::<f64>().unwrap_or(1.0)
+                }
+                .clamp(0.05, 1.0);
+                return (Some((frac * 10_000.0).round() as u32), false, None);
+            }
+            if let Some(pt) = parse_dimension_pt_with_em(v, base_font_size_pt) {
+                return (None, false, Some((pt * 10.0).round().max(10.0) as u32));
             }
         }
     }
-    (None, None)
+    (None, false, None)
 }
 
 fn parse_named_color(name: &str) -> [u8; 4] {
