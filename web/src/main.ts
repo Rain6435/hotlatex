@@ -46,7 +46,7 @@ const editorFileLabel = document.createElement('span');
 editorFileLabel.textContent = activeTemplate.rootPath;
 const editorHint = document.createElement('span');
 editorHint.className = 'pane-hint';
-editorHint.textContent = 'UTF-8 delta sync · Move cursor for forward sync';
+editorHint.textContent = 'UTF-8 delta sync · Move the cursor to highlight a word in the PDF';
 editorSubheader.append(editorFileLabel, editorHint);
 
 const editorHost = document.createElement('div');

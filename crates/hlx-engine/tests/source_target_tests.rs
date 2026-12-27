@@ -1,7 +1,8 @@
-//! Clicking a drawn word, math symbol, or generated label selects exactly its LaTeX source.
+//! Clicking a drawn word, math symbol, or generated label selects exactly its LaTeX source, and
+//! moving the cursor there highlights exactly what it draws.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use hlx_engine::{EngineConfig, FileId, HotLatexEngine, SourceTarget};
+use hlx_engine::{EngineConfig, FileId, HotLatexEngine, Rect, SourceTarget};
 use hlx_scene::{SceneItem, SceneKind};
 
 struct Opened {
@@ -103,6 +104,32 @@ impl Opened {
             "clicking {text:?} #{nth} selected {:?}",
             &self.source[range.clone()]
         );
+    }
+
+    /// Asserts that a cursor `offset` bytes into the first `at` after `context` highlights exactly
+    /// the text `drawn`, and returns the highlighted areas.
+    #[track_caller]
+    fn assert_highlights(&self, context: &str, at: &str, offset: usize, drawn: &str) -> Vec<Rect> {
+        let after = self.source.find(context).expect("context in source");
+        let start = after + self.source[after..].find(at).expect("position in source");
+        let before = &self.source[..start + offset];
+        let line = before.matches('\n').count() as u32;
+        let col = (before.len() - before.rfind('\n').map_or(0, |i| i + 1)) as u32;
+        let areas = self.engine.forward_sync_target(self.file_id, line, col);
+        let highlighted: String = self
+            .drawn()
+            .iter()
+            .filter(|d| {
+                areas.iter().any(|a| {
+                    a.page_index == d.page
+                        && (a.rect.min_x()..a.rect.max_x()).contains(&d.x)
+                        && (a.rect.min_y()..a.rect.max_y()).contains(&d.y)
+                })
+            })
+            .map(|d| d.ch)
+            .collect();
+        assert_eq!(highlighted, drawn, "cursor {offset} into {at:?}");
+        areas.iter().map(|a| a.rect).collect()
     }
 
     #[track_caller]
@@ -222,4 +249,60 @@ fn long_single_line_paragraph_resolves_every_repeated_word() {
     doc.assert_selects("number7is", 0, "number7 ", "number7");
     doc.assert_selects("word", 599, "number598 ", "word");
     doc.assert_selects("here", 300, "number300 ", "here");
+}
+
+#[test]
+fn cursor_highlights_the_word_it_touches() {
+    let mut doc = open(
+        "\\newcommand{\\eg}{for example}\n\\title{A Title}",
+        "\\maketitle\nThe cat sat, and the \\textbf{cat} slept \\eg here.\nNext line has a cat.\n\n\\section{Part}\\label{sec:a} See \\ref{sec:a}.",
+    );
+    let first = doc.assert_highlights("The", "cat", 0, "cat");
+    assert_eq!(first, doc.assert_highlights("The", "cat", 3, "cat"));
+    let bold = doc.assert_highlights("\\textbf", "cat", 1, "cat");
+    let last = doc.assert_highlights("has a", "cat", 3, "cat");
+    assert!(first != bold && bold != last && first != last);
+    doc.assert_highlights("The", "sat", 3, "sat");
+    doc.assert_highlights("slept", "\\eg", 2, "forexample");
+    doc.assert_highlights("\\title", "Title", 2, "Title");
+    doc.assert_highlights("See", "\\ref", 6, "1");
+
+    let at = doc.source.find("slept").unwrap();
+    doc.engine
+        .apply_edit(doc.file_id, at..at, "never ")
+        .unwrap();
+    doc.source.insert_str(at, "never ");
+    doc.engine.compile_viewport_now().unwrap();
+    doc.assert_highlights("never", "never", 5, "never");
+    doc.assert_highlights("never", "slept", 0, "slept");
+}
+
+#[test]
+fn cursor_in_math_highlights_one_symbol() {
+    let doc = open(
+        "",
+        "\\begin{equation}\nE = m + \\alpha + 3.14 + \\sin(k)\n\\end{equation}",
+    );
+    doc.assert_highlights("E =", "E", 0, "E");
+    doc.assert_highlights("E =", "m", 1, "m");
+    doc.assert_highlights("E =", "\\alpha", 3, "α");
+    doc.assert_highlights("E =", "3.14", 2, "3.14");
+    doc.assert_highlights("E =", "\\sin", 1, "sin");
+}
+
+#[test]
+fn cursor_on_markup_highlights_its_line() {
+    let doc = open("", "Some \\textbf{bold} words.");
+    let source_line = doc.source[..doc.source.find("Some").unwrap()]
+        .matches('\n')
+        .count() as u32;
+    let col = "Some \\tex".len() as u32;
+    let areas = doc
+        .engine
+        .forward_sync_target(doc.file_id, source_line, col);
+    assert!(!areas.is_empty());
+    assert_eq!(
+        areas,
+        doc.engine.forward_sync(doc.file_id, source_line, col)
+    );
 }

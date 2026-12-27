@@ -333,7 +333,8 @@ impl WasmCore {
         }
     }
 
-    /// Maps a 0-based source `(line, col_utf8)` position to matching PDF rectangles.
+    /// Maps a 0-based source `(line, col_utf8)` position to the PDF rectangles of the word or math
+    /// symbol there, or of its line if it cannot be traced further.
     pub fn forward_sync(
         &self,
         file_id: u32,
@@ -343,7 +344,7 @@ impl WasmCore {
         self.ensure_opened()?;
         let locations = self
             .engine
-            .forward_sync(FileId::from_raw(file_id), line, col)
+            .forward_sync_target(FileId::from_raw(file_id), line, col)
             .into_iter()
             .map(WasmPdfLocation::from)
             .collect();
