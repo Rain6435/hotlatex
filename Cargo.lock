@@ -814,11 +814,14 @@ dependencies = [
 name = "hlx-backend-tex"
 version = "0.1.0"
 dependencies = [
+ "hayro-syntax",
  "hlx-backend",
+ "hlx-pdf-inc",
  "hlx-scene",
  "hlx-span",
  "hlx-vfs",
  "libc",
+ "pdf-writer",
  "serde",
  "thiserror",
  "ttf-parser",

@@ -9,11 +9,14 @@
 //! cleanly and return `BackendError::UnsupportedPlatform`. Every `unsafe` block is confined to
 //! `unix_ipc` with an explicit `// SAFETY:` justification comment.
 
+pub mod asset_resolver;
 mod backend;
 #[cfg(unix)]
 mod coordinator;
 mod error;
+pub mod launcher;
 mod log_parser;
+pub mod media;
 pub mod protocol;
 pub mod retention;
 mod synctex;
@@ -21,9 +24,20 @@ mod synctex;
 pub mod unix_ipc;
 mod xdv;
 
-pub use crate::backend::{CheckpointedTexBackend, TexBridgeConfig, TexCompileStats};
+pub use crate::asset_resolver::{AssetTier, LsRDatabase, ResolvedAsset, TexAssetResolver};
+pub use crate::backend::{
+    CheckpointedTexBackend, DEFAULT_HANDSHAKE_TIMEOUT, TexBridgeConfig, TexCompileStats,
+};
 pub use crate::error::TexBridgeError;
+#[cfg(unix)]
+pub use crate::launcher::LaunchedWorker;
+pub use crate::launcher::{
+    DEFAULT_WORKER_BINARY_NAME, HLX_XETEX_BIN_ENV, WorkerLaunchSpec, WorkerLauncher,
+};
 pub use crate::log_parser::parse_tex_log;
+pub use crate::media::{
+    MediaBounds, PicBoundsCache, probe_jpeg, probe_media, probe_pdf_page_bounds, probe_png,
+};
 pub use crate::protocol::{
     ClientMessage, HLX_TEX_MAGIC, HandshakeMode, OpenMode, ServerMessage, TEXPRESSO_CLIENT_MAGIC,
     TEXPRESSO_SERVER_MAGIC,

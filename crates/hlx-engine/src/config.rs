@@ -24,6 +24,7 @@ pub const DEFAULT_DIRTY_RECT_PADDING_PT: f64 = DEFAULT_DIRTY_PADDING_PT;
 
 /// Selects which compiler backend powers a [`crate::HotLatexEngine`].
 #[derive(Debug, Clone, Default)]
+#[allow(clippy::large_enum_variant)]
 pub enum BackendKind {
     /// Pure-Rust incremental LaTeX backend with default settings.
     #[default]

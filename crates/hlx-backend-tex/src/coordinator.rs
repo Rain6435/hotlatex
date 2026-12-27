@@ -1,5 +1,6 @@
-//! Unix snapshot coordinator managing checkpointed TeX worker processes, `hlx-vfs` I/O
-//! interception, logarithmic snapshot retention, and streaming XDV + SyncTeX assembly.
+//! Unix snapshot coordinator managing checkpointed TeX worker processes, 3-tier asset
+//! resolution, logarithmic snapshot retention, `.aux`/`.toc`/`.bbl` convergence, and streaming
+//! XDV + SyncTeX assembly.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::os::unix::net::UnixStream;
@@ -13,22 +14,41 @@ use hlx_scene::{DocumentScene, PageScene, ResourceRegistry};
 use hlx_span::{LineIndex, SpanId, SpanTable};
 use hlx_vfs::{ContentHash, EditSummary, FileId, Vfs};
 
+use crate::asset_resolver::{AssetTier, TexAssetResolver};
 use crate::backend::{TexBridgeConfig, TexCompileStats};
 use crate::error::TexBridgeError;
+use crate::launcher::WorkerLauncher;
 use crate::log_parser::parse_tex_log;
-use crate::protocol::{
-    ClientMessage, OpenMode, ServerMessage, server_handshake, write_server_message,
-};
+use crate::media::PicBoundsCache;
+use crate::protocol::{ClientMessage, OpenMode, ServerMessage, write_server_message};
 use crate::retention::select_eviction_victim;
 use crate::synctex::{SourceSpanStore, SyncTexSheet, SyncTexStream, correlate_page_with_synctex};
-use crate::unix_ipc::{read_client_frame_unix, spawn_worker_with_socket, terminate_and_reap};
+use crate::unix_ipc::{read_client_frame_unix, terminate_and_reap};
 use crate::xdv::XdvTranslator;
 
-/// Per-file watermark recorded inside a snapshot or active worker.
+/// Maximum number of automatic `.aux`/`.toc`/`.bbl` convergence passes during
+/// `converge_background`.
+const MAX_CONVERGENCE_PASSES: u32 = 5;
+
+/// Per-file watermark recorded inside a snapshot or active worker for `hlx-vfs` files.
 #[derive(Debug, Clone, Copy)]
 struct SeenFileState {
     seen_pos: u64,
     content_hash: ContentHash,
+}
+
+/// Per-path watermark recorded for Tier 2/3 bundle or system assets read without a `FileId`.
+#[derive(Debug, Clone, Copy)]
+struct SeenExternalState {
+    seen_pos: u64,
+    content_hash: ContentHash,
+}
+
+/// Persisted converged auxiliary output buffer (`.aux`, `.toc`, `.bbl`).
+#[derive(Debug, Clone)]
+struct AuxBuffer {
+    bytes: Arc<[u8]>,
+    hash: ContentHash,
 }
 
 /// Logical handle to an open virtual read or captured write stream inside the active worker.
@@ -41,8 +61,17 @@ enum OpenHandle {
         cursor: usize,
         is_tex: bool,
     },
+    ReadExternal {
+        key: String,
+        track_external: bool,
+        bytes: Arc<[u8]>,
+        content_hash: ContentHash,
+        cursor: usize,
+        is_tex: bool,
+    },
     WriteBuffer {
         kind: OutputKind,
+        aux_key: Option<String>,
         buffer: Vec<u8>,
         cursor: usize,
     },
@@ -74,8 +103,10 @@ struct Snapshot {
     kind: SnapshotKind,
     pages_completed: u32,
     seen_files: BTreeMap<FileId, SeenFileState>,
+    seen_external: BTreeMap<String, SeenExternalState>,
+    seen_aux: BTreeMap<String, Option<ContentHash>>,
     open_handles: BTreeMap<u32, OpenHandle>,
-    aux_bytes: Vec<u8>,
+    written_aux: BTreeMap<String, Vec<u8>>,
     xdv_translator: XdvTranslator,
     synctex_stream: SyncTexStream,
     cached_pages: Vec<Arc<PageScene>>,
@@ -114,6 +145,33 @@ impl Snapshot {
         }
         true
     }
+
+    fn is_valid_for_aux(&self, aux_buffers: &BTreeMap<String, AuxBuffer>) -> bool {
+        for (key, seen_hash) in &self.seen_aux {
+            let current_hash = aux_buffers.get(key).map(|entry| entry.hash);
+            if *seen_hash != current_hash {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn is_valid_for_external(
+        &self,
+        resolver: &mut TexAssetResolver,
+        root_file: FileId,
+        vfs: &Vfs,
+    ) -> bool {
+        for (key, seen) in &self.seen_external {
+            let Some(resolved) = resolver.resolve_read(key, Some(root_file), vfs) else {
+                return false;
+            };
+            if resolved.hash != seen.content_hash {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 /// State of the currently executing worker process.
@@ -122,8 +180,10 @@ struct ActiveWorker {
     is_direct_child: bool,
     stream: UnixStream,
     seen_files: BTreeMap<FileId, SeenFileState>,
+    seen_external: BTreeMap<String, SeenExternalState>,
+    seen_aux: BTreeMap<String, Option<ContentHash>>,
     open_handles: BTreeMap<u32, OpenHandle>,
-    aux_bytes: Vec<u8>,
+    written_aux: BTreeMap<String, Vec<u8>>,
     log_bytes: Vec<u8>,
     xdv_translator: XdvTranslator,
     synctex_stream: SyncTexStream,
@@ -144,14 +204,25 @@ struct PendingFork {
     pages_completed: u32,
 }
 
-/// Coordinator managing checkpointed TeX workers, snapshots, image bounds cache, and streaming
-/// page assembly.
+struct SinglePassOutcome {
+    final_pages: Vec<Arc<PageScene>>,
+    pages_executed: Vec<u32>,
+    resumed_from_snapshot: Option<u32>,
+    diagnostics: Vec<Diagnostic>,
+    stopped_early: bool,
+    written_aux: BTreeMap<String, Vec<u8>>,
+}
+
+/// Coordinator managing checkpointed TeX workers, snapshots, 3-tier asset resolution, image
+/// bounds cache, auxiliary convergence, and streaming page assembly.
 pub(crate) struct SnapshotCoordinator {
     config: TexBridgeConfig,
     root_file: Option<FileId>,
     snapshots: Vec<Snapshot>,
     active_worker: Option<ActiveWorker>,
-    pic_cache: BTreeMap<(String, ContentHash, u8, u32), [f64; 4]>,
+    asset_resolver: TexAssetResolver,
+    pic_cache: PicBoundsCache,
+    aux_buffers: BTreeMap<String, AuxBuffer>,
     last_served_bytes: BTreeMap<FileId, Arc<[u8]>>,
     pending_edit_offsets: BTreeMap<FileId, usize>,
     pending_changed_files: BTreeSet<FileId>,
@@ -161,8 +232,6 @@ pub(crate) struct SnapshotCoordinator {
     last_stats: TexCompileStats,
     needs_recompile: bool,
     root_restarts: u64,
-    pic_cache_hits: u64,
-    pic_cache_misses: u64,
 }
 
 impl std::fmt::Debug for SnapshotCoordinator {
@@ -172,6 +241,7 @@ impl std::fmt::Debug for SnapshotCoordinator {
             .field("snapshot_count", &self.snapshots.len())
             .field("has_active_worker", &self.active_worker.is_some())
             .field("pic_cache_len", &self.pic_cache.len())
+            .field("aux_buffer_count", &self.aux_buffers.len())
             .field("last_page_count", &self.last_pages.len())
             .finish()
     }
@@ -185,12 +255,15 @@ impl Drop for SnapshotCoordinator {
 
 impl SnapshotCoordinator {
     pub(crate) fn new(config: TexBridgeConfig) -> Self {
+        let asset_resolver = TexAssetResolver::from_config(&config);
         Self {
             config,
             root_file: None,
             snapshots: Vec::new(),
             active_worker: None,
-            pic_cache: BTreeMap::new(),
+            asset_resolver,
+            pic_cache: PicBoundsCache::new(),
+            aux_buffers: BTreeMap::new(),
             last_served_bytes: BTreeMap::new(),
             pending_edit_offsets: BTreeMap::new(),
             pending_changed_files: BTreeSet::new(),
@@ -200,15 +273,14 @@ impl SnapshotCoordinator {
             last_stats: TexCompileStats::default(),
             needs_recompile: true,
             root_restarts: 0,
-            pic_cache_hits: 0,
-            pic_cache_misses: 0,
         }
     }
 
     pub(crate) fn open_root(&mut self, root_file: FileId, vfs: &Vfs) -> Result<(), TexBridgeError> {
         self.shutdown_all_processes();
         self.root_file = Some(root_file);
-        self.pic_cache.clear();
+        self.pic_cache = PicBoundsCache::new();
+        self.aux_buffers.clear();
         self.last_served_bytes.clear();
         self.pending_edit_offsets.clear();
         self.pending_changed_files.clear();
@@ -307,10 +379,168 @@ impl SnapshotCoordinator {
         }
         self.spans.ensure_indexed(root_file, vfs)?;
 
-        // Invalidate snapshots whose SEEN watermark violates any pending edit.
-        let killed_pids = self.invalidate_affected_snapshots(vfs);
-        let edit_offsets = std::mem::take(&mut self.pending_edit_offsets);
+        // Invalidate snapshots whose SEEN watermark violates any pending edit or auxiliary hash.
+        let mut killed_pids = self.invalidate_affected_snapshots(vfs, root_file);
+        self.pending_edit_offsets.clear();
 
+        let prev_pages = self.last_pages.clone();
+        let max_passes = if stop_after_page.is_some() {
+            1
+        } else {
+            MAX_CONVERGENCE_PASSES
+        };
+
+        let mut passes_run = 0u32;
+        let mut aux_converged = true;
+        let mut last_outcome: Option<SinglePassOutcome> = None;
+
+        for pass_idx in 1..=max_passes {
+            cancel.check().map_err(|_| TexBridgeError::Cancelled)?;
+            passes_run = pass_idx;
+
+            let outcome = self.compile_single_pass(vfs, root_file, stop_after_page, cancel)?;
+            let pass_fatal = outcome
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == Severity::Error);
+            let pass_stopped_early = outcome.stopped_early;
+
+            let mut aux_changed = false;
+            if !pass_fatal && !pass_stopped_early {
+                for (aux_key, bytes) in &outcome.written_aux {
+                    let new_hash = ContentHash::hash_bytes(bytes);
+                    let prev_hash = self.aux_buffers.get(aux_key).map(|entry| entry.hash);
+                    if prev_hash != Some(new_hash) {
+                        aux_changed = true;
+                        self.aux_buffers.insert(
+                            aux_key.clone(),
+                            AuxBuffer {
+                                bytes: Arc::from(bytes.as_slice()),
+                                hash: new_hash,
+                            },
+                        );
+                    }
+                }
+            }
+
+            last_outcome = Some(outcome);
+
+            if pass_fatal || pass_stopped_early {
+                break;
+            }
+
+            if aux_changed {
+                let aux_killed = self.invalidate_aux_affected_snapshots();
+                killed_pids.extend(aux_killed);
+                if pass_idx < max_passes {
+                    continue;
+                }
+                aux_converged = false;
+            } else {
+                aux_converged = true;
+                break;
+            }
+        }
+
+        let outcome = last_outcome.unwrap_or_else(|| SinglePassOutcome {
+            final_pages: prev_pages.clone(),
+            pages_executed: Vec::new(),
+            resumed_from_snapshot: None,
+            diagnostics: Vec::new(),
+            stopped_early: false,
+            written_aux: BTreeMap::new(),
+        });
+
+        let final_pages = outcome.final_pages;
+        let pages_executed = outcome.pages_executed;
+        let resumed_from_snapshot = outcome.resumed_from_snapshot;
+        let diagnostics = outcome.diagnostics;
+        let stopped_early = outcome.stopped_early;
+
+        // Compute changed pages against previous compile.
+        let mut updated_pages = Vec::new();
+        for (idx, page) in final_pages.iter().enumerate() {
+            let changed = prev_pages
+                .get(idx)
+                .is_none_or(|prev| prev.pdf_hash != page.pdf_hash);
+            if changed {
+                updated_pages.push(idx as u32);
+            }
+        }
+
+        // Only replace last_pages if we didn't hit a hard error with zero pages.
+        let has_fatal_error = diagnostics.iter().any(|d| d.severity == Severity::Error);
+        let output_pages =
+            if has_fatal_error && final_pages.len() < prev_pages.len() && !stopped_early {
+                let mut merged = final_pages;
+                for p in prev_pages.iter().skip(merged.len()) {
+                    merged.push(Arc::clone(p));
+                }
+                merged
+            } else {
+                final_pages
+            };
+        if !has_fatal_error || !output_pages.is_empty() {
+            self.last_pages = output_pages.clone();
+        }
+        self.needs_recompile = false;
+
+        let layout_us = start.elapsed().as_micros() as u64;
+        let pages_built = output_pages.len() as u32;
+        let resources_arc = Arc::new(self.resources.clone());
+        let doc_pages = if stop_after_page.is_none() {
+            output_pages.iter().map(|p| (**p).clone()).collect()
+        } else {
+            updated_pages
+                .iter()
+                .filter_map(|&idx| output_pages.get(idx as usize).map(|p| (**p).clone()))
+                .collect()
+        };
+
+        let metrics = CompileMetrics {
+            parse_us: 0,
+            layout_us,
+            cache_hits: u64::from(resumed_from_snapshot.unwrap_or(0)),
+            cache_misses: pages_executed.len() as u64,
+            cache_hit_rate: if pages_built == 0 {
+                1.0
+            } else {
+                f64::from(resumed_from_snapshot.unwrap_or(0)) / f64::from(pages_built)
+            },
+            passes: passes_run.max(1),
+            pages_built,
+        };
+
+        self.last_stats = TexCompileStats {
+            resumed_from_snapshot,
+            pages_executed_this_run: pages_executed,
+            snapshots_killed_last_invalidation: killed_pids,
+            root_restarts: self.root_restarts,
+            pic_cache_hits: self.pic_cache.hits(),
+            pic_cache_misses: self.pic_cache.misses(),
+        };
+
+        Ok(CompileOutput {
+            document: DocumentScene {
+                resources: (*resources_arc).clone(),
+                pages: doc_pages,
+            },
+            pages: output_pages,
+            updated_pages,
+            resources: resources_arc,
+            diagnostics,
+            converged: !stopped_early && !has_fatal_error && aux_converged,
+            metrics,
+        })
+    }
+
+    fn compile_single_pass(
+        &mut self,
+        vfs: &Vfs,
+        root_file: FileId,
+        stop_after_page: Option<u32>,
+        cancel: &CancelToken,
+    ) -> Result<SinglePassOutcome, TexBridgeError> {
         // Terminate any lingering active worker before launching or resuming.
         self.terminate_active_worker();
 
@@ -318,19 +548,29 @@ impl SnapshotCoordinator {
         let mut resumed_from_snapshot = None;
         if let Some(surviving_idx) = self.find_best_surviving_snapshot(stop_after_page) {
             let mut snap = self.snapshots.remove(surviving_idx);
-            // Put any newer snapshots back after checking; actually any newer snapshots are kept
-            // in `self.snapshots`, we only resume from the chosen snapshot.
-            let _ = edit_offsets;
             // Send FLSH immediately so worker flushes read-ahead buffers, and rewind every
             // server-side ReadVfs cursor to the snapshot's exact observed `seen_pos`.
             let _ = write_server_message(&mut snap.stream, &ServerMessage::Flush);
             for handle in snap.open_handles.values_mut() {
-                if let OpenHandle::ReadVfs {
-                    file_id, cursor, ..
-                } = handle
-                    && let Some(seen) = snap.seen_files.get(file_id)
-                {
-                    *cursor = seen.seen_pos as usize;
+                match handle {
+                    OpenHandle::ReadVfs {
+                        file_id, cursor, ..
+                    } => {
+                        if let Some(seen) = snap.seen_files.get(file_id) {
+                            *cursor = seen.seen_pos as usize;
+                        }
+                    }
+                    OpenHandle::ReadExternal {
+                        key,
+                        track_external: true,
+                        cursor,
+                        ..
+                    } => {
+                        if let Some(seen) = snap.seen_external.get(key) {
+                            *cursor = seen.seen_pos as usize;
+                        }
+                    }
+                    OpenHandle::ReadExternal { .. } | OpenHandle::WriteBuffer { .. } => {}
                 }
             }
             let mut pages_in_run = snap.cached_pages.clone();
@@ -343,8 +583,10 @@ impl SnapshotCoordinator {
                 is_direct_child: snap.is_direct_child,
                 stream: snap.stream,
                 seen_files: snap.seen_files,
+                seen_external: snap.seen_external,
+                seen_aux: snap.seen_aux,
                 open_handles: snap.open_handles,
-                aux_bytes: snap.aux_bytes,
+                written_aux: snap.written_aux,
                 log_bytes: Vec::new(),
                 xdv_translator: snap.xdv_translator,
                 synctex_stream: snap.synctex_stream,
@@ -387,6 +629,7 @@ impl SnapshotCoordinator {
                     // Clean EOF without explicit DONE.
                     let _ = self.pair_ready_pages(&mut worker, vfs, root_file);
                     Self::flush_unpaired_xdv_pages(&mut worker);
+                    Self::flush_open_aux_buffers(&mut worker);
                     let log_text = String::from_utf8_lossy(&worker.log_bytes).into_owned();
                     diagnostics.extend(parse_tex_log(
                         &log_text,
@@ -437,9 +680,9 @@ impl SnapshotCoordinator {
                     self.active_worker = Some(worker);
                 }
                 Ok(LoopControl::Done(exit_code)) => {
-                    // Flush any remaining paired XDV/SyncTeX pages, plus any unpaired XDV pages.
                     let _ = self.pair_ready_pages(&mut worker, vfs, root_file);
                     Self::flush_unpaired_xdv_pages(&mut worker);
+                    Self::flush_open_aux_buffers(&mut worker);
                     let log_text = String::from_utf8_lossy(&worker.log_bytes).into_owned();
                     let parsed_diags =
                         parse_tex_log(&log_text, Some(root_file), vfs, &mut self.spans);
@@ -481,11 +724,16 @@ impl SnapshotCoordinator {
             }
         }
 
-        // Extract emitted pages and run stats from finished worker (if any).
-        let (final_pages, pages_executed) = if let Some(worker) = self.active_worker.take() {
-            (worker.pages_in_run, worker.pages_executed_this_run)
+        if let Some(worker) = self.active_worker.take() {
+            Ok(SinglePassOutcome {
+                final_pages: worker.pages_in_run,
+                pages_executed: worker.pages_executed_this_run,
+                resumed_from_snapshot,
+                diagnostics,
+                stopped_early,
+                written_aux: worker.written_aux,
+            })
         } else if let Some(err) = run_error {
-            // Keep pre-error snapshots alive and return error if we have no cached pages.
             if self.last_pages.is_empty() {
                 return Err(err);
             }
@@ -497,104 +745,37 @@ impl SnapshotCoordinator {
                 err.to_string(),
                 None,
             ));
-            (self.last_pages.clone(), Vec::new())
+            Ok(SinglePassOutcome {
+                final_pages: self.last_pages.clone(),
+                pages_executed: Vec::new(),
+                resumed_from_snapshot,
+                diagnostics,
+                stopped_early,
+                written_aux: BTreeMap::new(),
+            })
         } else {
-            (self.last_pages.clone(), Vec::new())
-        };
-
-        // Compute changed pages against previous compile.
-        let mut updated_pages = Vec::new();
-        for (idx, page) in final_pages.iter().enumerate() {
-            let changed = self
-                .last_pages
-                .get(idx)
-                .is_none_or(|prev| prev.pdf_hash != page.pdf_hash);
-            if changed {
-                updated_pages.push(idx as u32);
-            }
+            Ok(SinglePassOutcome {
+                final_pages: self.last_pages.clone(),
+                pages_executed: Vec::new(),
+                resumed_from_snapshot,
+                diagnostics,
+                stopped_early,
+                written_aux: BTreeMap::new(),
+            })
         }
-
-        // Only replace last_pages if we didn't hit a hard error with zero pages.
-        let has_fatal_error = diagnostics.iter().any(|d| d.severity == Severity::Error);
-        let output_pages =
-            if has_fatal_error && final_pages.len() < self.last_pages.len() && !stopped_early {
-                let mut merged = final_pages;
-                for p in self.last_pages.iter().skip(merged.len()) {
-                    merged.push(Arc::clone(p));
-                }
-                merged
-            } else {
-                final_pages
-            };
-        if !has_fatal_error || !output_pages.is_empty() {
-            self.last_pages = output_pages.clone();
-        }
-        self.needs_recompile = false;
-
-        let layout_us = start.elapsed().as_micros() as u64;
-        let pages_built = output_pages.len() as u32;
-        let resources_arc = Arc::new(self.resources.clone());
-        let doc_pages = if stop_after_page.is_none() {
-            output_pages.iter().map(|p| (**p).clone()).collect()
-        } else {
-            updated_pages
-                .iter()
-                .filter_map(|&idx| output_pages.get(idx as usize).map(|p| (**p).clone()))
-                .collect()
-        };
-
-        let metrics = CompileMetrics {
-            parse_us: 0,
-            layout_us,
-            cache_hits: u64::from(resumed_from_snapshot.unwrap_or(0)),
-            cache_misses: pages_executed.len() as u64,
-            cache_hit_rate: if pages_built == 0 {
-                1.0
-            } else {
-                f64::from(resumed_from_snapshot.unwrap_or(0)) / f64::from(pages_built)
-            },
-            passes: 1,
-            pages_built,
-        };
-
-        self.last_stats = TexCompileStats {
-            resumed_from_snapshot,
-            pages_executed_this_run: pages_executed,
-            snapshots_killed_last_invalidation: killed_pids,
-            root_restarts: self.root_restarts,
-            pic_cache_hits: self.pic_cache_hits,
-            pic_cache_misses: self.pic_cache_misses,
-        };
-
-        Ok(CompileOutput {
-            document: DocumentScene {
-                resources: (*resources_arc).clone(),
-                pages: doc_pages,
-            },
-            pages: output_pages,
-            updated_pages,
-            resources: resources_arc,
-            diagnostics,
-            converged: !stopped_early && !has_fatal_error,
-            metrics,
-        })
     }
 
     fn spawn_fresh_root_worker(&self) -> Result<ActiveWorker, TexBridgeError> {
-        let (pid, mut stream) = spawn_worker_with_socket(
-            &self.config.worker_binary,
-            &self.config.worker_args,
-            &self.config.worker_env,
-            &self.config.ipc_env_var,
-        )?;
-        server_handshake(&mut stream, self.config.handshake_mode)?;
+        let launched = WorkerLauncher::launch(&self.config)?;
         Ok(ActiveWorker {
-            pid,
+            pid: launched.pid,
             is_direct_child: true,
-            stream,
+            stream: launched.stream,
             seen_files: BTreeMap::new(),
+            seen_external: BTreeMap::new(),
+            seen_aux: BTreeMap::new(),
             open_handles: BTreeMap::new(),
-            aux_bytes: Vec::new(),
+            written_aux: BTreeMap::new(),
             log_bytes: Vec::new(),
             xdv_translator: XdvTranslator::new(
                 self.config.default_page_size,
@@ -638,32 +819,49 @@ impl SnapshotCoordinator {
         best
     }
 
-    fn invalidate_affected_snapshots(&mut self, vfs: &Vfs) -> Vec<u32> {
-        if self.pending_edit_offsets.is_empty() {
+    fn invalidate_affected_snapshots(&mut self, vfs: &Vfs, root_file: FileId) -> Vec<u32> {
+        let has_edits = !self.pending_edit_offsets.is_empty();
+        let has_external = self.snapshots.iter().any(|s| !s.seen_external.is_empty());
+        let has_aux = self.snapshots.iter().any(|s| !s.seen_aux.is_empty());
+
+        if !has_edits && !has_external && !has_aux {
             return Vec::new();
         }
 
         let mut current_hashes = BTreeMap::new();
-        let all_seen_files: BTreeSet<FileId> = self
-            .snapshots
-            .iter()
-            .flat_map(|s| s.seen_files.keys().copied())
-            .collect();
-        for fid in all_seen_files {
-            if let Ok(resolved) = vfs.read(fid) {
-                current_hashes.insert(fid, resolved.hash);
+        if has_edits {
+            let all_seen_files: BTreeSet<FileId> = self
+                .snapshots
+                .iter()
+                .flat_map(|s| s.seen_files.keys().copied())
+                .collect();
+            for fid in all_seen_files {
+                if let Ok(resolved) = vfs.read(fid) {
+                    current_hashes.insert(fid, resolved.hash);
+                }
             }
         }
 
         let mut survivors = Vec::with_capacity(self.snapshots.len());
         let mut doomed = Vec::new();
         for mut snap in self.snapshots.drain(..) {
-            if snap.is_valid_for_edits(&self.pending_edit_offsets, &current_hashes) {
-                for (&fid, seen) in &mut snap.seen_files {
-                    if self.pending_edit_offsets.contains_key(&fid)
-                        && let Some(&new_hash) = current_hashes.get(&fid)
-                    {
-                        seen.content_hash = new_hash;
+            let vfs_ok =
+                !has_edits || snap.is_valid_for_edits(&self.pending_edit_offsets, &current_hashes);
+            let aux_ok = snap.is_valid_for_aux(&self.aux_buffers);
+            let ext_ok = if vfs_ok && aux_ok && !snap.seen_external.is_empty() {
+                snap.is_valid_for_external(&mut self.asset_resolver, root_file, vfs)
+            } else {
+                true
+            };
+
+            if vfs_ok && aux_ok && ext_ok {
+                if has_edits {
+                    for (&fid, seen) in &mut snap.seen_files {
+                        if self.pending_edit_offsets.contains_key(&fid)
+                            && let Some(&new_hash) = current_hashes.get(&fid)
+                        {
+                            seen.content_hash = new_hash;
+                        }
                     }
                 }
                 survivors.push(snap);
@@ -673,7 +871,24 @@ impl SnapshotCoordinator {
         }
         self.snapshots = survivors;
 
-        // Terminate newest-first and reap every invalidated snapshot process (zero zombies).
+        self.reap_doomed_snapshots(doomed)
+    }
+
+    fn invalidate_aux_affected_snapshots(&mut self) -> Vec<u32> {
+        let mut survivors = Vec::with_capacity(self.snapshots.len());
+        let mut doomed = Vec::new();
+        for snap in self.snapshots.drain(..) {
+            if snap.is_valid_for_aux(&self.aux_buffers) {
+                survivors.push(snap);
+            } else {
+                doomed.push(snap);
+            }
+        }
+        self.snapshots = survivors;
+        self.reap_doomed_snapshots(doomed)
+    }
+
+    fn reap_doomed_snapshots(&self, doomed: Vec<Snapshot>) -> Vec<u32> {
         let mut killed = Vec::with_capacity(doomed.len());
         for snap in doomed.into_iter().rev() {
             let pid = snap.pid;
@@ -701,26 +916,47 @@ impl SnapshotCoordinator {
             } => {
                 match mode {
                     OpenMode::Read | OpenMode::ReadWrite => {
-                        if let Some(vfs_fid) = resolve_open_path(&path, root_file, vfs)
-                            && let Ok(resolved) = vfs.read(vfs_fid)
+                        if is_aux_path(&path) {
+                            let aux_key = normalize_aux_key(&path);
+                            if let Some(aux_entry) = self.lookup_aux_buffer(&aux_key) {
+                                worker
+                                    .seen_aux
+                                    .insert(aux_key.clone(), Some(aux_entry.hash));
+                                worker.open_handles.insert(
+                                    worker_fd,
+                                    OpenHandle::ReadExternal {
+                                        key: aux_key,
+                                        track_external: false,
+                                        bytes: Arc::clone(&aux_entry.bytes),
+                                        content_hash: aux_entry.hash,
+                                        cursor: 0,
+                                        is_tex: false,
+                                    },
+                                );
+                                write_server_message(&mut worker.stream, &ServerMessage::Done)?;
+                                return Ok(LoopControl::Continue);
+                            }
+
+                            if let Some(resolved) =
+                                self.asset_resolver
+                                    .resolve_read(&path, Some(root_file), vfs)
+                            {
+                                worker.seen_aux.insert(aux_key.clone(), Some(resolved.hash));
+                                self.insert_read_handle(worker, worker_fd, &path, resolved);
+                                write_server_message(&mut worker.stream, &ServerMessage::Done)?;
+                                return Ok(LoopControl::Continue);
+                            }
+
+                            worker.seen_aux.entry(aux_key).or_insert(None);
+                            write_server_message(&mut worker.stream, &ServerMessage::Pass)?;
+                            return Ok(LoopControl::Continue);
+                        }
+
+                        if let Some(resolved) =
+                            self.asset_resolver
+                                .resolve_read(&path, Some(root_file), vfs)
                         {
-                            self.last_served_bytes
-                                .insert(vfs_fid, Arc::clone(&resolved.bytes));
-                            worker.seen_files.entry(vfs_fid).or_insert(SeenFileState {
-                                seen_pos: 0,
-                                content_hash: resolved.hash,
-                            });
-                            let is_tex = path.ends_with(".tex") || path.ends_with(".ltx");
-                            worker.open_handles.insert(
-                                worker_fd,
-                                OpenHandle::ReadVfs {
-                                    file_id: vfs_fid,
-                                    bytes: resolved.bytes,
-                                    content_hash: resolved.hash,
-                                    cursor: 0,
-                                    is_tex,
-                                },
-                            );
+                            self.insert_read_handle(worker, worker_fd, &path, resolved);
                             write_server_message(&mut worker.stream, &ServerMessage::Done)?;
                         } else {
                             write_server_message(&mut worker.stream, &ServerMessage::Pass)?;
@@ -728,10 +964,12 @@ impl SnapshotCoordinator {
                     }
                     OpenMode::Write => {
                         let kind = classify_output_path(&path);
+                        let aux_key = (kind == OutputKind::Aux).then(|| normalize_aux_key(&path));
                         worker.open_handles.insert(
                             worker_fd,
                             OpenHandle::WriteBuffer {
                                 kind,
+                                aux_key,
                                 buffer: Vec::new(),
                                 cursor: 0,
                             },
@@ -746,7 +984,8 @@ impl SnapshotCoordinator {
                 max_len,
             } => {
                 // If we just resumed a surviving snapshot, fork immediately so the snapshot itself
-                // stays clean and preserved in `self.snapshots` while the child continues execution.
+                // stays clean and preserved in `self.snapshots` while the child continues
+                // execution.
                 if worker.preserve_on_next_read {
                     worker.preserve_on_next_read = false;
                     let kind = if worker.pages_completed == 0 {
@@ -762,7 +1001,7 @@ impl SnapshotCoordinator {
                     return Ok(LoopControl::Continue);
                 }
 
-                // Refresh handle buffer from VFS if this file changed since the snapshot was taken.
+                // Refresh VFS handle buffer if this file changed since the snapshot was taken.
                 if let Some(OpenHandle::ReadVfs {
                     file_id,
                     bytes,
@@ -828,11 +1067,15 @@ impl SnapshotCoordinator {
                         cursor,
                         is_tex,
                         ..
+                    })
+                    | Some(OpenHandle::ReadExternal {
+                        bytes,
+                        cursor,
+                        is_tex,
+                        ..
                     }) => {
                         let start = (*cursor).min(bytes.len());
                         let mut end = start.saturating_add(max_len as usize).min(bytes.len());
-                        // For `.tex` files, stop right after `\begin{document}\n` so the Preamble
-                        // Snapshot captures the exact boundary before body execution.
                         if *is_tex
                             && !worker.preamble_checkpoint_taken
                             && let Some(preamble_end) = find_preamble_end(bytes)
@@ -854,19 +1097,37 @@ impl SnapshotCoordinator {
                 file_id: worker_fd,
                 byte_pos,
             } => {
-                if let Some(OpenHandle::ReadVfs { file_id, .. }) =
-                    worker.open_handles.get(&worker_fd)
-                {
-                    let hash = vfs
-                        .read(*file_id)
-                        .map(|r| r.hash)
-                        .unwrap_or_else(|_| ContentHash::hash_bytes(&[]));
-                    let entry = worker.seen_files.entry(*file_id).or_insert(SeenFileState {
-                        seen_pos: byte_pos,
-                        content_hash: hash,
-                    });
-                    entry.seen_pos = entry.seen_pos.max(byte_pos);
-                    entry.content_hash = hash;
+                match worker.open_handles.get(&worker_fd) {
+                    Some(OpenHandle::ReadVfs { file_id, .. }) => {
+                        let hash = vfs
+                            .read(*file_id)
+                            .map(|r| r.hash)
+                            .unwrap_or_else(|_| ContentHash::hash_bytes(&[]));
+                        let entry = worker.seen_files.entry(*file_id).or_insert(SeenFileState {
+                            seen_pos: byte_pos,
+                            content_hash: hash,
+                        });
+                        entry.seen_pos = entry.seen_pos.max(byte_pos);
+                        entry.content_hash = hash;
+                    }
+                    Some(OpenHandle::ReadExternal {
+                        key,
+                        track_external: true,
+                        content_hash,
+                        ..
+                    }) => {
+                        let entry =
+                            worker
+                                .seen_external
+                                .entry(key.clone())
+                                .or_insert(SeenExternalState {
+                                    seen_pos: byte_pos,
+                                    content_hash: *content_hash,
+                                });
+                        entry.seen_pos = entry.seen_pos.max(byte_pos);
+                        entry.content_hash = *content_hash;
+                    }
+                    _ => {}
                 }
                 Ok(LoopControl::Continue)
             }
@@ -881,9 +1142,6 @@ impl SnapshotCoordinator {
                     pages_completed: worker.pages_completed,
                 });
 
-                // Save the *parent* worker (frozen at the exact pre-edit/page boundary) into
-                // `self.snapshots`, and continue active compilation on the newly forked *child*
-                // process!
                 let parent_pid = worker.pid;
                 let parent_direct = worker.is_direct_child;
                 let parent_stream = std::mem::replace(&mut worker.stream, child_stream);
@@ -894,8 +1152,10 @@ impl SnapshotCoordinator {
                     kind: pending.kind,
                     pages_completed: pending.pages_completed,
                     seen_files: worker.seen_files.clone(),
+                    seen_external: worker.seen_external.clone(),
+                    seen_aux: worker.seen_aux.clone(),
                     open_handles: worker.open_handles.clone(),
-                    aux_bytes: worker.aux_bytes.clone(),
+                    written_aux: worker.written_aux.clone(),
                     xdv_translator: worker.xdv_translator.clone(),
                     synctex_stream: worker.synctex_stream.clone(),
                     cached_pages: worker.pages_in_run.clone(),
@@ -915,6 +1175,7 @@ impl SnapshotCoordinator {
                     kind,
                     buffer,
                     cursor,
+                    ..
                 }) = worker.open_handles.get_mut(&worker_fd)
                 {
                     let end = (*cursor).saturating_add(data.len());
@@ -930,10 +1191,11 @@ impl SnapshotCoordinator {
 
                 match kind {
                     OutputKind::Xdv => {
-                        let pages = worker.xdv_translator.push_bytes(
+                        let pages = worker.xdv_translator.push_bytes_with_resolver(
                             &data,
                             &mut self.resources,
                             Some(vfs),
+                            Some(&mut self.asset_resolver),
                         )?;
                         for page in pages {
                             worker.pending_xdv_pages.push_back(page);
@@ -950,10 +1212,7 @@ impl SnapshotCoordinator {
                     OutputKind::Log => {
                         worker.log_bytes.extend_from_slice(&data);
                     }
-                    OutputKind::Aux => {
-                        worker.aux_bytes.extend_from_slice(&data);
-                    }
-                    OutputKind::Other => {}
+                    OutputKind::Aux | OutputKind::Other => {}
                 }
                 write_server_message(&mut worker.stream, &ServerMessage::Done)?;
                 Ok(LoopControl::Continue)
@@ -964,7 +1223,8 @@ impl SnapshotCoordinator {
             } => {
                 if let Some(handle) = worker.open_handles.get_mut(&worker_fd) {
                     match handle {
-                        OpenHandle::ReadVfs { bytes, cursor, .. } => {
+                        OpenHandle::ReadVfs { bytes, cursor, .. }
+                        | OpenHandle::ReadExternal { bytes, cursor, .. } => {
                             *cursor = (pos as usize).min(bytes.len());
                         }
                         OpenHandle::WriteBuffer { buffer, cursor, .. } => {
@@ -976,7 +1236,15 @@ impl SnapshotCoordinator {
                 Ok(LoopControl::Continue)
             }
             ClientMessage::Close { file_id: worker_fd } => {
-                worker.open_handles.remove(&worker_fd);
+                if let Some(OpenHandle::WriteBuffer {
+                    kind: OutputKind::Aux,
+                    aux_key: Some(key),
+                    buffer,
+                    ..
+                }) = worker.open_handles.remove(&worker_fd)
+                {
+                    worker.written_aux.insert(key, buffer);
+                }
                 write_server_message(&mut worker.stream, &ServerMessage::Done)?;
                 Ok(LoopControl::Continue)
             }
@@ -986,23 +1254,113 @@ impl SnapshotCoordinator {
                 page,
                 bounds,
             } => {
-                let hash = pic_content_hash(&path, root_file, vfs);
-                self.pic_cache.insert((path, hash, kind, page), bounds);
+                let hash = self
+                    .asset_resolver
+                    .content_hash_for_path(&path, Some(root_file), vfs);
+                self.pic_cache.insert(path, hash, kind, page, bounds);
                 write_server_message(&mut worker.stream, &ServerMessage::Done)?;
                 Ok(LoopControl::Continue)
             }
             ClientMessage::GetPic { path, kind, page } => {
-                let hash = pic_content_hash(&path, root_file, vfs);
-                if let Some(&bounds) = self.pic_cache.get(&(path, hash, kind, page)) {
-                    self.pic_cache_hits = self.pic_cache_hits.saturating_add(1);
+                let hash = self
+                    .asset_resolver
+                    .content_hash_for_path(&path, Some(root_file), vfs);
+                if let Some(bounds) = self.pic_cache.get(&path, hash, kind, page) {
                     write_server_message(&mut worker.stream, &ServerMessage::PicBounds(bounds))?;
                 } else {
-                    self.pic_cache_misses = self.pic_cache_misses.saturating_add(1);
                     write_server_message(&mut worker.stream, &ServerMessage::Pass)?;
                 }
                 Ok(LoopControl::Continue)
             }
             ClientMessage::Done { exit_code } => Ok(LoopControl::Done(exit_code)),
+        }
+    }
+
+    fn insert_read_handle(
+        &mut self,
+        worker: &mut ActiveWorker,
+        worker_fd: u32,
+        raw_path: &str,
+        resolved: crate::asset_resolver::ResolvedAsset,
+    ) {
+        match resolved.tier {
+            AssetTier::Vfs {
+                file_id: Some(vfs_fid),
+                ..
+            } => {
+                self.last_served_bytes
+                    .insert(vfs_fid, Arc::clone(&resolved.bytes));
+                worker.seen_files.entry(vfs_fid).or_insert(SeenFileState {
+                    seen_pos: 0,
+                    content_hash: resolved.hash,
+                });
+                worker.open_handles.insert(
+                    worker_fd,
+                    OpenHandle::ReadVfs {
+                        file_id: vfs_fid,
+                        bytes: resolved.bytes,
+                        content_hash: resolved.hash,
+                        cursor: 0,
+                        is_tex: resolved.is_tex,
+                    },
+                );
+            }
+            AssetTier::Vfs { file_id: None, .. }
+            | AssetTier::Bundle { .. }
+            | AssetTier::SystemTex { .. } => {
+                let key = normalize_aux_key(raw_path);
+                worker
+                    .seen_external
+                    .entry(key.clone())
+                    .or_insert(SeenExternalState {
+                        seen_pos: 0,
+                        content_hash: resolved.hash,
+                    });
+                worker.open_handles.insert(
+                    worker_fd,
+                    OpenHandle::ReadExternal {
+                        key,
+                        track_external: true,
+                        bytes: resolved.bytes,
+                        content_hash: resolved.hash,
+                        cursor: 0,
+                        is_tex: resolved.is_tex,
+                    },
+                );
+            }
+        }
+    }
+
+    fn lookup_aux_buffer(&self, aux_key: &str) -> Option<&AuxBuffer> {
+        if let Some(entry) = self.aux_buffers.get(aux_key) {
+            return Some(entry);
+        }
+        let base = aux_key.rsplit('/').next().unwrap_or(aux_key);
+        self.aux_buffers.get(base)
+    }
+
+    fn flush_open_aux_buffers(worker: &mut ActiveWorker) {
+        let open_keys: Vec<u32> = worker
+            .open_handles
+            .iter()
+            .filter_map(|(&fd, h)| match h {
+                OpenHandle::WriteBuffer {
+                    kind: OutputKind::Aux,
+                    aux_key: Some(_),
+                    ..
+                } => Some(fd),
+                _ => None,
+            })
+            .collect();
+        for fd in open_keys {
+            if let Some(OpenHandle::WriteBuffer {
+                aux_key: Some(key),
+                buffer,
+                ..
+            }) = worker.open_handles.remove(&fd)
+            {
+                worker.written_aux.insert(key, buffer);
+            }
         }
     }
 
@@ -1047,7 +1405,6 @@ impl SnapshotCoordinator {
     }
 
     fn insert_snapshot_with_retention(&mut self, snapshot: Snapshot) {
-        // Avoid duplicate snapshot entries for the same `(kind, pages_completed)`.
         if let Some(pos) = self
             .snapshots
             .iter()
@@ -1068,7 +1425,6 @@ impl SnapshotCoordinator {
             (s.pages_completed, kind_rank)
         });
 
-        // Apply logarithmic eviction strictly to Body snapshots; Preamble is preserved.
         loop {
             let has_preamble = self.has_preamble_snapshot();
             let body_indices: Vec<usize> = self
@@ -1166,6 +1522,16 @@ fn find_preamble_end(bytes: &[u8]) -> Option<usize> {
     }
 }
 
+fn is_aux_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".aux") || lower.ends_with(".toc") || lower.ends_with(".bbl")
+}
+
+fn normalize_aux_key(path: &str) -> String {
+    let replaced = path.trim().replace('\\', "/");
+    replaced.strip_prefix("./").unwrap_or(&replaced).to_owned()
+}
+
 fn classify_output_path(path: &str) -> OutputKind {
     let lower = path.to_ascii_lowercase();
     if lower.ends_with(".xdv") || lower.ends_with(".dvi") {
@@ -1174,38 +1540,9 @@ fn classify_output_path(path: &str) -> OutputKind {
         OutputKind::SyncTex
     } else if lower.ends_with(".log") {
         OutputKind::Log
-    } else if lower.ends_with(".aux") {
+    } else if lower.ends_with(".aux") || lower.ends_with(".toc") || lower.ends_with(".bbl") {
         OutputKind::Aux
     } else {
         OutputKind::Other
     }
-}
-
-fn resolve_open_path(path: &str, root_file: FileId, vfs: &Vfs) -> Option<FileId> {
-    if let Ok(Some(fid)) = vfs.file_id(path)
-        && vfs.read(fid).is_ok()
-    {
-        return Some(fid);
-    }
-    let trimmed = path.strip_prefix("./").unwrap_or(path);
-    if let Ok(Some(fid)) = vfs.file_id(trimmed)
-        && vfs.read(fid).is_ok()
-    {
-        return Some(fid);
-    }
-    if let Ok(root_path) = vfs.path(root_file)
-        && (root_path == trimmed || root_path.ends_with(&format!("/{trimmed}")))
-    {
-        return Some(root_file);
-    }
-    None
-}
-
-fn pic_content_hash(path: &str, root_file: FileId, vfs: &Vfs) -> ContentHash {
-    if let Some(fid) = resolve_open_path(path, root_file, vfs)
-        && let Ok(resolved) = vfs.read(fid)
-    {
-        return resolved.hash;
-    }
-    ContentHash::hash_bytes(path.as_bytes())
 }

@@ -4,7 +4,7 @@
 //! All `unsafe` blocks in `hlx-backend-tex` are confined strictly to this module.
 
 use std::ffi::OsStr;
-use std::io;
+use std::io::{self, Read, Write};
 use std::mem::{self, MaybeUninit};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -16,7 +16,7 @@ use std::ptr;
 use std::time::{Duration, Instant};
 
 use crate::error::TexBridgeError;
-use crate::protocol::{ClientMessage, read_client_message_body};
+use crate::protocol::{ClientMessage, HandshakeMode, read_client_message_body};
 
 /// Outcome of a POSIX `fork()` call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +83,103 @@ pub fn spawn_worker_with_socket(
     drop(child);
 
     Ok((pid, host_stream))
+}
+
+/// Performs the server-side IPC handshake on `stream` enforcing `timeout`.
+pub fn server_handshake_with_timeout(
+    stream: &mut UnixStream,
+    mode: HandshakeMode,
+    timeout: Duration,
+) -> Result<(), TexBridgeError> {
+    let effective_timeout = timeout.max(Duration::from_millis(1));
+    let deadline = Instant::now() + effective_timeout;
+    let send = mode.server_magic();
+    let expected = mode.client_magic();
+
+    stream.set_write_timeout(Some(effective_timeout))?;
+    stream
+        .write_all(send)
+        .map_err(|err| TexBridgeError::WorkerHandshakeFailed {
+            reason: format!("failed sending server handshake magic: {err}"),
+        })?;
+    stream
+        .flush()
+        .map_err(|err| TexBridgeError::WorkerHandshakeFailed {
+            reason: format!("failed flushing server handshake magic: {err}"),
+        })?;
+
+    let mut actual = vec![0u8; expected.len()];
+    let mut filled = 0usize;
+    let raw_fd = stream.as_raw_fd();
+
+    while filled < actual.len() {
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(TexBridgeError::WorkerHandshakeFailed {
+                reason: format!(
+                    "timed out after {} ms waiting for worker handshake",
+                    timeout.as_millis()
+                ),
+            });
+        }
+        let remaining_ms = deadline
+            .saturating_duration_since(now)
+            .as_millis()
+            .min(i32::MAX as u128) as i32;
+        let timeout_ms = remaining_ms.max(1);
+
+        let mut pfd = libc::pollfd {
+            fd: raw_fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `pfd` points to valid stack storage for one `pollfd` describing live `raw_fd`.
+        let rc = unsafe { libc::poll(&raw mut pfd, 1, timeout_ms) };
+        if rc < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(TexBridgeError::WorkerHandshakeFailed {
+                reason: format!("poll failed during worker handshake: {err}"),
+            });
+        }
+        if rc == 0 {
+            return Err(TexBridgeError::WorkerHandshakeFailed {
+                reason: format!(
+                    "timed out after {} ms waiting for worker handshake",
+                    timeout.as_millis()
+                ),
+            });
+        }
+
+        let n = stream.read(&mut actual[filled..]).map_err(|err| {
+            TexBridgeError::WorkerHandshakeFailed {
+                reason: format!("error reading worker handshake: {err}"),
+            }
+        })?;
+        if n == 0 {
+            return Err(TexBridgeError::WorkerHandshakeFailed {
+                reason: "worker closed IPC socket before completing handshake".to_owned(),
+            });
+        }
+        filled += n;
+    }
+
+    stream.set_write_timeout(None)?;
+    stream.set_read_timeout(None)?;
+
+    if actual.as_slice() != expected {
+        return Err(TexBridgeError::WorkerHandshakeFailed {
+            reason: format!(
+                "protocol handshake mismatch: expected `{}`, got `{}`",
+                String::from_utf8_lossy(expected),
+                String::from_utf8_lossy(&actual),
+            ),
+        });
+    }
+
+    Ok(())
 }
 
 /// Returns the current process ID as `libc::pid_t`.

@@ -48,7 +48,7 @@ impl From<HlxBackendKind> for BackendKind {
         match value {
             HlxBackendKind::HLX_BACKEND_RUST_INCREMENTAL => Self::RustIncremental,
             HlxBackendKind::HLX_BACKEND_CHECKPOINTED_TEX => {
-                Self::CheckpointedTex(TexWorkerConfig::new("texpresso-xetex"))
+                Self::CheckpointedTex(TexWorkerConfig::default())
             }
         }
     }

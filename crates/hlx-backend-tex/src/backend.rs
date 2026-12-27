@@ -1,22 +1,32 @@
 //! Configuration, telemetry, and [`CompilerBackend`] implementation for
 //! [`CheckpointedTexBackend`].
 
+use std::fmt;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use hlx_backend::{BackendError, CancelToken, CompileOutput, CompilerBackend};
 use hlx_scene::{ResourceRegistry, Size};
 use hlx_span::{LineIndex, SpanTable};
-use hlx_vfs::{EditSummary, FileId, Vfs};
+use hlx_vfs::{BundleProvider, EditSummary, FileId, Vfs};
 
 use crate::error::TexBridgeError;
 use crate::protocol::HandshakeMode;
 
+/// Default startup handshake timeout enforced when launching external TeX workers.
+pub const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Configuration for [`CheckpointedTexBackend`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TexBridgeConfig {
-    /// Path to the checkpointable XeTeX/Tectonic worker executable (e.g. `texpresso-xetex`).
-    pub worker_binary: PathBuf,
+    /// Optional explicit path to the checkpointable XeTeX/Tectonic worker executable.
+    ///
+    /// When `None`, [`crate::WorkerLauncher`] falls back to:
+    /// 1. `HLX_XETEX_BIN` environment variable,
+    /// 2. `texpresso-xetex` on `PATH`,
+    /// 3. sibling `texpresso-xetex` binary next to the current executable.
+    pub worker_binary: Option<PathBuf>,
     /// Additional CLI arguments passed to the worker executable.
     pub worker_args: Vec<String>,
     /// Extra environment variables passed to the worker executable.
@@ -25,6 +35,8 @@ pub struct TexBridgeConfig {
     pub ipc_env_var: String,
     /// Handshake protocol version negotiated with the worker.
     pub handshake_mode: HandshakeMode,
+    /// Maximum duration to wait for the startup IPC handshake (`TEXPRESSOS01` / `TEXPRESSOC01`).
+    pub handshake_timeout: Duration,
     /// Maximum number of live sleeping snapshot processes (including Preamble Snapshot).
     pub max_snapshots: usize,
     /// Default page dimensions used when XDV specials do not specify `papersize`.
@@ -33,6 +45,76 @@ pub struct TexBridgeConfig {
     pub page_origin_pt: (f64, f64),
     /// Grace period after `SIGTERM` before escalating to `SIGKILL` when reaping processes.
     pub termination_grace_period: Duration,
+    /// Optional `.fmt` format search paths (`TEXFORMATS`).
+    pub fmt_search_paths: Vec<PathBuf>,
+    /// Optional extra TeX input search directories (`TEXINPUTS`).
+    pub tex_inputs: Vec<PathBuf>,
+    /// Optional `texmf.cnf` directory/file override (`TEXMFCNF`).
+    pub texmf_cnf: Option<PathBuf>,
+    /// Whether to pass `-interaction=nonstopmode` when launching the worker.
+    pub non_interactive: bool,
+    /// Whether to pass `-synctex=1` when launching the worker.
+    pub synctex: bool,
+    /// Optional Tier 2 content-addressed package bundle provider (`hlx-vfs::BundleProvider`).
+    pub bundle_provider: Option<Arc<dyn BundleProvider>>,
+    /// Whether `TexAssetResolver` may search host system TeX trees (`ls-R` / `kpsewhich`).
+    pub allow_system_tex_search: bool,
+    /// Explicit `texmf` root directories scanned for `ls-R` databases.
+    pub texmf_roots: Vec<PathBuf>,
+    /// Explicit `ls-R` database files loaded by `TexAssetResolver`.
+    pub ls_r_paths: Vec<PathBuf>,
+}
+
+impl fmt::Debug for TexBridgeConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TexBridgeConfig")
+            .field("worker_binary", &self.worker_binary)
+            .field("worker_args", &self.worker_args)
+            .field("worker_env", &self.worker_env)
+            .field("ipc_env_var", &self.ipc_env_var)
+            .field("handshake_mode", &self.handshake_mode)
+            .field("handshake_timeout", &self.handshake_timeout)
+            .field("max_snapshots", &self.max_snapshots)
+            .field("default_page_size", &self.default_page_size)
+            .field("page_origin_pt", &self.page_origin_pt)
+            .field("termination_grace_period", &self.termination_grace_period)
+            .field("fmt_search_paths", &self.fmt_search_paths)
+            .field("tex_inputs", &self.tex_inputs)
+            .field("texmf_cnf", &self.texmf_cnf)
+            .field("non_interactive", &self.non_interactive)
+            .field("synctex", &self.synctex)
+            .field("has_bundle_provider", &self.bundle_provider.is_some())
+            .field("allow_system_tex_search", &self.allow_system_tex_search)
+            .field("texmf_roots", &self.texmf_roots)
+            .field("ls_r_paths", &self.ls_r_paths)
+            .finish()
+    }
+}
+
+impl Default for TexBridgeConfig {
+    fn default() -> Self {
+        Self {
+            worker_binary: None,
+            worker_args: Vec::new(),
+            worker_env: Vec::new(),
+            ipc_env_var: "HLX_TEX_IPC_FD".to_owned(),
+            handshake_mode: HandshakeMode::TeXpresso,
+            handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
+            max_snapshots: 16,
+            default_page_size: Size::US_LETTER,
+            page_origin_pt: (72.0, 72.0),
+            termination_grace_period: Duration::from_millis(500),
+            fmt_search_paths: Vec::new(),
+            tex_inputs: Vec::new(),
+            texmf_cnf: None,
+            non_interactive: true,
+            synctex: true,
+            bundle_provider: None,
+            allow_system_tex_search: true,
+            texmf_roots: Vec::new(),
+            ls_r_paths: Vec::new(),
+        }
+    }
 }
 
 impl TexBridgeConfig {
@@ -40,15 +122,8 @@ impl TexBridgeConfig {
     #[must_use]
     pub fn new(worker_binary: impl Into<PathBuf>) -> Self {
         Self {
-            worker_binary: worker_binary.into(),
-            worker_args: Vec::new(),
-            worker_env: Vec::new(),
-            ipc_env_var: "HLX_TEX_IPC_FD".to_owned(),
-            handshake_mode: HandshakeMode::TeXpresso,
-            max_snapshots: 16,
-            default_page_size: Size::US_LETTER,
-            page_origin_pt: (72.0, 72.0),
-            termination_grace_period: Duration::from_millis(500),
+            worker_binary: Some(worker_binary.into()),
+            ..Self::default()
         }
     }
 }

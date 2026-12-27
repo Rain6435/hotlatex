@@ -134,6 +134,19 @@ pub struct ResolvedFile {
     pub tier: ResolutionTier,
 }
 
+/// Result of resolving a virtual path across VFS tiers without requiring an interned [`FileId`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedPath {
+    /// Interned [`FileId`], if the path was already registered in the VFS.
+    pub file_id: Option<FileId>,
+    /// Content hash of `bytes`.
+    pub hash: ContentHash,
+    /// Shared, immutable file byte buffer.
+    pub bytes: Arc<[u8]>,
+    /// Tier that satisfied the lookup.
+    pub tier: ResolutionTier,
+}
+
 /// Summary returned after applying an incremental text edit or overlay update.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EditSummary {

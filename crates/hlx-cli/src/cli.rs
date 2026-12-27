@@ -164,8 +164,11 @@ pub(crate) fn build_engine_config(
     let backend_kind = match backend {
         BackendArg::Rust => BackendKind::RustIncremental,
         BackendArg::Tex => {
-            let bin = xetex_bin.unwrap_or_else(|| Path::new("texpresso-xetex"));
-            BackendKind::CheckpointedTex(TexWorkerConfig::new(bin))
+            let cfg = match xetex_bin {
+                Some(bin) => TexWorkerConfig::new(bin),
+                None => TexWorkerConfig::default(),
+            };
+            BackendKind::CheckpointedTex(cfg)
         }
     };
     EngineConfig {
