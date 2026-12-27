@@ -19,6 +19,8 @@ export interface ToolbarOptions {
   initialEngine: TypesettingEngine;
   /** Whether the site hosts XeTeX. */
   hasXetex: boolean;
+  /** The page with the licenses, on sites that have one. */
+  licensesUrl?: string;
   onTemplateChange: (id: SampleTemplate['id']) => void;
   onEngineChange: (engine: TypesettingEngine) => void;
   onOpenFiles: (files: File[]) => void;
@@ -141,6 +143,15 @@ export class AppToolbar {
     });
 
     left.append(brand, templateSelect, openBtn, fileInput, engineSelect);
+    if (options.licensesUrl) {
+      const licenses = document.createElement('a');
+      licenses.className = 'licenses-link';
+      licenses.href = options.licensesUrl;
+      licenses.target = '_blank';
+      licenses.textContent = 'Licenses';
+      licenses.title = 'Licenses and source code of everything on this page';
+      left.append(licenses);
+    }
 
     // Center: live telemetry HUD
     const center = document.createElement('div');

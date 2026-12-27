@@ -63,7 +63,7 @@ wasm-pack build crates/hlx-wasm --target web --out-dir ../../web/src/wasm-pkg
 cd web && npm ci && npm run dev
 ```
 
-The editor can also typeset with full LaTeX in the page, with all common packages and the output of pdfLaTeX. [`tools/xetex-wasm`](tools/xetex-wasm/README.md) explains how to build the files that this needs.
+The editor can also typeset with full LaTeX in the page, with all common packages and the output of pdfLaTeX. [`tools/xetex-wasm`](tools/xetex-wasm/README.md) explains how to build the files that this needs, and [`web/demo`](web/demo/README.md) how to put the editor online with them.
 
 To run type-checking, tests, and build the production bundle:
 

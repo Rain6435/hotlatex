@@ -1,0 +1,12 @@
+// Cloudflare Workers with static files only: https://developers.cloudflare.com/workers/static-assets/
+{
+  "name": "hotlatex",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": {
+    "directory": "./dist",
+    // The editor looks for the TeX files and expects an error if there are none.
+    "not_found_handling": "none"
+  }
+}
