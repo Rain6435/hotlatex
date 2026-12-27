@@ -1,0 +1,20 @@
+% Stand-ins for pdfTeX commands that documents and templates use without asking for the engine.
+% They only affect the PDF file, which XeTeX leaves to its driver. `\pdfoutput` is missing on
+% purpose, because packages take it for a sign of pdfTeX.
+\begingroup
+  \catcode`\{=1 \catcode`\}=2 \catcode`\#=6
+  \csname protected\endcsname\gdef\pdfmapfile#1{\special{pdf:mapfile #1}}
+  \csname protected\endcsname\gdef\pdfmapline#1{\special{pdf:mapline #1}}
+  \gdef\pdfglyphtounicode#1#2{}
+  \gdef\pdfinfo#1{}
+  \gdef\pdfcatalog#1{}
+  % All of these share one register that nobody reads.
+  \global\countdef\pdfgentounicode=255
+  \global\let\pdfminorversion=\pdfgentounicode
+  \global\let\pdfcompresslevel=\pdfgentounicode
+  \global\let\pdfobjcompresslevel=\pdfgentounicode
+  \global\let\pdfsuppresswarningpagegroup=\pdfgentounicode
+  \global\let\pdfsuppressptexinfo=\pdfgentounicode
+  \global\let\pdfinclusioncopyfonts=\pdfgentounicode
+  \global\let\pdfinterwordspaceon=\relax
+\endgroup

@@ -54,7 +54,7 @@ for header in "$N/w2c/c-auto.h:w2c" "$NATIVE/texk/kpathsea/c-auto.h:kpathsea" \
         "${header%%:*}" >"$GEN/${header##*:}/$(basename "${header%%:*}")"
 done
 cp "$NATIVE"/texk/kpathsea/{paths.h,kpathsea.h} "$GEN/kpathsea"
-cp "$W2C/xetexdir/XeTeX_ext.c" "$GEN"
+cp "$W2C"/xetexdir/{XeTeX_ext.c,XeTeXFontMgr_FC.cpp} "$GEN"
 python3 -I "$HERE/hooks.py" "$GEN"
 
 # --- ICU data: only what XeTeX can reach ---------------------------------------------------------
@@ -149,7 +149,7 @@ add bibtex "" "$HERE/src/host.c"
 add xetex "$TEX_INC $SYNCTEX -DHLX_XETEX" "$GEN"/{xetex0,xetexini,xetex-pool,XeTeX_ext}.c \
     "$W2C/xetexdir/xetexextra.c" "$W2C/synctexdir/synctex.c" "$W2C/libmd5/md5.c" "$HERE/src/host.c" \
     "$W2C"/xetexdir/{XeTeX_pic,trans}.c "$W2C"/xetexdir/image/{bmpimage,jpegimage,mfileio,numbers,pngimage}.c \
-    "$W2C"/xetexdir/{XeTeXFontInst,XeTeXFontMgr,XeTeXFontMgr_FC,XeTeXLayoutInterface,XeTeXOTMath,hz,pdfimage}.cpp \
+    "$GEN/XeTeXFontMgr_FC.cpp" "$W2C"/xetexdir/{XeTeXFontInst,XeTeXFontMgr,XeTeXLayoutInterface,XeTeXOTMath,hz,pdfimage}.cpp \
     "$HERE/src/fontlist.cpp"
 
 if [ -s "$JOB_LIST" ]; then

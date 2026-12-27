@@ -15,6 +15,12 @@ const MAX_PASSES = 5;
 /** Time after which a pass without any safe point is given up. */
 const STUCK_MS = 20_000;
 
+/**
+ * LaTeX as XeLaTeX or, with 8-bit fonts, as pdfLaTeX has it. XeTeX is the engine of both, so the
+ * second one only looks like pdfTeX.
+ */
+export type TexFormat = 'pdflatex' | 'xelatex';
+
 export interface TexModules {
   xetex: WebAssembly.Module;
   bibtex: WebAssembly.Module;
@@ -67,6 +73,7 @@ const STUCK = Symbol('stuck');
 export class TexSession {
   readonly #modules: TexModules;
   readonly #tree: TexTree;
+  readonly #format: TexFormat;
   readonly #sink: TexSink;
   readonly #work: WorkFiles;
   readonly #mainPath: string;
@@ -94,12 +101,14 @@ export class TexSession {
   constructor(
     modules: TexModules,
     tree: TexTree,
+    format: TexFormat,
     sink: TexSink,
     mainPath: string,
     files: Map<string, Uint8Array>,
   ) {
     this.#modules = modules;
     this.#tree = tree;
+    this.#format = format;
     this.#sink = sink;
     this.#mainPath = `${WORK}/${mainPath}`;
     this.#work = new Map([...files].map(([path, bytes]) => [`${WORK}/${path}`, bytes]));
@@ -165,7 +174,7 @@ export class TexSession {
       this.#modules.xetex,
       [
         '/texmf/bin/xetex',
-        '-fmt=xelatex',
+        `-fmt=${this.#format}`,
         '-progname=xelatex',
         '-interaction=nonstopmode',
         '-synctex=-1',

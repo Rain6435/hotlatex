@@ -488,10 +488,11 @@ fn gradients_patterns_and_transparency_are_drawn() {
         "pdf:exobj",
         // A mask that hides the left half, whose coordinates start at the lower left corner.
         "pdf:bxobj @mask width 612bp height 792bp",
-        "pdf:code 1 g 225 0 25 800 re f",
+        "pdf:code 1 g 75 0 8.33333 300 re f",
         "pdf:exobj <</Group <</S /Transparency /CS /DeviceGray>>>>",
         "pdf:put @states <</masked <</SMask <</S /Luminosity /G @mask>>>>>>",
-        "pdf:code q /masked gs 2 0 0 2 0 0 cm 0 1 0 rg 100 350 25 25 re f Q",
+        "pdf:code q .5 0 0 .5 0 0 cm 2 0 0 2 0 0 cm 3 0 0 3 0 0 cm /masked gs 2 0 0 2 0 0 cm",
+        "pdf:code 0 1 0 rg 33.33333 116.66667 8.33333 8.33333 re f Q",
         // A pattern of vertical stripes.
         "pdf:stream @stripes (0 0 4 8 re f) <</Type /Pattern /PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 8 8] /XStep 8 /YStep 8 /Resources <<>>>>",
         "pdf:put @patterns <</stripes @stripes>>",

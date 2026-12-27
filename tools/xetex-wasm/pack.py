@@ -34,8 +34,9 @@ UNWANTED = re.compile(
     r"|^tex/generic/context/|^fonts/.*\.pdf$"
 )
 
-# `texlive-fonts-extra` is larger than everything else together, so only its common families are
-# packed.
+# `texlive-fonts-extra` is larger than everything else together, so only its common families and
+# its small ones are packed.
+SMALL_FAMILY = 2_000_000
 EXTRA_FAMILIES = set(
     """academicons arev bbold-type1 bera boondox cabin calligra-type1 cascadia-code charissil
     cinzel cmbright cochineal comfortaa cormorantgaramond crimson crimsonpro cyklop dejavu
@@ -54,13 +55,25 @@ REQUIRE = re.compile(rb"\\(?:RequirePackage|usepackage|LoadClass)\s*(?:\[[^\]]*\
 
 
 def extra_font_directories():
-    """Returns the font directories of `texlive-fonts-extra` that are not packed."""
+    """Returns the directories of large font families that are not packed."""
+    packages = ["texlive-fonts-extra", "texlive-fonts-extra-links"]
     listing = subprocess.run(
-        ["dpkg", "-L", "texlive-fonts-extra", "texlive-fonts-extra-links"], capture_output=True, text=True, check=True
+        ["dpkg", "-L", *packages], capture_output=True, text=True, check=True
     ).stdout
     pattern = re.compile(r"^/usr/share/texlive/texmf-dist/(fonts/\w+/[^/]+/([^/]+))$", re.M)
+    families = {}
+    for match in pattern.finditer(listing):
+        families.setdefault(match.group(2), []).append(match.group(1))
+
+    def size(directories):
+        paths = [path for name in directories for path in (ROOTS[0] / name).glob("*")]
+        return sum(path.stat().st_size for path in paths if path.is_file())
+
     return {
-        match.group(1) for match in pattern.finditer(listing) if match.group(2) not in EXTRA_FAMILIES
+        directory
+        for family, directories in families.items()
+        if family not in EXTRA_FAMILIES and size(directories) > SMALL_FAMILY
+        for directory in directories
     }
 
 
@@ -134,7 +147,7 @@ def write_blob(output, files, paths):
 def font_list(files):
     """Describes the fonts for fontlist.cpp."""
     by_source = {str(files[path]): path for path in files if path.startswith("fonts/")}
-    fields = "%{file}\t%{index}\t%{weight}\t%{width}\t%{slant}\t%{[]family{%{family}|}}\t%{[]style{%{style}|}}\t%{[]fullname{%{fullname}|}}\n"
+    fields = "%{file}\t%{index}\t%{weight}\t%{width}\t%{slant}\t%{[]family{%{family}|}}\t%{[]style{%{style}|}}\t%{[]fullname{%{fullname}|}}%{postscriptname}\n"
     fonts = [source for source in by_source if source.endswith((".otf", ".ttf", ".ttc", ".pfb"))]
     lines = []
     for start in range(0, len(fonts), 500):

@@ -1,15 +1,17 @@
 import { TexTree, TREE_ROOT, type TreeIndex } from './texTree.ts';
-import type { TexModules } from './texSession.ts';
+import type { TexFormat, TexModules } from './texSession.ts';
 
-/** Engines, format and TeX tree, ready to typeset. */
+/** Engines and TeX tree, ready to typeset. */
 export interface TexInstallation {
   modules: TexModules;
   tree: TexTree;
+  /** Downloads a format, unless that is done, and adds it to the tree. */
+  loadFormat(format: TexFormat): Promise<void>;
   /** Downloads the packages that `source` loads. */
   prefetch(source: string): Promise<void>;
 }
 
-const START_FILES = ['index.json', 'xetex.wasm', 'bibtex.wasm', 'xelatex.fmt.gz'] as const;
+const START_FILES = ['index.json', 'xetex.wasm', 'bibtex.wasm'] as const;
 
 /** Whether the files made by `tools/xetex-wasm` are hosted at `baseUrl`. */
 export async function isTexAvailable(baseUrl: string): Promise<boolean> {
@@ -22,7 +24,7 @@ export async function isTexAvailable(baseUrl: string): Promise<boolean> {
   }
 }
 
-/** Downloads what every document needs; `onProgress` gets the number of bytes so far. */
+/** Downloads what every document needs. `onProgress` gets the number of bytes so far, also for later downloads. */
 export async function loadTex(
   baseUrl: string,
   onProgress: (bytes: number) => void,
@@ -50,11 +52,8 @@ export async function loadTex(
     }
     return bytes;
   };
-  const [index, xetex, bibtex, format] = await Promise.all(
-    START_FILES.map(async (path) => {
-      const bytes = await download(path);
-      return path.endsWith('.gz') ? gunzip(bytes) : bytes;
-    }),
+  const [index, xetex, bibtex] = await Promise.all(
+    START_FILES.map(download),
   );
   const [xetexModule, bibtexModule] = await Promise.all([
     WebAssembly.compile(xetex as BufferSource),
@@ -64,10 +63,23 @@ export async function loadTex(
     JSON.parse(new TextDecoder().decode(index)) as TreeIndex,
     (blob) => downloadNow(`${baseUrl}blobs/${blob}.gz`),
   );
-  tree.add(`${TREE_ROOT}/web2c/xelatex.fmt`, format!);
+  const formats = new Map<TexFormat, Promise<void>>();
+  const loadFormat = (format: TexFormat): Promise<void> => {
+    let loading = formats.get(format);
+    if (!loading) {
+      loading = download(`${format}.fmt.gz`)
+        .then(gunzip)
+        .then((bytes) => tree.add(`${TREE_ROOT}/web2c/${format}.fmt`, bytes));
+      // The next document tries again after a failure.
+      loading.catch(() => formats.delete(format));
+      formats.set(format, loading);
+    }
+    return loading;
+  };
   return {
     modules: { xetex: xetexModule, bibtex: bibtexModule },
     tree,
+    loadFormat,
     prefetch: (source) => tree.prefetch(source, (blob) => download(`blobs/${blob}.gz`)),
   };
 }

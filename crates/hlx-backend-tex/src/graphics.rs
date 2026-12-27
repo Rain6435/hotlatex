@@ -375,7 +375,9 @@ impl PageGraphics {
 
     /// Returns the innermost group if it is still empty, unclipped and owned by this state level.
     fn reusable_group(&mut self) -> Option<&mut OpenGroup> {
-        if self.groups.len() <= self.group_floor() {
+        // A soft mask keeps the coordinates of the group in which it was set.
+        let mask_floor = self.state.mask.as_ref().map_or(0, |mask| mask.open_groups);
+        if self.groups.len() <= self.group_floor().max(mask_floor) {
             return None;
         }
         self.groups

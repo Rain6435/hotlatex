@@ -20,9 +20,21 @@ def edit(name, *replacements):
     path.write_text(text, encoding="latin-1")
 
 
+# Location of `XeTeX_default_input_mode`.
+source = (directory / "xetex0.c").read_text(encoding="latin-1")
+input_mode = re.search(
+    r"getencodingmodeandinfo \( addressof \( j \) \) ;\s+(eqtb \[\d+L \]\.cint )= i ;", source
+).group(1)
+
 edit(
     "xetex0.c",
     (r"\Z", "\n"),
+    # With `\XeTeXdefaultencoding "bytes"`, characters are bytes of UTF-8 in output files as well.
+    (
+        r"(\nzprintchar \( integer s \).*?return ;\s+\} \n)",
+        rf"\1  if ( ( s >= 128 ) && ( s < 256 ) && ( {input_mode} == RAW ) )\n  {{\n"
+        r"    printrawchar ( s , true ) ;\n    return ;\n  }\n",
+    ),
     (
         r'(#include "xetexd.h")',
         r"\1\nint hlx_is_resumed ( void ) ;\nvoid hlx_safe_point ( void ) ;\n"
@@ -45,4 +57,10 @@ edit(
         r"\1\n    hlx_line_read(f->f);\2",
     ),
     (r"(#include <w2c/config.h>)", r"\1\n#include <stdio.h>\nvoid hlx_line_read(FILE *file);"),
+)
+edit(
+    "XeTeXFontMgr_FC.cpp",
+    # The last resort is to open every font for its PostScript name, which would download them all.
+    # `pack.py` has put those names into the list of fonts.
+    (r"(if \(found \|\| cachedAll\)\s+break;\s+)cachedAll = true;", r"\1break;"),
 )

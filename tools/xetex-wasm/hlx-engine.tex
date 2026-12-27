@@ -1,0 +1,124 @@
+% Part of pdflatex.ini that is read after LaTeX. `\hlxxetex` shows XeTeX as it is, which drivers
+% need, and `\hlxpdftex` hides it from packages that would otherwise load Unicode fonts.
+\catcode`\@=11
+\ExplSyntaxOn
+\cs_new_protected:Npn \hlx_engine:nn #1#2
+  {
+    % #1 is the engine that is running, #2 the other one.
+    \clist_map_inline:nn { p, T, F, TF }
+      {
+        \str_if_eq:nnTF { ##1 } { p }
+          {
+            \cs_gset_eq:cN { sys_if_engine_#1_p: } \c_true_bool
+            \cs_gset_eq:cN { sys_if_engine_#2_p: } \c_false_bool
+          }
+          {
+            \cs_gset_eq:cc { sys_if_engine_#1:##1 } { hlx_true:##1 }
+            \cs_gset_eq:cc { sys_if_engine_#2:##1 } { hlx_false:##1 }
+          }
+      }
+    \str_gset:Nn \c_sys_engine_str {#1}
+  }
+\cs_new:Npn \hlx_true:T #1 {#1}
+\cs_new:Npn \hlx_true:F #1 { }
+\cs_new:Npn \hlx_true:TF #1#2 {#1}
+\cs_new:Npn \hlx_false:T #1 { }
+\cs_new:Npn \hlx_false:F #1 {#1}
+\cs_new:Npn \hlx_false:TF #1#2 {#2}
+\cs_new_protected:Npn \hlxxetex
+  {
+    \cs_set_protected:Npn \do ##1
+      {
+        \cs_gset_eq:cc {##1} { hlx:##1 }
+        \cs_gset_eq:cc { tex_##1:D } { hlx:##1 }
+      }
+    \hlxxetexcommands
+    \cs_gset_eq:NN \pdftexversion \tex_undefined:D
+    \cs_gset_eq:NN \pdftexrevision \tex_undefined:D
+    \hlx_engine:nn { xetex } { pdftex }
+    \hlx_iftex:
+  }
+\cs_new_protected:Npn \hlxpdftex
+  {
+    \cs_set_protected:Npn \do ##1 { \cs_gset_eq:cN {##1} \tex_undefined:D }
+    \hlxxetexcommands
+    \tex_globaldefs:D = 1 \scan_stop:
+    \hlxpdftexversion
+    \tex_globaldefs:D = 0 \scan_stop:
+    \hlx_engine:nn { pdftex } { xetex }
+    \hlx_iftex:
+  }
+% Switches of `iftex` and older packages, if they are loaded.
+\cs_new_protected:Npn \hlx_iftex:
+  {
+    \sys_if_engine_xetex:TF
+      { \hlx_switches:NN \iftrue \iffalse }
+      { \hlx_switches:NN \iffalse \iftrue }
+  }
+\cs_new_protected:Npn \hlx_switches:NN #1#2
+  {
+    \clist_map_inline:nn { ifxetex, ifXeTeX }
+      { \cs_if_exist:cT {##1} { \cs_gset_eq:cN {##1} #1 } }
+    \clist_map_inline:nn { ifpdftex, ifPDFTeX }
+      { \cs_if_exist:cT {##1} { \cs_gset_eq:cN {##1} #2 } }
+  }
+\cs_undefine:N \pdfoutput
+\cs_undefine:N \tex_pdfoutput:D
+\ExplSyntaxOff
+
+% Packages may load others, so the engine that was shown before comes back in the end.
+\def\hlxshown{\hlxxetex}
+\def\hlxstack{}
+\def\hlxshow#1{%
+  \xdef\hlxstack{{\noexpand#1}\hlxstack}#1%
+}
+\def\hlxback{\expandafter\hlxpop\hlxstack\hlxend}
+\def\hlxpop#1#2\hlxend{\gdef\hlxstack{#2}\hlxtop#2{\hlxxetex}\hlxend}
+\def\hlxtop#1#2\hlxend{#1}
+\def\do#1{%
+  \AddToHook{package/#1/before}{\hlxshow\hlxpdftex}%
+  \AddToHook{package/#1/after}{\hlxback}%
+}
+% Font packages that load OpenType fonts with XeTeX and Type 1 fonts with pdfTeX.
+\do{Alegreya}\do{AlegreyaSans}\do{CharisSIL}\do{CooperHewitt}\do{PoiretOne}\do{TheanoDidot}
+\do{TheanoModern}\do{TheanoOldStyle}\do{almendra}\do{classicthesis}\do{countriesofeurope}\do{forum}
+\do{hep-font}\do{junicode}\do{stix2}\do{tudscrfonts}\do{moderncviconssymbols}
+\do{Chivo}\do{ClearSans}\do{CormorantGaramond}
+\do{CrimsonPro}\do{FiraMono}\do{FiraSans}\do{GoMono}\do{GoSans}\do{LibreBodoni}\do{LobsterTwo}
+\do{OldStandard}\do{PlayfairDisplay}\do{Rosario}\do{XCharter}\do{academicons}\do{accanthis}
+\do{andika}\do{arimo}\do{arsenal}\do{atkinson}\do{biolinum}\do{bitter}\do{cabin}\do{caladea}
+\do{cantarell}\do{carlito}\do{cinzel}\do{cochineal}\do{coelacanth}\do{comfortaa}\do{comicneue}
+\do{crimson}\do{droidsans}\do{droidsansmono}\do{droidserif}\do{ebgaramond}\do{fbb}
+\do{fontawesome}\do{fontawesome5}\do{fourier-orns}\do{garamondlibre}\do{gelasio}\do{gillius}
+\do{gillius2}\do{heros-otf}\do{ibarra}\do{imfellEnglish}\do{inconsolata}\do{inter}\do{josefin}
+\do{lato}\do{libertine}\do{libertineMono}\do{libertineRoman}\do{libertinus}\do{librebaskerville}
+\do{librecaslon}\do{librefranklin}\do{linguisticspro}\do{marcellus}\do{merriweather}
+\do{mintspirit}\do{mintspirit2}\do{newpx}\do{newpxmath}\do{newpxtext}\do{newtx}\do{newtxmath}
+\do{newtxsf}\do{newtxtext}\do{newtxtt}\do{noto}\do{noto-mono}\do{noto-sans}\do{noto-serif}
+\do{nunito}\do{opensans}\do{overlock}\do{plex-mono}\do{plex-sans}\do{plex-serif}\do{quattrocento}
+\do{raleway}\do{roboto}\do{roboto-mono}\do{roboto-serif}\do{simpleicons}\do{sourcecodepro}
+\do{sourcesanspro}\do{sourceserifpro}\do{spectral}\do{tinos}\do{universalis}
+\do{babel}\do{beamerfontthememetropolis}\do{beamerthememetropolis}\do{beamerfontthemefocus}
+% Classes and packages that both choose fonts and load drivers.
+\def\do#1{%
+  \AddToHook{class/#1/before}{\hlxshow\hlxpdftex}%
+  \AddToHook{class/#1/after}{\hlxback}%
+}
+\do{acmart}\do{komacv}\do{mitthesis}\do{nostarch}\do{tudscrartcl}\do{tudscrbook}\do{tudscrreprt}\do{tudscrposter}
+\do{moderncv}\do{europecv}\do{europasscv}\do{limecv}\do{asmeconf}\do{asmejour}\do{lni}
+\do{sapthesis}\do{suftesi}\do{skrapport}\do{unifith}
+\def\do#1{%
+  \AddToHook{package/#1/before}{\hlxshow\hlxxetex}%
+  \AddToHook{package/#1/after}{\hlxback}%
+}
+\do{graphics}\do{graphicx}\do{color}\do{xcolor}\do{hyperref}\do{pgf}\do{pgfcore}\do{pgfsys}
+\do{tikz}\do{geometry}\do{microtype}\do{bookmark}\do{animate}\do{media9}\do{rotating}
+\do{hyperxmp}\do{transparent}\do{pdfpages}\do{pdflscape}\do{epstopdf-base}\do{epstopdf}\do{pdfcomment}
+\do{attachfile}\do{attachfile2}\do{embedfile}\do{ocgx2}\do{svg}\do{crop}\do{contour}\do{pict2e}
+% OpenType fonts need the other format. The page starts again with it when it finds this in the log.
+\AddToHook{package/fontspec/before}{%
+  \immediate\write17{hlx: this document needs xelatex}\@@end
+}
+\hlxxetex
+\let\do\noexpand
+\catcode`\@=12

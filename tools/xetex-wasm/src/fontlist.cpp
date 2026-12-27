@@ -1,7 +1,7 @@
 // Answers the Fontconfig calls of XeTeX from `/texmf/fonts.list`, which `pack.py` writes.
 //
 // Each line describes one font with tab-separated fields: file, index, weight, width, slant,
-// families, styles, full names. The last three hold several values separated by `|`.
+// families, styles, full names with the PostScript name. The last three hold several values separated by `|`.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>

@@ -381,7 +381,7 @@ async function handleRequest(req: WorkerRequest): Promise<void> {
       case 'driveBackground': {
         const eng = requireEngine();
         const t0 = performance.now();
-        const texState = texDocument?.proceed();
+        const texState = await texDocument?.proceed();
         const raw = eng.drive_background() as RawPatchResult;
         applyPatchToLiveBuffer(eng, raw);
 
