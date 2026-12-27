@@ -469,6 +469,7 @@ fn make_rich_page(
                 page: target_page,
                 y_pt: 72.0,
             },
+            border: None,
         }),
     )
     .unwrap();
@@ -480,6 +481,7 @@ fn make_rich_page(
         SceneKind::LinkAnnotation(LinkAnnotation {
             rect: Rect::new(160.0, 90.0, 100.0, 16.0).unwrap(),
             target: LinkTarget::ExternalUri("https://example.org/hotlatex".to_string()),
+            border: None,
         }),
     )
     .unwrap();

@@ -1157,3 +1157,52 @@ fn specials_without_a_visible_effect_are_not_reported() {
     ]]);
     assert_eq!(translated.warnings(), Vec::<&str>::new());
 }
+
+/// The frames that `hyperref` draws around links are annotation borders.
+#[test]
+fn link_frames_come_from_the_annotation_dictionary() {
+    let link = |entries: &str| {
+        let special = format!("pdf:ann width 1in height 1in <<{entries}/A<</S/URI/URI(x)/D(d)>>>>");
+        let translated = translate_specials(&[&[&special]]);
+        all_items(&translated.pages[0])
+            .into_iter()
+            .find_map(|item| match &item.kind {
+                SceneKind::LinkAnnotation(link) => Some(link.border.clone()),
+                _ => None,
+            })
+            .expect("a link")
+    };
+    let frame = link("/Border[0 0 1]/H/I/C[0 1 1]").unwrap();
+    assert_eq!(frame.color, Color::rgb8(0, 255, 255));
+    assert_eq!((frame.width_pt, frame.underline), (1.0, false));
+    assert!(frame.dash.is_empty());
+    assert_eq!(
+        link("/Border[0 0 2 [3 1]]/C[1 0 0]").unwrap().dash,
+        [3.0, 1.0]
+    );
+    let underline = link("/BS<</S/U/W 1.5>>/C[1 0 0]").unwrap();
+    assert_eq!((underline.width_pt, underline.underline), (1.5, true));
+    assert_eq!(link("/BS<</S/D/W 1>>/C[1 0 0]").unwrap().dash, [3.0]);
+    for none in [
+        "/Border[0 0 0]/C[0 1 1]",
+        "/Border[0 0 1]",
+        "/Border[0 0 1]/C[]",
+        "/BS<</W 0>>/C[1 0 0]",
+        "",
+    ] {
+        assert_eq!(link(none), None, "{none}");
+    }
+
+    // Lines of text in a `pdf:bann` have the frame too.
+    let mut xdv = builder();
+    xdv.bop(1);
+    xdv.special("pdf:bann<</Subtype/Link/Border[0 0 1]/C[1 0 0]/A<</S/URI/URI(x)>>>>");
+    text(&mut xdv, "one");
+    xdv.special("pdf:eann");
+    xdv.eop();
+    xdv.post();
+    let translated = translate(&xdv.into_bytes(), None);
+    assert!(all_items(&translated.pages[0]).iter().any(
+        |item| matches!(&item.kind, SceneKind::LinkAnnotation(link) if link.border.is_some())
+    ));
+}

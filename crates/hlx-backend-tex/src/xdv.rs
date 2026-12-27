@@ -21,8 +21,8 @@ use crate::media::probe_media;
 use crate::pdf_objects::Pictures;
 use crate::specials::{
     DestY, DestinationTable, dim_option, number_option, parse_color_spec, parse_dest,
-    parse_image_args, parse_link_target, parse_numbers, parse_pdf_color, parse_tex_dim_pt,
-    parse_transform_options, rotation, split_command,
+    parse_image_args, parse_link_border, parse_link_target, parse_numbers, parse_pdf_color,
+    parse_tex_dim_pt, parse_transform_options, rotation, split_command,
 };
 use crate::unsupported;
 
@@ -1363,7 +1363,7 @@ impl XdvTranslator {
                     self.gfx.warn_once(message);
                 }
                 if let Some(target) = parse_link_target(args) {
-                    self.gfx.begin_link(target);
+                    self.gfx.begin_link(target, parse_link_border(args));
                 }
             }
             "eann" | "eannot" | "endann" => self.gfx.end_link(),
@@ -1443,7 +1443,9 @@ impl XdvTranslator {
             canonicalize_zero(width),
             canonicalize_zero(height + depth),
         )?;
-        self.gfx.push_link(self.gfx.to_page_space(rect), target);
+        let border = parse_link_border(dict);
+        self.gfx
+            .push_link(self.gfx.to_page_space(rect), target, border);
         Ok(())
     }
 

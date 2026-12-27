@@ -417,6 +417,16 @@ fn hash_link_annotation(hasher: &mut Hasher, link: &LinkAnnotation) -> Result<()
             hash_str(hasher, uri);
         }
     }
+    // Links without a frame hash as they did before frames existed.
+    if let Some(border) = &link.border {
+        hasher.update(&[0xB0, u8::from(border.underline)]);
+        hash_color(hasher, border.color)?;
+        hash_quantized(hasher, f64::from(border.width_pt), COORD_QUANT_SCALE)?;
+        hash_usize(hasher, border.dash.len());
+        for length in &border.dash {
+            hash_quantized(hasher, f64::from(*length), COORD_QUANT_SCALE)?;
+        }
+    }
     Ok(())
 }
 

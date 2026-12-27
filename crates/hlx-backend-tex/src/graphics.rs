@@ -22,8 +22,8 @@ use std::collections::BTreeSet;
 use hlx_backend::{Diagnostic, DiagnosticCode, Severity};
 use hlx_scene::{
     Color, FillRule, FillStyle, GroupItem, ImageItem, ItemId, LineCap, LineJoin, LinkAnnotation,
-    LinkTarget, MAX_GROUP_DEPTH, PathCmd, PathItem, Point, Rect, SceneError, SceneItem, SceneKind,
-    Size, SpanId, StrokeStyle, Transform2D,
+    LinkBorder, LinkTarget, MAX_GROUP_DEPTH, PathCmd, PathItem, Point, Rect, SceneError, SceneItem,
+    SceneKind, Size, SpanId, StrokeStyle, Transform2D,
 };
 
 use crate::pdf_literal::{Operand, Token, parse_number, tokenize};
@@ -154,6 +154,7 @@ struct OpenGroup {
 #[derive(Debug, Clone)]
 struct ActiveLink {
     target: LinkTarget,
+    border: Option<LinkBorder>,
     rects: Vec<Rect>,
 }
 
@@ -628,10 +629,11 @@ impl PageGraphics {
     // ----- Links -----------------------------------------------------------------------------
 
     /// Starts tracking the extent of everything typeset until [`Self::end_link`].
-    pub(crate) fn begin_link(&mut self, target: LinkTarget) {
+    pub(crate) fn begin_link(&mut self, target: LinkTarget, border: Option<LinkBorder>) {
         self.end_link();
         self.link = Some(ActiveLink {
             target,
+            border,
             rects: Vec::new(),
         });
     }
@@ -642,14 +644,18 @@ impl PageGraphics {
             return;
         };
         for rect in link.rects {
-            self.push_link(rect, link.target.clone());
+            self.push_link(rect, link.target.clone(), link.border.clone());
         }
     }
 
     /// Emits a link annotation for `rect`, given in page space.
-    pub(crate) fn push_link(&mut self, rect: Rect, target: LinkTarget) {
+    pub(crate) fn push_link(&mut self, rect: Rect, target: LinkTarget, border: Option<LinkBorder>) {
         let id = self.alloc_item_id();
-        let kind = SceneKind::LinkAnnotation(LinkAnnotation { rect, target });
+        let kind = SceneKind::LinkAnnotation(LinkAnnotation {
+            rect,
+            target,
+            border,
+        });
         match SceneItem::new(id, rect, SpanId::DETACHED, None, kind) {
             Ok(item) => self.items.push(item),
             Err(err) => self.warn(format!("dropped an invalid link annotation: {err}")),

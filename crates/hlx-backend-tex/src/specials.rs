@@ -2,10 +2,11 @@
 
 #![forbid(unsafe_code)]
 
-use hlx_scene::{Color, LinkTarget, PageScene, ResourceRegistry, SceneItem, SceneKind};
+use hlx_scene::{Color, LinkBorder, LinkTarget, PageScene, ResourceRegistry, SceneItem, SceneKind};
 
 use crate::error::TexBridgeError;
 use crate::pdf_literal::{is_delimiter, is_space, parse_number};
+use crate::pdf_objects::{find_entry, parse_entries};
 
 /// Named destinations (`pdf:dest`) mapped to `(0-based page, distance from page top in pt)`.
 pub type DestinationTable = std::collections::BTreeMap<String, (u32, f64)>;
@@ -333,6 +334,48 @@ pub(crate) fn parse_link_target(dict: &str) -> Option<LinkTarget> {
     string_value(dict, "D")
         .or_else(|| string_value(dict, "Dest"))
         .map(LinkTarget::NamedDest)
+}
+
+/// Reads the frame of a link annotation from its `/Border`, `/BS` and `/C`, as `hyperref` sets
+/// them. A link without a colour, or with a width of zero, has none.
+pub(crate) fn parse_link_border(dict: &str) -> Option<LinkBorder> {
+    let numbers = |value: &str| {
+        let inner = value.trim().strip_prefix('[')?.split([']', '[']).next()?;
+        Some(parse_numbers(inner))
+    };
+    let entries = parse_entries(dict)?;
+    let color = color_from_components(&numbers(find_entry(&entries, "C")?)?)?;
+    let style = find_entry(&entries, "BS").and_then(parse_entries);
+    let (width, dash, underline) = match &style {
+        // `/BS` takes precedence over `/Border`.
+        Some(style) => {
+            let name = find_entry(style, "S");
+            let dash = (name == Some("/D"))
+                .then(|| find_entry(style, "D").and_then(numbers))
+                .map(|dash| dash.unwrap_or_else(|| vec![3.0]));
+            let width = find_entry(style, "W").and_then(parse_number);
+            (width.unwrap_or(1.0), dash, name == Some("/U"))
+        }
+        None => match find_entry(&entries, "Border") {
+            Some(border) => {
+                let border = border.trim().strip_prefix('[')?;
+                let (lengths, dash) = border.split_once('[').map_or((border, None), |(a, b)| {
+                    (a, Some(parse_numbers(b.split(']').next().unwrap_or(b))))
+                });
+                let lengths = parse_numbers(lengths.split(']').next().unwrap_or(lengths));
+                (*lengths.get(2)?, dash, false)
+            }
+            None => (1.0, None, false),
+        },
+    };
+    let dash: Vec<f32> = dash.unwrap_or_default().iter().map(|&v| v as f32).collect();
+    let border = LinkBorder {
+        width_pt: width as f32,
+        color,
+        dash,
+        underline,
+    };
+    border.validate().is_ok().then_some(border)
 }
 
 /// Returns the name, without its slash, that directly follows the name `/key`.

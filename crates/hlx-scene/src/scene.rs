@@ -577,19 +577,52 @@ impl LinkTarget {
     }
 }
 
-/// Non-visual interactive link region attached to a page or group.
+/// Visible frame of a [`LinkAnnotation`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LinkBorder {
+    /// Line width in points (`> 0.0`).
+    pub width_pt: f32,
+    /// Line color.
+    pub color: Color,
+    /// Lengths of the dashes and gaps; empty for a solid line.
+    pub dash: Vec<f32>,
+    /// Only the bottom edge is drawn.
+    pub underline: bool,
+}
+
+impl LinkBorder {
+    /// Validates the line width, color and dash pattern.
+    pub fn validate(&self) -> Result<(), SceneError> {
+        let is_length = |v: &f32| v.is_finite() && *v >= 0.0;
+        if !is_length(&self.width_pt) || self.width_pt == 0.0 || !self.dash.iter().all(is_length) {
+            return Err(SceneError::InvalidGeometry {
+                context: "LinkBorder",
+                reason: "width must be positive and dash lengths must not be negative",
+            });
+        }
+        self.color.validate()
+    }
+}
+
+/// Interactive link region attached to a page or group.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LinkAnnotation {
     /// Hit rectangle in page/group coordinates.
     pub rect: Rect,
     /// Link destination.
     pub target: LinkTarget,
+    /// Frame that viewers draw around the link on screen, but do not print.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border: Option<LinkBorder>,
 }
 
 impl LinkAnnotation {
     /// Validates link rectangle and destination metadata.
     pub fn validate(&self) -> Result<(), SceneError> {
         self.rect.validate()?;
+        if let Some(border) = &self.border {
+            border.validate()?;
+        }
         self.target.validate()
     }
 }

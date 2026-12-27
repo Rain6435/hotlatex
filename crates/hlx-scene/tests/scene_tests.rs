@@ -168,6 +168,7 @@ fn build_complex_page(resources: &ResourceRegistry, font: FontId, image: ImageId
                 page: 3,
                 y_pt: 144.0,
             },
+            border: None,
         }),
     )
     .unwrap();
@@ -179,6 +180,7 @@ fn build_complex_page(resources: &ResourceRegistry, font: FontId, image: ImageId
         SceneKind::LinkAnnotation(LinkAnnotation {
             rect: Rect::new(72.0, 340.0, 100.0, 14.0).unwrap(),
             target: LinkTarget::NamedDest("sec:intro".to_owned()),
+            border: None,
         }),
     )
     .unwrap();
@@ -190,6 +192,7 @@ fn build_complex_page(resources: &ResourceRegistry, font: FontId, image: ImageId
         SceneKind::LinkAnnotation(LinkAnnotation {
             rect: Rect::new(72.0, 360.0, 120.0, 14.0).unwrap(),
             target: LinkTarget::ExternalUri("https://example.org/spec".to_owned()),
+            border: None,
         }),
     )
     .unwrap();
@@ -334,6 +337,7 @@ fn hash_stability_neg_zero_and_subquantum_jitter() {
                     page: 0,
                     y_pt: z + jitter,
                 },
+                border: None,
             }),
         )
         .unwrap();
@@ -1031,6 +1035,7 @@ fn visual_and_pdf_hash_separation() {
         SceneKind::LinkAnnotation(LinkAnnotation {
             rect: Rect::new(72.0, 64.0, 40.0, 12.0).unwrap(),
             target: LinkTarget::ExternalUri("https://hotlatex.dev".to_owned()),
+            border: None,
         }),
     )
     .unwrap();
