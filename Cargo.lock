@@ -805,6 +805,7 @@ dependencies = [
  "hlx-vfs",
  "rustybuzz",
  "serde",
+ "serde_json",
  "thiserror",
  "tree-sitter",
  "ttf-parser",

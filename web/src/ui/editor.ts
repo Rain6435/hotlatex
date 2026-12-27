@@ -26,6 +26,7 @@ import {
 } from '@codemirror/view';
 import { tags } from '@lezer/highlight';
 
+import { latexAutocomplete } from '../latex/autocomplete.ts';
 import type { Utf8EditDelta, WasmDiagnostic } from '../types/protocol.ts';
 import { lineColUtf16ToUtf8Col, utf16RangeToUtf8Range } from '../utils/utf8.ts';
 
@@ -315,6 +316,7 @@ export class LatexEditor {
           highlightSelectionMatches(),
           lintGutter(),
           latexLanguage,
+          latexAutocomplete(),
           EditorView.lineWrapping,
           this.themeCompartment.of(isDark ? darkTheme : lightTheme),
           this.highlightCompartment.of(

@@ -12,6 +12,8 @@ mod backend;
 mod bibtex;
 mod clock;
 mod diagnostics;
+#[cfg(test)]
+mod editor_catalog_tests;
 mod error;
 mod eval;
 mod font;
