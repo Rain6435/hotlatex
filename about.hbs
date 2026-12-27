@@ -1,0 +1,20 @@
+Third-party software in hotlatex
+================================
+
+The hotlatex binaries contain the Rust crates listed below, under the licenses that follow.
+Where a license text names no copyright holder, the crate was published without its license file;
+the authors that it declares are listed next to it.
+{{#each licenses}}
+
+--------------------------------------------------------------------------------
+{{{name}}}
+
+Used by:
+{{#each used_by}}
+{{#if crate.source}}
+  - {{{crate.name}}} {{{crate.version}}}{{#if crate.repository}} ({{{crate.repository}}}){{/if}}{{#if crate.authors}}, by {{#each crate.authors}}{{{this}}}{{#unless @last}}, {{/unless}}{{/each}}{{/if}}
+{{/if}}
+{{/each}}
+
+{{{text}}}
+{{/each}}

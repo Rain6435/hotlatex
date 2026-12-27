@@ -73,6 +73,18 @@ jobs:
       - name: Build hlx-cli (release)
         run: cargo build --release -p hlx-cli
 
+      - name: Install cargo-about
+        uses: taiki-e/install-action@cargo-about
+
+      - name: Collect license texts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/licenses
+          cp LICENSE-MIT LICENSE-APACHE crates/hlx-backend/assets/LICENSE-DEJAVU.txt dist/licenses/
+          cargo about generate --workspace --all-features --locked --fail about.hbs \
+            -o dist/licenses/THIRD-PARTY-LICENSES.txt
+
       - name: Package hotlatex-sdk tarball and SHA-256 checksum
         shell: bash
         run: |
@@ -91,6 +103,7 @@ jobs:
           cp include/hotlatex.h "${STAGE_DIR}/include/hotlatex.h"
           cp examples/c_embed/main.c "${STAGE_DIR}/examples/c_embed/main.c"
           cp README.md "${STAGE_DIR}/README.md"
+          cp dist/licenses/* "${STAGE_DIR}/"
 
           tar -C dist -czf "dist/${ARCHIVE_NAME}.tar.gz" "${ARCHIVE_NAME}"
           (
@@ -169,6 +182,18 @@ jobs:
           echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
           echo "Building WASM package version=${VERSION}"
 
+      - name: Install cargo-about
+        uses: taiki-e/install-action@cargo-about
+
+      - name: Collect license texts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/licenses
+          cp LICENSE-MIT LICENSE-APACHE crates/hlx-backend/assets/LICENSE-DEJAVU.txt dist/licenses/
+          cargo about generate --workspace --all-features --locked --fail about.hbs \
+            -o dist/licenses/THIRD-PARTY-LICENSES.txt
+
       - name: Build hlx-wasm via wasm-pack
         shell: bash
         run: |
@@ -179,6 +204,7 @@ jobs:
           # wasm-pack resolves --out-dir relative to the crate directory (crates/hlx-wasm).
           wasm-pack build crates/hlx-wasm --target web --release --out-dir "../../dist/${PKG_NAME}"
           rm -f "dist/${PKG_NAME}/.gitignore"
+          cp dist/licenses/* "dist/${PKG_NAME}/"
 
           for required in hlx_wasm_bg.wasm hlx_wasm.js hlx_wasm.d.ts package.json; do
             test -f "dist/${PKG_NAME}/${required}"
