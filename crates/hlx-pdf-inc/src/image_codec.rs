@@ -387,8 +387,34 @@ fn decode_png(image_id: ImageId, bytes: &[u8]) -> Result<DecodedImage, PdfError>
 
     let (color_space, samples, smask): (ImageColorSpace, Vec<u8>, Option<Vec<u8>>) =
         match color_type {
-            0 => (ImageColorSpace::Gray, raw, None),
-            2 => (ImageColorSpace::Rgb, raw, None),
+            0 => {
+                // One 16-bit gray value; with 8-bit samples only a zero high byte can match.
+                let key = match trns.as_deref() {
+                    Some([0, gray, ..]) => Some(*gray),
+                    _ => None,
+                };
+                let smask = key.map(|key| {
+                    raw.iter()
+                        .map(|&sample| if sample == key { 0 } else { 255 })
+                        .collect::<Vec<u8>>()
+                });
+                (ImageColorSpace::Gray, raw, smask)
+            }
+            2 => {
+                // One 16-bit value per channel; pixels equal to it are fully transparent.
+                let key = match trns.as_deref() {
+                    Some([0, r, 0, g, 0, b, ..]) => Some([*r, *g, *b]),
+                    _ => None,
+                };
+                let smask = key.map(|key| {
+                    raw.as_chunks::<3>()
+                        .0
+                        .iter()
+                        .map(|&pixel| if pixel == key { 0 } else { 255 })
+                        .collect::<Vec<u8>>()
+                });
+                (ImageColorSpace::Rgb, raw, smask)
+            }
             3 => {
                 let plte = palette.ok_or(PdfError::InvalidImage {
                     image_id: Some(image_id),
@@ -534,5 +560,61 @@ fn paeth_predictor(a: u8, b: u8, c: u8) -> u8 {
         b
     } else {
         c
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use miniz_oxide::inflate::decompress_to_vec_zlib;
+
+    fn png_chunk(out: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        out.extend_from_slice(tag);
+        out.extend_from_slice(data);
+        out.extend_from_slice(&0u32.to_be_bytes());
+    }
+
+    /// One-row, 8-bit PNG of `width` pixels with `color_type`, optional `tRNS`, and the raw row.
+    fn one_row_png(color_type: u8, width: u32, trns: Option<&[u8]>, row: &[u8]) -> Vec<u8> {
+        let mut out = PNG_SIGNATURE.to_vec();
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(&width.to_be_bytes());
+        ihdr.extend_from_slice(&1u32.to_be_bytes());
+        ihdr.extend_from_slice(&[8, color_type, 0, 0, 0]);
+        png_chunk(&mut out, b"IHDR", &ihdr);
+        if let Some(trns) = trns {
+            png_chunk(&mut out, b"tRNS", trns);
+        }
+        let mut filtered = vec![0u8];
+        filtered.extend_from_slice(row);
+        png_chunk(&mut out, b"IDAT", &compress_to_vec_zlib(&filtered, 6));
+        png_chunk(&mut out, b"IEND", &[]);
+        out
+    }
+
+    fn smask_of(bytes: &[u8]) -> Option<Vec<u8>> {
+        match decode_png(ImageId::from_raw(1), bytes).expect("valid PNG") {
+            DecodedImage::FlateRaster {
+                compressed_smask, ..
+            } => compressed_smask.map(|c| decompress_to_vec_zlib(&c).expect("smask inflates")),
+            other => panic!("unexpected image {other:?}"),
+        }
+    }
+
+    #[test]
+    fn gray_trns_value_becomes_a_transparent_soft_mask() {
+        let png = one_row_png(0, 3, Some(&[0, 7]), &[7, 9, 7]);
+        assert_eq!(smask_of(&png), Some(vec![0, 255, 0]));
+        let opaque = one_row_png(0, 3, None, &[7, 9, 7]);
+        assert_eq!(smask_of(&opaque), None);
+    }
+
+    #[test]
+    fn rgb_trns_colour_becomes_a_transparent_soft_mask() {
+        let png = one_row_png(2, 2, Some(&[0, 1, 0, 2, 0, 3]), &[1, 2, 3, 4, 5, 6]);
+        assert_eq!(smask_of(&png), Some(vec![0, 255]));
+        let opaque = one_row_png(2, 2, None, &[1, 2, 3, 4, 5, 6]);
+        assert_eq!(smask_of(&opaque), None);
     }
 }

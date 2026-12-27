@@ -249,6 +249,29 @@ fn runaway_macros_are_an_error_and_terminate() {
 }
 
 #[test]
+fn empty_macro_fan_out_is_bounded_and_reported() {
+    // Each level calls the next one twice and the leaves expand to nothing, so the output stays
+    // empty while the number of expansions doubles at every level.
+    let name = |i: u8| format!("\\m{}", char::from(b'a' + i));
+    let mut preamble = format!("\\newcommand{{{}}}{{}}\n", name(0));
+    for i in 1..=24 {
+        preamble.push_str(&format!(
+            "\\newcommand{{{}}}{{{}{}}}\n",
+            name(i),
+            name(i - 1),
+            name(i - 1)
+        ));
+    }
+    let output = compile(&preamble, &format!("${}$", name(24)));
+    assert!(
+        output
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::MacroRecursionLimit && d.severity == Severity::Error)
+    );
+}
+
+#[test]
 fn undrawable_content_shows_a_placeholder_and_a_warning() {
     let output = compile(
         "",

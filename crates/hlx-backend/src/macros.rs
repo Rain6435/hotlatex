@@ -8,6 +8,9 @@ pub(crate) const MAX_MACRO_DEPTH: usize = 64;
 /// Largest expansion, in bytes, produced for one formula. Stops macros that double at every level.
 const MAX_EXPANSION_BYTES: usize = 1 << 18;
 
+/// Largest number of macro expansions in one formula. Stops fan-out whose output stays empty.
+const MAX_MACRO_EXPANSIONS: usize = 1 << 16;
+
 /// User-defined macro.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct MacroDef {
@@ -108,11 +111,13 @@ impl MacroEnv {
             return out;
         }
         let mut runaway = None;
+        let mut expansions = 0;
         self.expand_into(
             src,
             0,
             &|_| true,
             &mut runaway,
+            &mut expansions,
             &mut |piece, offset, raw| {
                 if raw {
                     out.push_verbatim(piece, offset);
@@ -138,11 +143,13 @@ impl MacroEnv {
         }
         let mut out = String::with_capacity(src.len());
         let mut runaway = None;
+        let mut expansions = 0;
         self.expand_into(
             src,
             0,
             &MacroDef::is_block_level,
             &mut runaway,
+            &mut expansions,
             &mut |piece, _, _| {
                 push_separated(&mut out, piece);
                 out.len()
@@ -159,6 +166,7 @@ impl MacroEnv {
         depth: usize,
         wanted: &dyn Fn(&MacroDef) -> bool,
         runaway: &mut Option<String>,
+        expansions: &mut usize,
         emit: &mut dyn FnMut(&str, usize, bool) -> usize,
     ) {
         let mut pos = 0usize;
@@ -183,16 +191,27 @@ impl MacroEnv {
             copied = pos;
             if def.primitive {
                 emit(&expanded, start, false);
-            } else if depth >= MAX_MACRO_DEPTH || runaway.is_some() {
+            } else if depth >= MAX_MACRO_DEPTH
+                || *expansions >= MAX_MACRO_EXPANSIONS
+                || runaway.is_some()
+            {
                 runaway.get_or_insert_with(|| name.to_owned());
             } else {
+                *expansions += 1;
                 let mut nested = String::new();
-                self.expand_into(&expanded, depth + 1, wanted, runaway, &mut |piece, _, _| {
-                    if nested.len() < MAX_EXPANSION_BYTES {
-                        push_separated(&mut nested, piece);
-                    }
-                    nested.len()
-                });
+                self.expand_into(
+                    &expanded,
+                    depth + 1,
+                    wanted,
+                    runaway,
+                    expansions,
+                    &mut |piece, _, _| {
+                        if nested.len() < MAX_EXPANSION_BYTES {
+                            push_separated(&mut nested, piece);
+                        }
+                        nested.len()
+                    },
+                );
                 if emit(&nested, start, false) >= MAX_EXPANSION_BYTES {
                     runaway.get_or_insert_with(|| name.to_owned());
                 }

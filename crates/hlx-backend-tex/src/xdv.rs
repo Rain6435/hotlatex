@@ -996,7 +996,7 @@ impl XdvTranslator {
             return Ok(StepOutcome::NeedMore);
         }
 
-        let size_pt = ((f64::from(size_dvi.abs())) * self.dvi_to_pt).max(0.1) as f32;
+        let size_pt = ((f64::from(size_dvi.unsigned_abs())) * self.dvi_to_pt).max(0.1) as f32;
         if flags & (XDV_FLAG_EXTEND | XDV_FLAG_SLANT | XDV_FLAG_EMBOLDEN) != 0 {
             self.gfx.warn(format!(
                 "artificial slant, stretch or weight of font `{font_name}` is not drawn"

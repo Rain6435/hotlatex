@@ -11,6 +11,10 @@ use crate::world::{EvalWorld, record_memo_miss};
 
 /// Maximum `@string` macro expansion depth to guard against circular references.
 const MAX_STRING_EXPANSION_DEPTH: usize = 32;
+/// Maximum byte length of one resolved field value; longer expansions are truncated.
+const MAX_STRING_VALUE_LEN: usize = 64 * 1024;
+/// Maximum number of `@string` macro expansions while resolving one field value.
+const MAX_STRING_EXPANSIONS: usize = 10_000;
 
 /// Built-in bibliography formatting and sorting style selected by `\bibliographystyle{...}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -628,7 +632,16 @@ impl<'a> BibParser<'a> {
         let mut fields = BTreeMap::new();
         for (fname, parts) in raw_fields {
             let mut visiting = Vec::new();
-            let resolved = self.eval_string_parts(&parts, &mut visiting, 0);
+            let mut resolved = String::new();
+            let mut expansions = 0;
+            self.eval_string_parts(&parts, &mut visiting, 0, &mut resolved, &mut expansions);
+            if resolved.len() >= MAX_STRING_VALUE_LEN || expansions >= MAX_STRING_EXPANSIONS {
+                self.emit_warning(
+                    at_offset,
+                    DiagnosticCode::MacroRecursionLimit,
+                    format!("`@string` expansion limit reached in entry `{key}`; value truncated"),
+                );
+            }
             let normalized = normalize_ws(&resolved);
             fields.insert(fname, normalized);
         }
@@ -837,16 +850,22 @@ impl<'a> BibParser<'a> {
         }
     }
 
+    /// Appends `parts` to `out`, expanding `@string` references. Stops once the value or the
+    /// expansion budget is exhausted, so exponential fan-out cannot blow up memory or time.
     fn eval_string_parts(
         &mut self,
         parts: &[StringAtom],
         visiting: &mut Vec<String>,
         depth: usize,
-    ) -> String {
-        let mut out = String::new();
+        out: &mut String,
+        expansions: &mut usize,
+    ) {
         for part in parts {
+            if out.len() >= MAX_STRING_VALUE_LEN || *expansions >= MAX_STRING_EXPANSIONS {
+                return;
+            }
             match part {
-                StringAtom::Literal(lit) => out.push_str(lit),
+                StringAtom::Literal(lit) => push_capped(out, lit),
                 StringAtom::MacroRef { name, offset } => {
                     if depth >= MAX_STRING_EXPANSION_DEPTH || visiting.contains(name) {
                         self.emit_warning(
@@ -857,10 +876,10 @@ impl<'a> BibParser<'a> {
                         continue;
                     }
                     if let Some(def) = self.strings.get(name).cloned() {
+                        *expansions += 1;
                         visiting.push(name.clone());
-                        let expanded = self.eval_string_parts(&def.parts, visiting, depth + 1);
+                        self.eval_string_parts(&def.parts, visiting, depth + 1, out, expansions);
                         visiting.pop();
-                        out.push_str(&expanded);
                     } else {
                         self.emit_warning(
                             *offset,
@@ -871,8 +890,21 @@ impl<'a> BibParser<'a> {
                 }
             }
         }
-        out
     }
+}
+
+/// Appends `s` to `out` without exceeding [`MAX_STRING_VALUE_LEN`], cutting at a char boundary.
+fn push_capped(out: &mut String, s: &str) {
+    let room = MAX_STRING_VALUE_LEN.saturating_sub(out.len());
+    if s.len() <= room {
+        out.push_str(s);
+        return;
+    }
+    let mut end = room;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    out.push_str(&s[..end]);
 }
 
 /// Merged bibliography database across one or more `.bib` files.
@@ -2426,6 +2458,32 @@ Some stray comment text outside entries.
         assert_eq!(alpha.entries[0].label, "Knu84a");
         assert_eq!(alpha.entries[1].label, "Knu84b");
         assert_eq!(alpha.entries[2].label, "Zeb20");
+    }
+
+    #[test]
+    fn doubling_string_expansion_is_capped_with_a_warning() {
+        let fid = FileId::from_raw(43);
+        // Each level doubles the previous one: 2^20 bytes if expanded in full.
+        let mut bib = String::from("@string{s0 = \"x\"}\n");
+        for i in 1..=20 {
+            bib.push_str(&format!(
+                "@string{{s{i} = s{prev} # s{prev}}}\n",
+                prev = i - 1
+            ));
+        }
+        bib.push_str("@article{big, title = s20, year = 2020}\n");
+        let parsed = parse_bib_source(fid, &bib);
+        let entry = parsed.entries.iter().find(|e| e.key_lower == "big");
+        let title = entry
+            .and_then(|e| e.fields.get("title"))
+            .map_or(0, String::len);
+        assert!(
+            title > 0 && title <= MAX_STRING_VALUE_LEN,
+            "title length {title}"
+        );
+        assert!(parsed.diagnostics.iter().any(|d| {
+            d.code == DiagnosticCode::MacroRecursionLimit && d.message.contains("truncated")
+        }));
     }
 
     #[test]
