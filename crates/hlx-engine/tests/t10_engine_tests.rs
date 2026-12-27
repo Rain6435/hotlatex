@@ -1137,3 +1137,154 @@ fn fonts_loaded_by_the_backend_reach_the_pdf() {
     assert_qpdf_check(engine.current_pdf_bytes(), "own_font_edit");
     assert!(dark_pixels(engine.current_pdf_bytes()) > 100);
 }
+
+fn image_warnings(engine: &HotLatexEngine) -> Vec<String> {
+    engine
+        .diagnostics()
+        .iter()
+        .filter(|d| d.code == DiagnosticCode::MissingImage)
+        .map(|d| {
+            assert_eq!(d.severity, Severity::Warning);
+            d.message.clone()
+        })
+        .collect()
+}
+
+fn count_pages(pdf: &[u8]) -> usize {
+    HayroPdf::new(Arc::new(pdf.to_vec()))
+        .expect("hayro parses the PDF")
+        .pages()
+        .len()
+}
+
+#[test]
+fn an_unreadable_image_costs_only_that_image() {
+    // Valid header, so the compiler places the picture, but the pixel data is cut off.
+    let mut broken = build_valid_1x1_png();
+    broken.truncate(40);
+
+    let main_tex = "\
+\\documentclass{article}
+\\usepackage{graphicx}
+\\begin{document}
+First page.
+
+\\begin{figure}
+\\includegraphics[width=40pt]{broken.png}
+\\end{figure}
+
+\\newpage
+Second page.
+
+\\begin{figure}
+\\includegraphics[width=40pt]{good.png}
+\\end{figure}
+
+\\newpage
+Third page.
+\\end{document}
+";
+    let mut engine = HotLatexEngine::new(EngineConfig {
+        enable_background_worker: false,
+        ..EngineConfig::default()
+    })
+    .unwrap();
+    engine.mount_file("broken.png", broken.clone()).unwrap();
+    engine
+        .mount_file("good.png", build_valid_1x1_png())
+        .unwrap();
+    let root_id = engine
+        .mount_file("main.tex", main_tex.as_bytes().to_vec())
+        .unwrap();
+
+    let init = engine.open_root("main.tex").unwrap();
+    assert_eq!(init.page_count, 3);
+    assert_eq!(count_pages(&init.pdf_bytes), 3);
+    assert_qpdf_check(&init.pdf_bytes, "bad_image_first");
+    let warnings = image_warnings(&engine);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("`broken.png`"), "{}", warnings[0]);
+    assert!(warnings[0].contains("truncated PNG"), "{}", warnings[0]);
+    assert!(init.diagnostics.iter().any(|d| d.message == warnings[0]));
+
+    // An edit on another page: pages are added, the warning stays.
+    let at = main_tex.find("Third page.").unwrap();
+    engine
+        .apply_edit(root_id, at..at, "Inserted.\n\n\\newpage\n")
+        .unwrap();
+    engine.set_viewport(0..=3);
+    let patch = engine.compile_viewport_now().unwrap().expect("a revision");
+    assert!(!patch.appended_bytes.is_empty());
+    assert_eq!(image_warnings(&engine), warnings);
+    engine.drive_to_convergence().unwrap();
+    assert_eq!(image_warnings(&engine), warnings);
+    assert_eq!(count_pages(engine.current_pdf_bytes()), 4);
+    assert_qpdf_check(engine.current_pdf_bytes(), "bad_image_edited");
+
+    // Standard export keeps every page; compliance profiles still refuse to drop a figure.
+    let exported = engine.export_pdf(ExportConfig::default()).unwrap();
+    assert_eq!(count_pages(&exported), 4);
+    assert_qpdf_check(&exported, "bad_image_export");
+    let again = engine.export_pdf(ExportConfig::default()).unwrap();
+    assert_eq!(exported, again);
+    for profile in [ExportProfile::PdfA4, ExportProfile::PdfUA2] {
+        let mut config = ExportConfig {
+            profile,
+            ..ExportConfig::default()
+        };
+        config.metadata.title = Some("Title".to_string());
+        assert!(engine.export_pdf(config).is_err(), "{profile:?}");
+    }
+
+    // Replacing the file removes the warning.
+    let mut fixed = build_valid_1x1_png();
+    fixed.extend_from_slice(b"new contents");
+    engine.mount_file("broken.png", fixed).unwrap();
+    // The built-in backend reads the file again once the figure's source changes.
+    let at = main_tex.find("40pt]{broken").unwrap();
+    engine.apply_edit(root_id, at..at + 2, "41").unwrap();
+    engine.drive_to_convergence().unwrap();
+    assert_eq!(image_warnings(&engine), Vec::<String>::new());
+    assert_qpdf_check(engine.current_pdf_bytes(), "bad_image_fixed");
+}
+
+#[test]
+fn an_image_broken_while_editing_is_reported_and_keeps_the_update() {
+    let main_tex = "\
+\\documentclass{article}
+\\usepackage{graphicx}
+\\begin{document}
+Text.
+
+\\end{document}
+";
+    let mut broken = build_valid_1x1_png();
+    broken.truncate(40);
+    let mut engine = HotLatexEngine::new(EngineConfig {
+        enable_background_worker: false,
+        ..EngineConfig::default()
+    })
+    .unwrap();
+    engine.mount_file("broken.png", broken).unwrap();
+    let root_id = engine
+        .mount_file("main.tex", main_tex.as_bytes().to_vec())
+        .unwrap();
+    engine.open_root("main.tex").unwrap();
+    assert!(image_warnings(&engine).is_empty());
+
+    let at = main_tex.find("\\end{document}").unwrap();
+    let figure = "\\begin{figure}\n\\includegraphics[width=40pt]{broken.png}\n\\end{figure}\n\n\
+                  \\newpage\nMore.\n";
+    engine.apply_edit(root_id, at..at, figure).unwrap();
+    engine.set_viewport(0..=1);
+    assert!(engine.compile_viewport_now().unwrap().is_some());
+    assert_eq!(image_warnings(&engine).len(), 1);
+    assert_eq!(engine.page_count(), 2);
+
+    // Removing the picture removes the warning.
+    engine
+        .apply_edit(root_id, at..at + figure.len(), "")
+        .unwrap();
+    engine.drive_to_convergence().unwrap();
+    assert!(image_warnings(&engine).is_empty());
+}

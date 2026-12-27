@@ -816,10 +816,14 @@ fn corrupt_and_multipage_figures_are_reported() {
     let translated = translate(&xdv.into_bytes(), Some(&vfs));
     assert_eq!(translated.warnings().len(), 2);
 
-    let result = session(&translated.resources, &[&broken])
+    let mut session = session(&translated.resources, &[&broken]);
+    session
         .initialize(&document(&translated), &translated.resources)
-        .map(|_| ());
-    assert!(result.unwrap_err().to_string().contains("PDF figure"));
+        .unwrap();
+    qpdf_check(session.full_bytes(), "broken-figure");
+    let failures = session.image_failures(&translated.resources);
+    assert_eq!(failures.len(), 1);
+    assert!(failures[0].reason.contains("PDF figure"), "{failures:?}");
 }
 
 // ---------------------------------------------------------------------------

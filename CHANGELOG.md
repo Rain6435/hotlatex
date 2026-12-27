@@ -23,6 +23,8 @@
 - Drops cached paragraphs that a long editing session no longer needs.
 - Limits deeply nested math, `@string` values and macros that expand endlessly, with a warning, instead of running out of stack, memory or time.
 - Applies the transparent colour of grey and RGB PNG images.
+- Reads all kinds of PNG images: interlaced ones, and those with 1, 2, 4 or 16 bits per value. 16-bit colours are stored with 8 bits.
+- An image that can't be read no longer stops the PDF from updating. A crossed-out box takes its place, and a warning says which image it is and why. PDF/A and PDF/UA export still fail instead.
 - Rejects export dates that don't exist, such as 31 February.
 - **Rust API:** `CompileOutput` has no `document` field any more. Use `pages`, or `to_document_scene()`.
 

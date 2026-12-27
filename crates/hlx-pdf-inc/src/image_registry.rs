@@ -102,6 +102,15 @@ impl LiveImageRegistry {
             .ok_or(PdfError::UnknownImageHash { content_hash: hash })
     }
 
+    /// Drops the registration of `content_hash` and returns its `/XObject` reference, so that the
+    /// next registration emits a new object.
+    pub(crate) fn forget(&mut self, content_hash: ContentHash) -> Option<Ref> {
+        self.id_to_hash.retain(|_, hash| *hash != content_hash);
+        self.entries_by_hash
+            .remove(&content_hash)
+            .map(|entry| entry.xobject_ref)
+    }
+
     /// Looks up `image_id` in `resources` and registers it via [`Self::register_image`].
     pub fn register_from_scene(
         &mut self,

@@ -1058,3 +1058,96 @@ fn security_and_error_handling() {
         Err(PdfError::StreamDecompressionFailed { .. })
     ));
 }
+
+#[test]
+fn images_without_readable_data_become_placeholders() {
+    let mut resources = ResourceRegistry::new();
+    let mut session = IncrementalPdfSession::new(PdfVersion::Pdf20, *b"hlx-t06-img-0001");
+    let font0 = register_font(&mut resources, &mut session, "HLXImg-Regular", 0);
+
+    // One image gets its bytes late, the other one is not a PNG.
+    let good = make_rgba_png(2, 2);
+    let late_hash = ContentHash::hash_bytes(&good);
+    let late = resources
+        .register_image(ImageDescriptor {
+            format: ImageFormat::Png,
+            intrinsic_size: Size {
+                width: 2.0,
+                height: 2.0,
+            },
+            content_hash: late_hash,
+        })
+        .unwrap();
+    let corrupt = register_image(
+        &mut resources,
+        &mut session,
+        ImageFormat::Png,
+        Size {
+            width: 2.0,
+            height: 2.0,
+        },
+        b"not a png".to_vec(),
+    );
+
+    let image_page = |index: u32, image_id: ImageId, resources: &ResourceRegistry| {
+        let rect = Rect::new(72.0, 72.0, 100.0, 100.0).unwrap();
+        let item = SceneItem::new(
+            ItemId::from_raw(u64::from(index) * 100 + 7),
+            rect,
+            SpanId::from_raw(1),
+            None,
+            SceneKind::Image(ImageItem {
+                image_id,
+                dest_rect: rect,
+                transform: Transform2D::IDENTITY,
+            }),
+        )
+        .unwrap();
+        PageScene::new(index, Size::US_LETTER, vec![item], resources).unwrap()
+    };
+    let doc0 = DocumentScene::new(
+        vec![
+            image_page(0, late, &resources),
+            image_page(1, corrupt, &resources),
+            make_text_page(2, font0, "ABC", &resources),
+        ],
+        resources.clone(),
+    )
+    .unwrap();
+    session.initialize(&doc0, &resources).unwrap();
+    assert_qpdf_check(session.full_bytes(), "placeholder_rev0");
+    assert_hayro_parses_pages(session.full_bytes(), 3);
+    let failed: Vec<ImageId> = session
+        .image_failures(&resources)
+        .iter()
+        .map(|f| f.image_id)
+        .collect();
+    assert_eq!(failed, vec![late, corrupt]);
+
+    // Nothing changed: no revision, and the failures remain.
+    let diff = diff_documents(&doc0, &doc0);
+    assert!(
+        session
+            .apply_diff(&diff, &doc0, &resources)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(session.image_failures(&resources).len(), 2);
+
+    // The missing bytes arrive: the page that shows the image is written again.
+    session.provide_image_bytes(late_hash, good);
+    let patch = session
+        .apply_diff(&diff, &doc0, &resources)
+        .unwrap()
+        .unwrap();
+    assert_eq!(patch.dirty_pages, vec![0]);
+    let failures = session.image_failures(&resources);
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].image_id, corrupt);
+    assert_eq!(failures[0].reason, "missing PNG signature");
+    assert_qpdf_check(session.full_bytes(), "placeholder_rev1");
+
+    let compacted = session.compact_in_place(&doc0, &resources).unwrap();
+    assert_eq!(session.image_failures(&resources), failures);
+    assert_qpdf_check(&compacted, "placeholder_compacted");
+}
