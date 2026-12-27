@@ -1,16 +1,18 @@
-//! Click-to-source resolution down to a single word or math symbol.
+//! Resolution between the PDF and its source down to a single word or math symbol.
 //!
 //! The spatial index attributes glyphs to source *lines*. To go further, the characters drawn for
 //! a line are aligned with the characters its LaTeX produces, and the clicked glyph is followed to
-//! the source character it was matched with. Everything runs when the user clicks, so compiles pay
-//! nothing for it, and a glyph that cannot be matched keeps its line-level location.
+//! the source character it was matched with, or a cursor position to the glyphs it was matched
+//! with. Everything runs on request, so compiles pay nothing for it, and whatever cannot be matched
+//! keeps its line-level location.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 
 use hlx_backend::command_rendered_text;
 use hlx_scene::{MAX_GROUP_DEPTH, PageScene, Point, Rect, SceneItem, SceneKind, Transform2D};
 use hlx_span::{ByteRange, SourceLocation, SpanId, SpanTable};
-use hlx_spatial::SourceHit;
+use hlx_spatial::{DocumentSpatialIndex, SourceHit};
 
 /// Largest alignment table, in cells, computed for one stretch of text.
 const MAX_ALIGN_CELLS: usize = 4_000_000;
@@ -43,63 +45,148 @@ pub(crate) struct LocatedSource {
 }
 
 /// Finds the source of the glyph closest to `point`, or `None` if only its line is known.
-///
-/// `pages` must be the pages `table` and `text` were compiled to.
 pub(crate) fn locate(
-    pages: &[PageScene],
+    layout: Layout<'_>,
     page_index: u32,
     point: Point,
     radius_pt: f64,
-    table: &SpanTable,
-    text: &str,
 ) -> Option<LocatedSource> {
-    let page = pages.get(page_index as usize)?;
-    let clicked = nearest_glyph(&page_glyphs(page), point, radius_pt, table)?;
+    let page = layout.pages.get(page_index as usize)?;
+    let clicked = nearest_glyph(&page_glyphs(page), point, radius_pt, layout.table)?;
     let span = clicked.span;
-    let line_range = table.range(span)?;
-    let block = block_of(table, span);
-    let block_range = table.range(block)?;
-    let block_text = text.get(block_range.to_range())?;
-
-    let block_source = match generating_commands(block_text) {
-        Some(commands) => Lexer::lex_arguments_of(text, commands),
-        None => Lexer::lex(text, block_range),
-    };
-
-    // Glyphs of this block on every page it reaches, in drawing order.
-    let block_glyphs: Vec<Glyph> = pages
-        .iter()
-        .flat_map(page_glyphs)
-        .filter(|g| {
-            table
-                .range(g.span)
-                .is_some_and(|r| r.start >= block_range.start && r.end <= block_range.end)
-                && g.span.file_id() == span.file_id()
-        })
-        .collect();
-
-    // The line alone is the strongest evidence. The whole block is used where the recorded line is
-    // off, or the text came from elsewhere, as for `\maketitle`.
-    let on_line = if span == block {
-        None
-    } else {
-        let line_source = block_source.within(line_range);
-        let line_glyphs: Vec<Glyph> = block_glyphs
-            .iter()
-            .filter(|g| g.span == span)
-            .copied()
-            .collect();
-        resolve(&line_glyphs, &clicked, &line_source, text, line_range)
-    };
-    let (range, pdf_rect) = match on_line {
-        Some(found) => found,
-        None => resolve(&block_glyphs, &clicked, &block_source, text, block_range)?,
-    };
+    let (range, pdf_rect) = Block::load(layout, block_of(layout.table, span))?
+        .alignments(span)
+        .find_map(|aligned| aligned.source_of(&clicked, layout.text))?;
     Some(LocatedSource {
         span,
         range,
         pdf_rect,
     })
+}
+
+/// Finds where the word, math symbol, or command at `offset` is drawn, as one rectangle per line
+/// it occupies. Returns nothing if `offset` touches none that can be traced.
+pub(crate) fn locate_drawn(layout: Layout<'_>, offset: usize) -> Vec<(u32, Rect)> {
+    let Layout { table, text, .. } = layout;
+    // The end of a line belongs to it, although its span stops there.
+    let Some(span) = table.enclosing_span(offset).or_else(|| {
+        let before = offset.checked_sub(1)?;
+        table.enclosing_span(before)
+    }) else {
+        return Vec::new();
+    };
+    let own_block = block_of(table, span);
+    // `\title` and its like are drawn by `\maketitle`, not where they are written.
+    let block = table
+        .range(own_block)
+        .and_then(|r| text.get(r.to_range()))
+        .filter(|t| is_title_command(t))
+        .and_then(|_| {
+            table.entries().iter().find(|e| {
+                e.parent.is_none()
+                    && text
+                        .get(e.range.to_range())
+                        .is_some_and(|t| t.trim_start().starts_with("\\maketitle"))
+            })
+        })
+        .map_or(own_block, |e| e.span_id);
+    Block::load(layout, block)
+        .and_then(|block| {
+            block
+                .alignments(span)
+                .map(|aligned| aligned.drawn_at(offset, text))
+                .find(|areas| !areas.is_empty())
+        })
+        .unwrap_or_default()
+}
+
+/// Compiled pages with the source they were compiled from.
+#[derive(Clone, Copy)]
+pub(crate) struct Layout<'a> {
+    pub(crate) pages: &'a [PageScene],
+    pub(crate) index: &'a DocumentSpatialIndex,
+    pub(crate) table: &'a SpanTable,
+    pub(crate) text: &'a str,
+}
+
+/// Source and glyphs of one outermost span.
+struct Block<'a> {
+    table: &'a SpanTable,
+    span: SpanId,
+    range: ByteRange,
+    source: LexedSource,
+    /// Glyphs on every page the block reaches, in drawing order.
+    glyphs: Vec<Glyph>,
+}
+
+impl<'a> Block<'a> {
+    fn load(layout: Layout<'a>, span: SpanId) -> Option<Self> {
+        let Layout {
+            pages,
+            index,
+            table,
+            text,
+        } = layout;
+        let range = table.range(span)?;
+        let source = match generating_commands(text.get(range.to_range())?) {
+            Some(commands) => Lexer::lex_arguments_of(text, commands),
+            None => Lexer::lex(text, range),
+        };
+        let spans: HashSet<SpanId> = table
+            .entries()
+            .iter()
+            .filter(|e| e.range.start >= range.start && e.range.end <= range.end)
+            .map(|e| e.span_id)
+            .collect();
+        let on_pages: BTreeSet<u32> = spans
+            .iter()
+            .flat_map(|&s| index.pages_for_span(s))
+            .copied()
+            .collect();
+        let glyphs = on_pages
+            .into_iter()
+            .filter_map(|p| pages.get(p as usize))
+            .flat_map(page_glyphs)
+            .filter(|g| spans.contains(&g.span))
+            .collect();
+        Some(Self {
+            table,
+            span,
+            range,
+            source,
+            glyphs,
+        })
+    }
+
+    /// Alignments to try for something attributed to `span`, best first.
+    ///
+    /// The line alone is the strongest evidence. The whole block is used where the recorded line
+    /// is off, or the text came from elsewhere, as for `\maketitle`.
+    fn alignments(&self, span: SpanId) -> impl Iterator<Item = Aligned> + '_ {
+        let line = self.table.range(span).filter(|r| {
+            span != self.span && r.start >= self.range.start && r.end <= self.range.end
+        });
+        let on_line = line.into_iter().map(move |range| {
+            let glyphs = self
+                .glyphs
+                .iter()
+                .filter(|g| g.span == span)
+                .copied()
+                .collect();
+            Aligned::new(glyphs, self.source.within(range), range)
+        });
+        let whole = std::iter::once_with(|| {
+            Aligned::new(self.glyphs.clone(), self.source.clone(), self.range)
+        });
+        on_line.chain(whole)
+    }
+}
+
+fn is_title_command(block_text: &str) -> bool {
+    let trimmed = block_text.trim_start();
+    ["\\title", "\\author", "\\date"]
+        .iter()
+        .any(|command| trimmed.starts_with(command))
 }
 
 /// Outermost span enclosing `span`: the paragraph, equation, or environment it belongs to.
@@ -124,6 +211,13 @@ struct Glyph {
     baseline_y: f64,
     size: f64,
     chars: Folded,
+}
+
+impl Glyph {
+    fn is_on_line_of(&self, other: &Self) -> bool {
+        self.page_index == other.page_index
+            && (self.baseline_y - other.baseline_y).abs() <= 0.5 * other.size
+    }
 }
 
 fn page_glyphs(page: &PageScene) -> Vec<Glyph> {
@@ -863,73 +957,166 @@ fn is_silent_command(name: &str) -> bool {
 // Alignment
 // ---------------------------------------------------------------------------
 
-/// Resolves `clicked` to the source range to select and the page area that range draws.
-fn resolve(
-    glyphs: &[Glyph],
-    clicked: &Glyph,
-    source: &LexedSource,
-    text: &str,
+/// Glyphs matched with the source characters that drew them.
+struct Aligned {
+    glyphs: Vec<Glyph>,
+    source: LexedSource,
     bounds: ByteRange,
-) -> Option<(ByteRange, Rect)> {
-    let clicked_index = glyphs.iter().position(|g| g == clicked)?;
-    let mut drawn = Vec::new();
-    let mut owner = Vec::new();
-    for (index, glyph) in glyphs.iter().enumerate() {
-        for &ch in glyph.chars.as_slice() {
-            drawn.push(ch);
-            owner.push(index);
+    /// Characters of all glyphs, with the index of the glyph each belongs to.
+    drawn: Vec<char>,
+    owner: Vec<usize>,
+    /// Source character matched with each drawn one.
+    matches: Vec<Option<usize>>,
+}
+
+impl Aligned {
+    fn new(glyphs: Vec<Glyph>, source: LexedSource, bounds: ByteRange) -> Self {
+        let mut drawn = Vec::new();
+        let mut owner = Vec::new();
+        for (index, glyph) in glyphs.iter().enumerate() {
+            for &ch in glyph.chars.as_slice() {
+                drawn.push(ch);
+                owner.push(index);
+            }
+        }
+        let matches = align(&drawn, &source.chars);
+        Self {
+            glyphs,
+            source,
+            bounds,
+            drawn,
+            owner,
+            matches,
         }
     }
-    let matches = align(&drawn, &source.chars);
-    let first = owner.iter().position(|&o| o == clicked_index)?;
-    let matched = (first..owner.len())
-        .take_while(|&i| owner[i] == clicked_index)
-        .find_map(|i| matches[i]);
 
-    let selected: Vec<usize>;
-    let range;
-    if let Some(source_index) = matched {
-        range = selection_around(&source.chars, source_index, text);
-        selected = (0..drawn.len())
+    /// Source range to select for `clicked`, and the page area that range draws.
+    fn source_of(&self, clicked: &Glyph, text: &str) -> Option<(ByteRange, Rect)> {
+        let clicked_index = self.glyphs.iter().position(|g| g == clicked)?;
+        let first = self.owner.iter().position(|&o| o == clicked_index)?;
+        let matched = (first..self.owner.len())
+            .take_while(|&i| self.owner[i] == clicked_index)
+            .find_map(|i| self.matches[i]);
+        let (range, selected) = match matched {
+            Some(source_index) => {
+                let range = selection_around(&self.source.chars, source_index, text);
+                (range, self.drawn_by(range))
+            }
+            None => {
+                let stretch = self.unmatched_stretch(first);
+                (self.generator_of(&stretch)?, stretch.collect())
+            }
+        };
+
+        // A word can continue on the next line or page; highlight only the part that was clicked.
+        let pdf_rect = selected
+            .into_iter()
+            .map(|i| &self.glyphs[self.owner[i]])
+            .filter(|g| g.is_on_line_of(clicked))
+            .fold(clicked.rect, |area, g| area.union(&g.rect));
+        Some((range, pdf_rect))
+    }
+
+    /// Page areas drawn by the word, symbol, or command at `offset`.
+    fn drawn_at(&self, offset: usize, text: &str) -> Vec<(u32, Rect)> {
+        let selected = match char_at_cursor(&self.source.chars, offset, text) {
+            Some(index) => self.drawn_by(selection_around(&self.source.chars, index, text)),
+            None => self.generated_at(offset),
+        };
+        let mut lines: Vec<(Glyph, Rect)> = Vec::new();
+        for glyph in selected.into_iter().map(|i| self.glyphs[self.owner[i]]) {
+            match lines.last_mut() {
+                Some((first, area)) if glyph.is_on_line_of(first) => {
+                    *area = area.union(&glyph.rect);
+                }
+                _ => lines.push((glyph, glyph.rect)),
+            }
+        }
+        lines
+            .into_iter()
+            .map(|(first, area)| (first.page_index, area))
+            .collect()
+    }
+
+    /// Drawn characters matched with source inside `range`.
+    fn drawn_by(&self, range: ByteRange) -> Vec<usize> {
+        (0..self.drawn.len())
             .filter(|&i| {
-                matches[i].is_some_and(|m| {
-                    let r = source.chars[m].range;
+                self.matches[i].is_some_and(|m| {
+                    let r = self.source.chars[m].range;
                     r.start >= range.start && r.end <= range.end
                 })
             })
-            .collect();
-    } else {
-        // Drawn by a command rather than spelled out: attribute it to one between its neighbors.
-        let previous = (0..first).rev().find(|&i| matches[i].is_some());
-        let next = (first..drawn.len()).find(|&i| matches[i].is_some());
-        let gap = previous.map_or(0, |i| i + 1)..next.unwrap_or(drawn.len());
-        if is_equation_number(&drawn[gap.clone()])
-            && previous
-                .and_then(|i| matches[i])
-                .is_some_and(|m| source.chars[m].in_math)
-        {
-            return None;
-        }
-        let gap_start = previous
-            .and_then(|i| matches[i])
-            .map_or(bounds.start, |m| source.chars[m].range.end);
-        let gap_end = next
-            .and_then(|i| matches[i])
-            .map_or(bounds.end, |m| source.chars[m].range.start);
-        range = generator_between(&source.generators, gap_start, gap_end)?;
-        selected = gap.collect();
+            .collect()
     }
 
-    // A word can continue on the next line or page; highlight only the part that was clicked.
-    let pdf_rect = selected
-        .into_iter()
-        .map(|i| &glyphs[owner[i]])
-        .filter(|g| {
-            g.page_index == clicked.page_index
-                && (g.baseline_y - clicked.baseline_y).abs() <= 0.5 * clicked.size
-        })
-        .fold(clicked.rect, |area, g| area.union(&g.rect));
-    Some((range, pdf_rect))
+    /// Drawn characters attributed to the command whose own source encloses `offset`.
+    fn generated_at(&self, offset: usize) -> Vec<usize> {
+        let at_cursor = |r: ByteRange| r.contains_inclusive(offset);
+        if !self.source.generators.iter().any(|g| at_cursor(g.range)) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < self.drawn.len() {
+            if self.matches[i].is_some() {
+                i += 1;
+                continue;
+            }
+            let stretch = self.unmatched_stretch(i);
+            i = stretch.end;
+            if self.generator_of(&stretch).is_some_and(at_cursor) {
+                out.extend(stretch);
+            }
+        }
+        out
+    }
+
+    /// The run of drawn characters around `i` that the source does not spell out.
+    fn unmatched_stretch(&self, i: usize) -> Range<usize> {
+        let start = (0..i)
+            .rev()
+            .find(|&k| self.matches[k].is_some())
+            .map_or(0, |k| k + 1);
+        let end = (i..self.drawn.len())
+            .find(|&k| self.matches[k].is_some())
+            .unwrap_or(self.drawn.len());
+        start..end
+    }
+
+    /// Attributes an unmatched stretch to a command between the source of its neighbors.
+    fn generator_of(&self, stretch: &Range<usize>) -> Option<ByteRange> {
+        let neighbor = |i: Option<usize>| {
+            let index = (*self.matches.get(i?)?)?;
+            self.source.chars.get(index)
+        };
+        let previous = neighbor(stretch.start.checked_sub(1));
+        let next = neighbor(Some(stretch.end));
+        if is_equation_number(&self.drawn[stretch.clone()]) && previous.is_some_and(|c| c.in_math) {
+            return None;
+        }
+        generator_between(
+            &self.source.generators,
+            previous.map_or(self.bounds.start, |c| c.range.end),
+            next.map_or(self.bounds.end, |c| c.range.start),
+        )
+    }
+}
+
+/// Picks the source character a cursor at `offset` is on. A cursor just behind a word is on that
+/// word, not on the space or punctuation after it.
+fn char_at_cursor(chars: &[SourceChar], offset: usize, text: &str) -> Option<usize> {
+    let after = chars.iter().position(|c| c.range.contains_offset(offset));
+    let before = chars.iter().rposition(|c| c.range.end == offset);
+    let is_word = |&i: &usize| {
+        text.get(chars[i].range.to_range())
+            .is_some_and(|s| s.starts_with(|c: char| c.is_alphanumeric() || c == '\\'))
+    };
+    after
+        .filter(is_word)
+        .or(before.filter(is_word))
+        .or(after)
+        .or(before)
 }
 
 /// Expands a matched character to what a user would call "the thing I clicked": a word in text, a
