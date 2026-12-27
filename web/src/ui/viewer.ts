@@ -1,6 +1,7 @@
 import type {
   DirtyRegionBitmap,
   RenderedPageBitmap,
+  WasmDirtyRect,
   WasmPageSize,
   WasmPdfLocation,
   WasmRect,
@@ -173,9 +174,11 @@ export class PdfCanvasViewer {
   }
 
   /**
-   * Grows or shrinks the page list after an incremental edit without clearing unchanged canvases.
+   * Grows, shrinks or resizes the pages after an incremental edit without clearing unchanged
+   * canvases.
    */
-  syncPageCount(pageCount: number): void {
+  syncPages(pageCount: number, pageSizes: WasmPageSize[] | null): void {
+    this.defaultPageSize = pageSizes?.[0] ?? this.defaultPageSize;
     while (this.slots.length > pageCount) {
       const removed = this.slots.pop();
       if (!removed) break;
@@ -190,6 +193,31 @@ export class PdfCanvasViewer {
       this.slots.push(slot);
       this.stack.appendChild(slot.card);
       this.observer.observe(slot.card);
+    }
+
+    pageSizes?.forEach((size, i) => {
+      const slot = this.slots[i];
+      if (
+        slot &&
+        (slot.pageSize.widthPt !== size.widthPt || slot.pageSize.heightPt !== size.heightPt)
+      ) {
+        slot.pageSize = size;
+        this.applySlotCssSize(slot);
+        this.clearSyncHighlights(slot);
+        this.forgetBitmap(slot);
+      }
+    });
+    if (pageSizes && this.fitsWidth) {
+      this.applyZoom(this.zoomToFit());
+    }
+  }
+
+  /** Has the page rendered again, at once if it is visible. */
+  private forgetBitmap(slot: PageSlot): void {
+    slot.renderedDpi = null;
+    slot.pendingDpi = null;
+    if (this.visiblePages.has(slot.pageIndex)) {
+      this.ensurePageRequested(slot, this.currentDpi);
     }
   }
 
@@ -224,6 +252,14 @@ export class PdfCanvasViewer {
     slot.card.dataset.rendered = 'true';
   }
 
+  /** Clears the pending request of a page whose render failed, so that a later scroll or edit asks again. */
+  renderFailed(pageIndex: number, dpi: number): void {
+    const slot = this.slots[pageIndex];
+    if (slot && slot.pendingDpi !== null && Math.abs(slot.pendingDpi - dpi) <= 0.5) {
+      slot.pendingDpi = null;
+    }
+  }
+
   /**
    * Invalidates all cached pages (e.g., after background compaction) and repaints visible ones.
    */
@@ -238,8 +274,17 @@ export class PdfCanvasViewer {
   /**
    * Composites ONLY the received dirty-rect strips onto their target page canvases
    * via `ctx.putImageData` — never clearing or repainting the rest of the page!
+   *
+   * Pages in `dirtyRects` that no region covers are rendered when they come into view.
    */
-  applyDirtyRegions(regions: DirtyRegionBitmap[]): void {
+  applyDirtyRegions(regions: DirtyRegionBitmap[], dirtyRects: WasmDirtyRect[]): void {
+    const painted = new Set(regions.map((region) => region.pageIndex));
+    for (const pageIndex of new Set(dirtyRects.map((rect) => rect.pageIndex))) {
+      const slot = this.slots[pageIndex];
+      if (slot && !painted.has(pageIndex)) {
+        this.forgetBitmap(slot);
+      }
+    }
     const dpi = this.currentDpi;
     for (const region of regions) {
       const slot = this.slots[region.pageIndex];
@@ -523,8 +568,9 @@ function toImageData(
   width: number,
   height: number,
 ): ImageData {
-  // Construct a fresh strict-typed ImageData backed by ArrayBuffer (compatible with TS 5.8 lib types).
-  const copy = new Uint8ClampedArray(rgba.byteLength);
-  copy.set(rgba);
-  return new ImageData(copy, width, height);
+  // ImageData needs an ArrayBuffer, and the worker sends its bitmaps in one. Copy only other buffers.
+  const data = rgba.buffer instanceof ArrayBuffer
+    ? (rgba as Uint8ClampedArray<ArrayBuffer>)
+    : new Uint8ClampedArray(rgba);
+  return new ImageData(data, width, height);
 }

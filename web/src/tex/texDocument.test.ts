@@ -1,11 +1,18 @@
 import { describe, expect, it } from 'vitest';
 
 import type { TexInstallation } from './loadTex.ts';
-import { needsXelatex, readTexFile, withoutPdfOutput } from './texDocument.ts';
+import { readTexFile, withoutPdfOutput } from './texDocument.ts';
+import { needsXelatex, texFormatOf } from './texFormat.ts';
 import { TexTree } from './texTree.ts';
 
 const bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
 const text = (content: Uint8Array): string => new TextDecoder().decode(content);
+
+it('takes the format from the preamble', () => {
+  const body = '\\begin{document}\\usepackage{fontspec}\\end{document}';
+  expect(texFormatOf(body)).toBe('pdflatex');
+  expect(texFormatOf(`\\usepackage{fontspec}${body}`)).toBe('xelatex');
+});
 
 describe('needsXelatex', () => {
   it.each([

@@ -38,7 +38,21 @@ edit(
     (
         r'(#include "xetexd.h")',
         r"\1\nint hlx_is_resumed ( void ) ;\nvoid hlx_safe_point ( void ) ;\n"
-        r"void hlx_page_shipped ( void ) ;\nvoid hlx_expansion ( void ) ;\n",
+        r"void hlx_page_shipped ( void ) ;\nvoid hlx_expansion ( void ) ;\n"
+        r"void hlx_eqtb_write ( int ) ;\nvoid hlx_new_command ( int ) ;\n",
+    ),
+    (
+        r"(\nzidlookup \( integer j .*?incr \( hashhigh \) ;)",
+        r"\1\n hlx_new_command ( hashhigh ) ;",
+    ),
+    # Every assignment to a character's entry in `eqtb`.
+    *(
+        (rf"(\n{name} \( halfword p .*?{name[1:]}_regmem)", r"\1  hlx_eqtb_write ( p ) ;")
+        for name in ("zeqdefine", "zeqworddefine", "zgeqdefine", "zgeqworddefine")
+    ),
+    (
+        r"(\nunsave \( void \).*?\n)(\s+eqtb \[p \]= .*?\n)(\s+eqtb \[p \]= )",
+        r"\1 hlx_eqtb_write ( p ) ;\n\2 hlx_eqtb_write ( p ) ;\n\3",
     ),
     # `\everyjob` only runs once.
     (
@@ -50,6 +64,22 @@ edit(
     (r"(\nmaincontrol \( void \).*?lab60: )(getxtoken \(\) ;)", r"\1hlx_safe_point () ; \2"),
     (r"(\nzshipout \( halfword p \).*?\n)\} \n", r"\1  hlx_page_shipped () ;\n} \n"),
 )
+
+def check_eqtb_writes():
+    """Makes sure that nothing but the places above can change the tables in host.c."""
+    host = (pathlib.Path(__file__).parent / "src/host.c").read_text()
+    tables = [(int(a), int(b)) for a, b in re.findall(r"\{(\d+), (\d+)\}", host)]
+    text = re.sub(r"\s+", " ", (directory / "xetex0.c").read_text(encoding="latin-1"))
+    writes = re.findall(r"eqtb \[([^\[\]]*?) ?\](?: ?\.\w+(?: ?\.\w+)*)? ?= ", text)
+    if len(tables) != 3 or writes.count("p") != 10:
+        sys.exit("xetex0.c: unexpected assignments to eqtb")
+    for index in set(writes) - {"p"}:
+        first = re.fullmatch(r"(\d+)L(?: \+ (?:n|curval|f))?", index)
+        if not first or any(a <= int(first[1]) < b for a, b in tables):
+            sys.exit(f"xetex0.c: eqtb [{index}] is assigned without hlx_eqtb_write")
+
+
+check_eqtb_writes()
 edit(
     "XeTeX_ext.c",
     (

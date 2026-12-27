@@ -45,6 +45,7 @@ interface RawPatchResult {
   dirtyRects: WasmDirtyRect[];
   diagnostics: WasmDiagnostic[];
   pageCount: number;
+  pageSizes: WasmPageSize[] | null;
   latencyMs: number;
   compacted: boolean;
 }
@@ -70,10 +71,10 @@ const livePdf = new LivePdfBuffer();
 let texReady: Promise<TexInstallation> | null = null;
 /** The open document, if XeTeX typesets it. */
 let texDocument: TexDocument | null = null;
-let lastVisiblePage = 0;
+let visiblePages = { first: 0, last: 0 };
 
-function ensureTex(): Promise<TexInstallation> {
-  texReady ??= loadTex(TEX_BASE_URL, (bytes) => {
+function ensureTex(source: string): Promise<TexInstallation> {
+  texReady ??= loadTex(TEX_BASE_URL, source, (bytes) => {
     const progress: DownloadProgress = { id: 0, type: 'downloadProgress', bytes };
     self.postMessage(progress);
   }).catch((err: unknown) => {
@@ -201,7 +202,12 @@ function renderDirtyRegions(
 ): DirtyRegionBitmap[] {
   const regions: DirtyRegionBitmap[] = [];
   for (const dr of dirtyRects) {
-    if (dr.pageIndex < 0 || dr.pageIndex >= pageCount) {
+    // The viewer asks for other pages when they come into view.
+    if (
+      dr.pageIndex < visiblePages.first ||
+      dr.pageIndex > visiblePages.last ||
+      dr.pageIndex >= pageCount
+    ) {
       continue;
     }
     const bmp = eng.render_region(
@@ -256,7 +262,7 @@ async function handleRequest(req: WorkerRequest): Promise<void> {
 
       case 'openRoot': {
         const [tex] = await Promise.all([
-          req.engine === 'xetex' ? ensureTex() : null,
+          req.engine === 'xetex' ? ensureTex(req.source) : null,
           ensureWasm(),
         ]);
         const t0 = performance.now();
@@ -266,7 +272,7 @@ async function handleRequest(req: WorkerRequest): Promise<void> {
         }
         engine = null;
         texDocument = null;
-        lastVisiblePage = 0;
+        visiblePages = { first: 0, last: 0 };
         engine = new WasmHotLatexEngine(
           currentConfig,
           tex && ((path: string) => readTexFile(tex, req.assets ?? [], path)),
@@ -304,7 +310,7 @@ async function handleRequest(req: WorkerRequest): Promise<void> {
       case 'setViewport': {
         const eng = requireEngine();
         eng.set_viewport(req.startPage, req.endPage);
-        lastVisiblePage = req.endPage;
+        visiblePages = { first: req.startPage, last: req.endPage };
         postReply({ id: req.id, type: 'setViewport', ok: true }, []);
         return;
       }
@@ -321,11 +327,12 @@ async function handleRequest(req: WorkerRequest): Promise<void> {
         let totalPatchBytes = 0;
         let diagnostics: WasmDiagnostic[] = [];
         let pageCount = 0;
+        let pageSizes: WasmPageSize[] | null = null;
         const allDirty: WasmDirtyRect[] = [];
 
         for (const edit of req.edits) {
           if (texDocument && edit === req.edits.at(-1)) {
-            await texDocument.edit(req.edits, lastVisiblePage);
+            await texDocument.edit(req.edits, visiblePages.last);
           }
           const raw = eng.apply_edit(
             req.fileId,
@@ -347,6 +354,7 @@ async function handleRequest(req: WorkerRequest): Promise<void> {
           revision = raw.revision;
           diagnostics = raw.diagnostics;
           pageCount = raw.pageCount;
+          pageSizes = raw.pageSizes ?? pageSizes;
           allDirty.push(...raw.dirtyRects);
         }
 
@@ -370,6 +378,7 @@ async function handleRequest(req: WorkerRequest): Promise<void> {
           dirtyRects,
           diagnostics,
           pageCount,
+          pageSizes,
         };
         postReply(
           { id: req.id, type: 'applyEdit', ok: true, data },
@@ -381,7 +390,30 @@ async function handleRequest(req: WorkerRequest): Promise<void> {
       case 'driveBackground': {
         const eng = requireEngine();
         const t0 = performance.now();
-        const texState = await texDocument?.proceed();
+        interrupted = false;
+        const texState = await texDocument?.proceed(() => interrupted || waiting > 0);
+        if (interrupted && texState === 'running') {
+          // The next edit takes in the pages that are still valid.
+          const data: PatchUpdateResponseData = {
+            changed: false,
+            converged: false,
+            compacted: false,
+            revision: 0,
+            eofCount: livePdf.eofCount,
+            baseOffset: livePdf.byteLength,
+            patchSizeBytes: 0,
+            totalPdfBytes: livePdf.byteLength,
+            latencyMs: performance.now() - t0,
+            dirtyRegions: [],
+            dirtyRects: [],
+            diagnostics: [],
+            pageCount: 0,
+            pageSizes: null,
+            interrupted: true,
+          };
+          postReply({ id: req.id, type: 'driveBackground', ok: true, data }, []);
+          return;
+        }
         const raw = eng.drive_background() as RawPatchResult;
         applyPatchToLiveBuffer(eng, raw);
 
@@ -411,6 +443,7 @@ async function handleRequest(req: WorkerRequest): Promise<void> {
           dirtyRects,
           diagnostics: raw.diagnostics,
           pageCount: raw.pageCount,
+          pageSizes: raw.pageSizes,
         };
         postReply(
           { id: req.id, type: 'driveBackground', ok: true, data },
@@ -506,8 +539,19 @@ async function handleRequest(req: WorkerRequest): Promise<void> {
 }
 
 let requests: Promise<void> = Promise.resolve();
+/** Requests that wait for the current one. */
+let waiting = 0;
+let interrupted = false;
 
 self.addEventListener('message', (event: MessageEvent<WorkerRequest>) => {
   // Requests that wait for a download must not be overtaken.
-  requests = requests.then(() => handleRequest(event.data));
+  if (event.data.type === 'interrupt') {
+    interrupted = true;
+    return;
+  }
+  waiting += 1;
+  requests = requests.then(() => {
+    waiting -= 1;
+    return handleRequest(event.data);
+  });
 });

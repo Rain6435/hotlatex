@@ -1,4 +1,5 @@
 import { TexTree, TREE_ROOT, type TreeIndex } from './texTree.ts';
+import { texFormatOf } from './texFormat.ts';
 import type { TexFormat, TexModules } from './texSession.ts';
 
 /** Engines and TeX tree, ready to typeset. */
@@ -7,11 +8,9 @@ export interface TexInstallation {
   tree: TexTree;
   /** Downloads a format, unless that is done, and adds it to the tree. */
   loadFormat(format: TexFormat): Promise<void>;
-  /** Downloads the packages that `source` loads. */
+  /** Downloads the packages that `source` loads. Failures show when the engine needs them. */
   prefetch(source: string): Promise<void>;
 }
-
-const START_FILES = ['index.json', 'xetex.wasm', 'bibtex.wasm'] as const;
 
 /** Pauses before another attempt at a download that has failed. */
 const RETRY_DELAYS_MS = [500, 2000];
@@ -19,13 +18,13 @@ const RETRY_DELAYS_MS = [500, 2000];
 const STALL_MS = 15_000;
 
 /** The server has answered, so that another attempt would end the same way. */
-class MissingFileError extends Error {}
+export class MissingFileError extends Error {}
 
 /**
  * Fetches `url` and reads the response, again if the connection fails or stalls. `read` calls
  * `onData` for each piece that arrives.
  */
-async function fetchWithRetries<T>(
+export async function fetchWithRetries<T>(
   url: string,
   init: RequestInit,
   read: (response: Response, onData: () => void) => Promise<T>,
@@ -52,84 +51,106 @@ async function fetchWithRetries<T>(
   }
 }
 
-/** Whether the files made by `tools/xetex-wasm` are hosted at `baseUrl`. */
-export async function isTexAvailable(baseUrl: string): Promise<boolean> {
-  try {
-    return await fetchWithRetries(
-      `${baseUrl}xetex.wasm`,
-      { method: 'HEAD' },
-      // Servers of single-page apps answer with their HTML page for missing files.
-      async (response) => response.ok && !response.headers.get('content-type')?.includes('html'),
-    );
-  } catch {
-    return false;
-  }
-}
-
-/** Downloads what every document needs. `onProgress` gets the number of bytes so far, also for later downloads. */
+/**
+ * Downloads what every document needs, and at the same time what `source` needs. `onProgress` gets
+ * the number of bytes so far, also for later downloads.
+ */
 export async function loadTex(
   baseUrl: string,
+  source: string,
   onProgress: (bytes: number) => void,
 ): Promise<TexInstallation> {
   let received = 0;
-  const download = (path: string): Promise<Uint8Array> =>
+  const fetchFile = <T>(
+    path: string,
+    read: (response: Response, onData: () => void) => Promise<T>,
+  ): Promise<T> =>
     fetchWithRetries(baseUrl + path, {}, async (response, onData) => {
       if (!response.ok || !response.body) {
         const message = `cannot download ${path} (${response.status})`;
         throw response.status >= 500 ? new Error(message) : new MissingFileError(message);
       }
-      const chunks: Uint8Array[] = [];
-      let length = 0;
-      try {
-        const reader = response.body.getReader();
-        for (let part = await reader.read(); !part.done; part = await reader.read()) {
-          onData();
-          chunks.push(part.value);
-          length += part.value.length;
-          received += part.value.length;
-          onProgress(received);
-        }
-      } catch (err) {
-        received -= length;
-        throw err;
-      }
-      const bytes = new Uint8Array(length);
-      let offset = 0;
-      for (const chunk of chunks) {
-        bytes.set(chunk, offset);
-        offset += chunk.length;
-      }
-      return bytes;
+      return read(response, onData);
     });
-  const [index, xetex, bibtex] = await Promise.all(
-    START_FILES.map(download),
-  );
-  const [xetexModule, bibtexModule] = await Promise.all([
-    WebAssembly.compile(xetex as BufferSource),
-    WebAssembly.compile(bibtex as BufferSource),
-  ]);
-  const tree = new TexTree(
-    JSON.parse(new TextDecoder().decode(index)) as TreeIndex,
-    (blob) => downloadNow(`${baseUrl}blobs/${blob}.gz`),
-  );
-  const formats = new Map<TexFormat, Promise<void>>();
-  const loadFormat = (format: TexFormat): Promise<void> => {
+  const readAll = async (response: Response, onData: () => void): Promise<Uint8Array> => {
+    const chunks: Uint8Array[] = [];
+    let length = 0;
+    try {
+      const reader = response.body!.getReader();
+      for (let part = await reader.read(); !part.done; part = await reader.read()) {
+        onData();
+        chunks.push(part.value);
+        length += part.value.length;
+        received += part.value.length;
+        onProgress(received);
+      }
+    } catch (err) {
+      received -= length;
+      throw err;
+    }
+    const bytes = new Uint8Array(length);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return bytes;
+  };
+  const download = (path: string): Promise<Uint8Array> => fetchFile(path, readAll);
+  const compile = (path: string): Promise<WebAssembly.Module> =>
+    fetchFile(path, async (response, onData) => {
+      if (response.headers.get('content-type') !== 'application/wasm') {
+        return WebAssembly.compile((await readAll(response, onData)) as BufferSource);
+      }
+      // Compiles during the download, and lets browsers keep the result for the next visit.
+      const copy = response.clone();
+      const [module] = await Promise.all([
+        WebAssembly.compileStreaming(response),
+        readAll(copy, onData),
+      ]);
+      return module;
+    });
+
+  const formats = new Map<TexFormat, Promise<Uint8Array>>();
+  const downloadFormat = (format: TexFormat): Promise<Uint8Array> => {
     let loading = formats.get(format);
     if (!loading) {
-      loading = download(`${format}.fmt.gz`)
-        .then(gunzip)
-        .then((bytes) => tree.add(`${TREE_ROOT}/web2c/${format}.fmt`, bytes));
+      loading = download(`${format}.fmt.gz`).then(gunzip);
       // The next document tries again after a failure.
       loading.catch(() => formats.delete(format));
       formats.set(format, loading);
     }
     return loading;
   };
+
+  const openTree = async (): Promise<TexTree> => {
+    const index = new TextDecoder().decode(await download('index.json'));
+    const tree = new TexTree(JSON.parse(index) as TreeIndex, (blob) =>
+      downloadNow(`${baseUrl}blobs/${blob}.gz`),
+    );
+    void prefetch(tree, source);
+    return tree;
+  };
+  const prefetch = (tree: TexTree, text: string): Promise<void> =>
+    tree.prefetch(text, (blob) => download(`blobs/${blob}.gz`));
+
+  void downloadFormat(texFormatOf(source)).catch(() => undefined);
+  const [xetex, bibtex, tree] = await Promise.all([
+    compile('xetex.wasm'),
+    compile('bibtex.wasm'),
+    openTree(),
+  ]);
+  const added = new Set<TexFormat>();
   return {
-    modules: { xetex: xetexModule, bibtex: bibtexModule },
+    modules: { xetex, bibtex },
     tree,
-    loadFormat,
-    prefetch: (source) => tree.prefetch(source, (blob) => download(`blobs/${blob}.gz`)),
+    async loadFormat(format) {
+      if (!added.has(format)) {
+        tree.add(`${TREE_ROOT}/web2c/${format}.fmt`, await downloadFormat(format));
+        added.add(format);
+      }
+    },
+    prefetch: (text) => prefetch(tree, text),
   };
 }
 

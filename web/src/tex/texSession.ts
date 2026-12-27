@@ -6,8 +6,10 @@ const EVENT_LINE = 1;
 const EVENT_PAGE = 2;
 
 /** Typesetting time between two automatic checkpoints. */
-const CHECKPOINT_INTERVAL_MS = 200;
-const MAX_CHECKPOINTS = 10;
+const CHECKPOINT_INTERVAL_MS = 100;
+const MAX_CHECKPOINTS = 32;
+/** Memory that the changes in all checkpoints may take. */
+const MAX_CHECKPOINT_BYTES = 128 * 1024 * 1024;
 /** Room for the engine to grow after the first checkpoint, before the copy of its memory. */
 const HEAP_HEADROOM = 96 * 1024 * 1024;
 /** Passes after which cross-references that keep changing are left as they are. */
@@ -50,6 +52,8 @@ export type StepResult =
   | 'done';
 
 interface Checkpoint {
+  /** Start and end of each part of the memory that was in use. */
+  ranges: Uint32Array;
   /** Pages that differ from the full copy, with their contents. */
   pages: Uint32Array;
   contents: Uint8Array;
@@ -82,7 +86,8 @@ export class TexSession {
   /** `start` begins a pass from nothing, `resume` continues at the current memory. */
   #state: 'start' | 'resume' | 'idle' = 'start';
   #stack = 0;
-  #saved: { address: number; length: number } | null = null;
+  /** Where the engine's memory at the first checkpoint is kept. */
+  #copyAddress = 0;
   #checkpoints: Checkpoint[] = [];
   #checkpointing = true;
   #shipped = 0;
@@ -204,7 +209,7 @@ export class TexSession {
     this.#stack ||= engine.call('hlx_stack')!;
     this.#passStart = now;
     if (events & EVENT_PAGE) {
-      this.#ship(this.#xdvBytes());
+      this.#ship(this.#newXdvBytes());
     }
     if (events !== 0 && this.#checkpointing && this.#wantsCheckpoint(events, now)) {
       this.#takeCheckpoint();
@@ -225,8 +230,8 @@ export class TexSession {
     return `${WORK}/${this.#jobName}.${extension}`;
   }
 
-  /** Returns the XDV output, including the part that TeX has not written yet. */
-  #xdvBytes(): Uint8Array {
+  /** Returns the XDV output since the last page, including what TeX has not written yet. */
+  #newXdvBytes(): Uint8Array {
     const engine = this.#engine!;
     engine.call('hlx_flush');
     const written = engine.output(this.#outputPath('xdv'));
@@ -238,13 +243,21 @@ export class TexSession {
       list,
       4,
     ) as unknown as [number, number, number, number];
-    const bytes = new Uint8Array(written.length + firstLength + secondLength);
-    bytes.set(written);
-    bytes.set(new Uint8Array(engine.memory.buffer, first, firstLength), written.length);
-    bytes.set(
+    const length = written.length + firstLength + secondLength;
+    const bytes = new Uint8Array(length - this.#xdvEnd);
+    // Some of the pending bytes may belong to earlier pages.
+    let skipped = this.#xdvEnd;
+    let end = 0;
+    for (const part of [
+      written,
+      new Uint8Array(engine.memory.buffer, first, firstLength),
       new Uint8Array(engine.memory.buffer, second, secondLength),
-      written.length + firstLength,
-    );
+    ]) {
+      const fresh = part.subarray(skipped);
+      skipped -= Math.min(skipped, part.length);
+      bytes.set(fresh, end);
+      end += fresh.length;
+    }
     return bytes;
   }
 
@@ -252,10 +265,10 @@ export class TexSession {
     // SyncTeX renames its file at the end of the document.
     const synctex = this.#engine!.output(this.#outputPath('synctex(busy)'));
     this.#sink.page({
-      xdv: xdv.slice(this.#xdvEnd),
+      xdv,
       synctex: synctex.slice(this.#synctexEnd),
     });
-    this.#xdvEnd = xdv.length;
+    this.#xdvEnd += xdv.length;
     this.#synctexEnd = synctex.length;
     this.#shipped += 1;
   }
@@ -381,30 +394,32 @@ export class TexSession {
     const heapEnd = alignPage(engine.call('hlx_heap_end')!);
     let pages = new Uint32Array();
     let contents = new Uint8Array();
+    let ranges: Uint32Array;
     engine.call('hlx_flush');
-    if (!this.#saved) {
+    if (!this.#copyAddress) {
       const address = heapEnd + HEAP_HEADROOM;
-      engine.call('hlx_limit_heap', address);
-      if (!this.#reserve(address * 2)) {
+      if (!this.#reserve(address * 2 + LIST_SPACE)) {
         this.#checkpointing = false;
         return;
       }
-      this.#saved = { address, length: heapEnd };
-      new Uint8Array(engine.memory.buffer).copyWithin(address, 0, heapEnd);
-    } else {
-      // The list goes into the unused space after the heap.
-      const list = this.#saved.address - HEAP_HEADROOM / 32;
-      if (heapEnd > list) {
-        return;
-      }
-      const count = engine.call('hlx_changed_pages', heapEnd, this.#saved.address, list)!;
-      pages = new Uint32Array(engine.memory.buffer, list, count).slice();
+      engine.call('hlx_keep_copy', address);
+      this.#copyAddress = address;
+      ranges = this.#list('hlx_used_ranges', 2, heapEnd);
       const memory = new Uint8Array(engine.memory.buffer);
-      contents = new Uint8Array(count * PAGE);
+      for (let i = 0; i < ranges.length; i += 2) {
+        memory.copyWithin(address + ranges[i]!, ranges[i]!, ranges[i + 1]!);
+      }
+    } else {
+      ranges = this.#list('hlx_used_ranges', 2, heapEnd);
+      // The ranges are still in the space for lists.
+      pages = this.#list('hlx_changed_pages', 1, this.#copyAddress * 2, ranges.length / 2);
+      const memory = new Uint8Array(engine.memory.buffer);
+      contents = new Uint8Array(pages.length * PAGE);
       pages.forEach((page, i) => contents.set(memory.subarray(page, page + PAGE), i * PAGE));
     }
-    this.#dropCheckpointForSpace();
+    this.#makeSpace(contents.length);
     this.#checkpoints.push({
+      ranges,
       pages,
       contents,
       heapEnd,
@@ -417,11 +432,27 @@ export class TexSession {
     this.#lastCheckpoint = performance.now();
   }
 
-  /** Drops the checkpoint that is closest to its predecessor. */
-  #dropCheckpointForSpace(): void {
-    if (this.#checkpoints.length < MAX_CHECKPOINTS) {
-      return;
+  /** Calls an export that lists `size` numbers for each item. */
+  #list(name: string, size: number, ...args: number[]): Uint32Array<ArrayBuffer> {
+    const engine = this.#engine!;
+    // Behind the ranges, if those are an argument.
+    const address = this.#copyAddress * 2 + (args.length > 1 ? 1024 : 0);
+    const count = engine.call(name, ...args, address)!;
+    return new Uint32Array(engine.memory.buffer, address, count * size).slice();
+  }
+
+  /** Drops the checkpoints that are closest to their neighbours until `added` bytes have space. */
+  #makeSpace(added: number): void {
+    let bytes = this.#checkpoints.reduce((sum, { contents }) => sum + contents.length, added);
+    while (
+      this.#checkpoints.length > 2 &&
+      (this.#checkpoints.length >= MAX_CHECKPOINTS || bytes > MAX_CHECKPOINT_BYTES)
+    ) {
+      bytes -= this.#dropCheckpoint();
     }
+  }
+
+  #dropCheckpoint(): number {
     let victim = 1;
     let smallest = Infinity;
     for (let i = 1; i < this.#checkpoints.length - 1; i += 1) {
@@ -431,7 +462,7 @@ export class TexSession {
         victim = i;
       }
     }
-    this.#checkpoints.splice(victim, 1);
+    return this.#checkpoints.splice(victim, 1)[0]!.contents.length;
   }
 
   /** Goes back to the last checkpoint that is `usable` and up to date, or to the start. */
@@ -442,13 +473,20 @@ export class TexSession {
     }
     const checkpoint = this.#checkpoints.at(-1);
     const engine = this.#engine;
-    if (!checkpoint || !engine || !this.#saved) {
+    if (!checkpoint || !engine || !this.#copyAddress) {
       this.#discard();
       this.#state = 'start';
       return;
     }
     const memory = new Uint8Array(engine.memory.buffer);
-    memory.copyWithin(0, this.#saved.address, this.#saved.address + checkpoint.heapEnd);
+    const restore = (start: number, end: number): void => {
+      memory.copyWithin(start, this.#copyAddress + start, this.#copyAddress + end);
+    };
+    const written = this.#list('hlx_written_pages', 1);
+    for (let i = 0; i < checkpoint.ranges.length; i += 2) {
+      restore(checkpoint.ranges[i]!, checkpoint.ranges[i + 1]!);
+    }
+    written.forEach((page) => restore(page, page + PAGE));
     checkpoint.pages.forEach((page, i) =>
       memory.set(checkpoint.contents.subarray(i * PAGE, (i + 1) * PAGE), page),
     );
@@ -464,7 +502,7 @@ export class TexSession {
   #discard(): void {
     this.#engine = null;
     this.#checkpoints = [];
-    this.#saved = null;
+    this.#copyAddress = 0;
     this.#stack = 0;
   }
 
@@ -484,6 +522,8 @@ export class TexSession {
 }
 
 const PAGE = 4096;
+/** Space for lists of ranges and pages, after the copy of the memory. */
+const LIST_SPACE = 4 * 1024 * 1024;
 const NEWLINE = 10;
 
 function alignPage(address: number): number {

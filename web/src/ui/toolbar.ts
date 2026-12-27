@@ -5,6 +5,20 @@ import type { Zoom } from './viewer.ts';
 /** The pane that a small screen shows. */
 export type PaneView = 'code' | 'pdf';
 
+/**
+ * What is known about the full LaTeX engine: `checking` until the server has answered, `missing`
+ * when it says the files are not there, `unreachable` when the question could not be asked.
+ */
+export type XetexState = 'checking' | 'available' | 'missing' | 'unreachable';
+
+const XETEX_TITLES: Record<XetexState, string> = {
+  checking: 'Checking whether this site hosts the full LaTeX engine.',
+  available:
+    'Full LaTeX looks like Overleaf. The built-in engine starts at once and covers common LaTeX.',
+  missing: 'This site does not host the full LaTeX engine.',
+  unreachable: 'The full LaTeX engine could not be reached. It is checked again in the background.',
+};
+
 export interface TelemetryState {
   latencyMs: number | null;
   patchSizeBytes: number | null;
@@ -23,8 +37,7 @@ export interface ToolbarOptions {
   initialEngine: TypesettingEngine;
   initialZoom: Zoom;
   initialView: PaneView;
-  /** Whether the site hosts XeTeX. */
-  hasXetex: boolean;
+  xetexState: XetexState;
   /** The page with the licenses, on sites that have one. */
   licensesUrl?: string;
   onTemplateChange: (id: SampleTemplate['id']) => void;
@@ -74,6 +87,7 @@ export class AppToolbar {
   private readonly flashBtn: HTMLButtonElement;
   private readonly themeBtn: HTMLButtonElement;
   private readonly exportMenu: HTMLDivElement;
+  private readonly engineSelect: HTMLSelectElement;
 
   private readonly viewButtons: Record<PaneView, HTMLButtonElement>;
 
@@ -134,9 +148,6 @@ export class AppToolbar {
     const engineSelect = document.createElement('select');
     engineSelect.className = 'toolbar-select engine-select';
     engineSelect.ariaLabel = 'Typesetting engine';
-    engineSelect.title = options.hasXetex
-      ? 'Full LaTeX looks like Overleaf. The built-in engine starts at once and covers common LaTeX.'
-      : 'This site does not host the full LaTeX engine.';
     for (const [value, label] of [
       ['xetex', 'Full LaTeX (XeTeX)'],
       ['builtin', 'Built-in engine'],
@@ -144,13 +155,14 @@ export class AppToolbar {
       const opt = document.createElement('option');
       opt.value = value;
       opt.textContent = label;
-      opt.disabled = value === 'xetex' && !options.hasXetex;
       opt.selected = value === options.initialEngine;
       engineSelect.appendChild(opt);
     }
     engineSelect.addEventListener('change', () => {
       options.onEngineChange(engineSelect.value as TypesettingEngine);
     });
+    this.engineSelect = engineSelect;
+    this.setXetexState(options.xetexState);
 
     left.append(brand, templateSelect, openBtn, fileInput, engineSelect);
     if (options.licensesUrl) {
@@ -349,6 +361,19 @@ export class AppToolbar {
 
   setZoom(zoom: Zoom): void {
     this.zoomSelect.value = String(zoom);
+  }
+
+  /** Enables or disables the full LaTeX choice. A server that says the files are missing disables it. */
+  setXetexState(state: XetexState): void {
+    const xetexOption = this.engineSelect.querySelector('option[value="xetex"]');
+    if (xetexOption instanceof HTMLOptionElement) {
+      xetexOption.disabled = state === 'checking' || state === 'missing';
+    }
+    this.engineSelect.title = XETEX_TITLES[state];
+  }
+
+  setEngine(engine: TypesettingEngine): void {
+    this.engineSelect.value = engine;
   }
 
   setView(view: PaneView): void {
