@@ -306,3 +306,22 @@ fn cursor_on_markup_highlights_its_line() {
         doc.engine.forward_sync(doc.file_id, source_line, col)
     );
 }
+
+#[test]
+fn clicks_in_theorems_nested_lists_and_accented_text_select_their_word() {
+    let doc = open(
+        "\\newtheorem{theorem}{Theorem}\n\\newcommand{\\norm}[1]{\\lVert #1 \\rVert}",
+        "\\begin{theorem}[Euler] Every graph has colours.\\end{theorem}\n\n\
+         \\begin{enumerate}\n\\item outer\n\\begin{itemize}\n\\item nested pear\n\\end{itemize}\n\
+         \\end{enumerate}\n\nA caf\\'e near $\\norm{v}$ closes --- early.",
+    );
+    doc.assert_selects("graph", 0, "Every", "graph");
+    doc.assert_selects("nested", 0, "\\begin{itemize}", "nested");
+    doc.assert_selects("pear", 0, "nested", "pear");
+    doc.assert_selects("near", 0, "A caf", "near");
+    doc.assert_selects("closes", 0, "$", "closes");
+    doc.assert_selects("early", 0, "---", "early");
+    let cafe = doc.click("caf", 0);
+    let text = &doc.source[cafe.hit.location.byte_offset..cafe.end.byte_offset];
+    assert!(text.starts_with("caf"), "{text}");
+}

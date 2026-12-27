@@ -9,6 +9,10 @@
 - **Undrawn content:** TikZ pictures, algorithms and images outside a figure show a labelled box instead of their source text.
 - **Warnings:** content that is left out or simplified is reported, including unknown math commands and characters with no glyph.
 
+### Web editor
+
+- Moving the cursor in the source highlights that word or symbol in the PDF and scrolls to it.
+
 ## v0.2.0
 
 The C header `include/hotlatex.h` is unchanged since v0.1.0.
