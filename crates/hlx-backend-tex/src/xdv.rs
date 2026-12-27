@@ -7,22 +7,29 @@ use std::collections::BTreeMap;
 
 use hlx_scene::{
     Color, ContentHash, FillRule, FillStyle, FontDescriptor, FontId, FontStyle, GlyphRun,
-    ImageDescriptor, ImageFormat, ImageItem, ItemId, LinkAnnotation, LinkTarget, PageScene,
-    PathCmd, PathItem, Point, PositionedGlyph, Rect, ResourceRegistry, SceneItem, SceneKind, Size,
-    StrokeStyle, Transform2D,
+    ImageDescriptor, ImageFormat, ImageItem, PageScene, PathCmd, PathItem, Point, PositionedGlyph,
+    Rect, ResourceRegistry, SceneKind, Size, Transform2D,
 };
-use hlx_span::SpanId;
 use hlx_vfs::Vfs;
 
 use crate::asset_resolver::TexAssetResolver;
 use crate::error::TexBridgeError;
+use crate::graphics::{PageGraphics, XdvWarning, scene_matrix};
 use crate::media::probe_media;
+use crate::specials::{
+    DestY, DestinationTable, dim_option, number_option, parse_color_spec, parse_dest,
+    parse_image_args, parse_link_target, parse_numbers, parse_pdf_color, parse_tex_dim_pt,
+    parse_transform_options, rotation, split_command,
+};
 
 /// DVI/XDV scaled point conversion fallback (72.0 / 72.27 pt per TeX pt = 1/65536 sp).
 const DEFAULT_DVI_TO_PT: f64 = 72.0 / (72.27 * 65536.0);
 
 /// Default page origin offset in points (`1 in = 72 pt` in standard DVI).
 const DEFAULT_ORIGIN_PT: (f64, f64) = (72.0, 72.0);
+
+/// Identity matrix in PDF operand order.
+const IDENTITY_MATRIX: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
 /// XDV native font flag bits.
 pub const XDV_FLAG_COLORED: u16 = 0x0200;
@@ -69,12 +76,10 @@ pub struct XdvTranslator {
     stack: Vec<DviRegisters>,
     current_font: Option<u32>,
     fonts: BTreeMap<u32, FontDef>,
-    color_stack: Vec<Color>,
-    items: Vec<SceneItem>,
-    next_item_seq: u64,
+    gfx: PageGraphics,
+    destinations: DestinationTable,
     saw_preamble: bool,
     saw_post: bool,
-    active_link: Option<(Rect, LinkTarget)>,
 }
 
 impl Default for XdvTranslator {
@@ -102,12 +107,10 @@ impl XdvTranslator {
             stack: Vec::new(),
             current_font: None,
             fonts: BTreeMap::new(),
-            color_stack: vec![Color::BLACK],
-            items: Vec::new(),
-            next_item_seq: 1,
+            gfx: PageGraphics::new(),
+            destinations: DestinationTable::new(),
             saw_preamble: false,
             saw_post: false,
-            active_link: None,
         }
     }
 
@@ -127,6 +130,22 @@ impl XdvTranslator {
     #[must_use]
     pub const fn version(&self) -> u8 {
         self.xdv_version
+    }
+
+    /// Returns the named destinations (`pdf:dest`) seen so far.
+    ///
+    /// Emitted pages keep [`hlx_scene::LinkTarget::NamedDest`] links, because a destination may be
+    /// defined on a later page; pass this table to [`crate::resolve_named_links`] once the run has
+    /// finished.
+    #[must_use]
+    pub const fn destinations(&self) -> &DestinationTable {
+        &self.destinations
+    }
+
+    /// Returns the non-fatal problems found in specials so far, in stream order.
+    #[must_use]
+    pub fn warnings(&self) -> &[XdvWarning] {
+        self.gfx.warnings()
     }
 
     /// Returns `true` if a `POST` opcode has been consumed.
@@ -271,10 +290,6 @@ impl XdvTranslator {
         Some(val as i32)
     }
 
-    fn current_color(&self) -> Color {
-        self.color_stack.last().copied().unwrap_or(Color::BLACK)
-    }
-
     fn active_font_color(&self) -> Color {
         if let Some(fnum) = self.current_font
             && let Some(def) = self.fonts.get(&fnum)
@@ -282,7 +297,7 @@ impl XdvTranslator {
         {
             return c;
         }
-        self.current_color()
+        self.gfx.fill_color()
     }
 
     fn ensure_active_font(
@@ -315,17 +330,22 @@ impl XdvTranslator {
         Ok((font_id, 10.0))
     }
 
-    fn alloc_item_id(&mut self) -> ItemId {
-        let id = ItemId::from_raw(self.next_item_seq);
-        self.next_item_seq = self.next_item_seq.saturating_add(1);
-        id
-    }
-
-    fn scene_point(&self, h: i64, v: i64) -> Point {
+    /// Absolute page position of DVI coordinates `(h, v)`.
+    fn page_point(&self, h: i64, v: i64) -> Point {
         Point {
             x: canonicalize_zero((h as f64) * self.dvi_to_pt + self.origin_pt.0),
             y: canonicalize_zero((v as f64) * self.dvi_to_pt + self.origin_pt.1),
         }
+    }
+
+    /// Absolute page position of the current DVI cursor.
+    fn cursor_point(&self) -> Point {
+        self.page_point(self.regs.h, self.regs.v)
+    }
+
+    /// Position of the current DVI cursor inside the innermost open graphics group.
+    fn scene_cursor(&self) -> Point {
+        self.gfx.place(self.cursor_point())
     }
 
     fn step_opcode(
@@ -362,7 +382,7 @@ impl XdvTranslator {
                     return Ok(StepOutcome::NeedMore);
                 };
                 if width_dvi > 0 && height_dvi > 0 {
-                    let origin = self.scene_point(self.regs.h, self.regs.v);
+                    let origin = self.scene_cursor();
                     let w_pt = (f64::from(width_dvi)) * self.dvi_to_pt;
                     let h_pt = (f64::from(height_dvi)) * self.dvi_to_pt;
                     let rect = Rect::new(
@@ -392,19 +412,12 @@ impl XdvTranslator {
                             PathCmd::Close,
                         ],
                         fill: Some(FillStyle {
-                            color: self.current_color(),
+                            color: self.gfx.fill_color(),
                             rule: FillRule::NonZero,
                         }),
                         stroke: None,
                     };
-                    let id = self.alloc_item_id();
-                    self.items.push(SceneItem::new(
-                        id,
-                        rect,
-                        SpanId::DETACHED,
-                        None,
-                        SceneKind::Path(path),
-                    )?);
+                    self.gfx.push(rect, SceneKind::Path(path));
                 }
                 if advance {
                     self.regs.h = self.regs.h.saturating_add(i64::from(width_dvi));
@@ -431,9 +444,9 @@ impl XdvTranslator {
                 self.in_page = true;
                 self.regs = DviRegisters::default();
                 self.stack.clear();
-                self.items.clear();
                 self.current_page_size = self.default_page_size;
-                self.active_link = None;
+                self.gfx
+                    .begin_page(self.page_counter, self.current_page_size);
                 Ok(StepOutcome::Continue)
             }
             // eop
@@ -447,7 +460,7 @@ impl XdvTranslator {
                 self.in_page = false;
                 let page_index = self.page_counter;
                 self.page_counter = self.page_counter.saturating_add(1);
-                let items = std::mem::take(&mut self.items);
+                let items = self.gfx.end_page();
                 let page = PageScene::new(page_index, self.current_page_size, items, resources)?;
                 Ok(StepOutcome::EmittedPage(page))
             }
@@ -681,7 +694,7 @@ impl XdvTranslator {
     ) -> Result<(), TexBridgeError> {
         let (font_id, size_pt) = self.ensure_active_font(resources)?;
         let adv_pt = size_pt * 0.5;
-        let origin = self.scene_point(self.regs.h, self.regs.v);
+        let origin = self.scene_cursor();
         let color = self.active_font_color();
         let unicode_cluster = char::from_u32(ch)
             .map(|c| c.to_string())
@@ -706,14 +719,7 @@ impl XdvTranslator {
             origin,
             glyphs: vec![glyph],
         };
-        let id = self.alloc_item_id();
-        self.items.push(SceneItem::new(
-            id,
-            bbox,
-            SpanId::DETACHED,
-            None,
-            SceneKind::GlyphRun(run),
-        )?);
+        self.gfx.push(bbox, SceneKind::GlyphRun(run));
         if advance {
             let adv_dvi = (f64::from(adv_pt) / self.dvi_to_pt).round() as i64;
             self.regs.h = self.regs.h.saturating_add(adv_dvi);
@@ -752,37 +758,10 @@ impl XdvTranslator {
             return Ok(StepOutcome::NeedMore);
         };
         let path = String::from_utf8_lossy(path_bytes).into_owned();
-        let mat = matrix_raw.map(|v| canonicalize_zero((f64::from(v)) / 65536.0));
-        let origin = self.scene_point(self.regs.h, self.regs.v);
-        let transform = Transform2D::new([mat[0], mat[1], mat[2], mat[3], mat[4], mat[5]])
-            .unwrap_or(Transform2D::IDENTITY);
-
-        let (format, intrinsic_size, content_hash) =
-            resolve_pic_metadata(&path, box_type, page_num, vfs, resolver);
-        let image_id = resources.register_image(ImageDescriptor {
-            format,
-            intrinsic_size,
-            content_hash,
-        })?;
-        let dest_rect = Rect::new(
-            canonicalize_zero(origin.x),
-            canonicalize_zero(origin.y - intrinsic_size.height),
-            canonicalize_zero(intrinsic_size.width),
-            canonicalize_zero(intrinsic_size.height),
-        )?;
-        let bbox = transform.transform_rect(dest_rect);
-        let item_id = self.alloc_item_id();
-        self.items.push(SceneItem::new(
-            item_id,
-            bbox,
-            SpanId::DETACHED,
-            None,
-            SceneKind::Image(ImageItem {
-                image_id,
-                dest_rect,
-                transform,
-            }),
-        )?);
+        let matrix = matrix_raw.map(|v| f64::from(v) / 65536.0);
+        let resolved = resolve_pic_metadata(&path, box_type, page_num, vfs, resolver);
+        let size = resolved.1;
+        self.place_image(resolved, page_num, size, matrix, resources)?;
         Ok(StepOutcome::Continue)
     }
 
@@ -1006,7 +985,7 @@ impl XdvTranslator {
         resources: &mut ResourceRegistry,
     ) -> Result<(), TexBridgeError> {
         let (font_id, size_pt) = self.ensure_active_font(resources)?;
-        let origin = self.scene_point(self.regs.h, self.regs.v);
+        let origin = self.scene_cursor();
         let color = self.active_font_color();
         let chars: Vec<char> = unicode_text
             .map(|t| t.chars().collect())
@@ -1075,14 +1054,7 @@ impl XdvTranslator {
             origin,
             glyphs,
         };
-        let id = self.alloc_item_id();
-        self.items.push(SceneItem::new(
-            id,
-            bbox,
-            SpanId::DETACHED,
-            None,
-            SceneKind::GlyphRun(run),
-        )?);
+        self.gfx.push(bbox, SceneKind::GlyphRun(run));
         self.regs.h = self.regs.h.saturating_add(i64::from(width_dvi));
         Ok(())
     }
@@ -1095,344 +1067,245 @@ impl XdvTranslator {
         resolver: Option<&mut TexAssetResolver>,
     ) -> Result<(), TexBridgeError> {
         let trimmed = special.trim();
-        if let Some(rest) = trimmed.strip_prefix("color push ") {
-            if let Some(color) = parse_color_spec(rest.trim()) {
-                self.color_stack.push(color);
-            }
-            return Ok(());
+        if let Some(body) = trimmed.strip_prefix("pdf:") {
+            return self.handle_pdf_special(body, resources, vfs, resolver);
         }
-        if trimmed == "color pop" || trimmed == "pdf:ecolor" {
-            if self.color_stack.len() > 1 {
-                self.color_stack.pop();
-            }
-            return Ok(());
-        }
-        if let Some(rest) = trimmed.strip_prefix("pdf:bcolor ") {
-            if let Some(color) = parse_pdf_bcolor(rest.trim()) {
-                self.color_stack.push(color);
-            }
+        if let Some(body) = trimmed.strip_prefix("x:") {
+            self.handle_xetex_special(body);
             return Ok(());
         }
         if let Some(rest) = trimmed.strip_prefix("papersize=") {
-            if let Some((w_str, h_str)) = rest.split_once(',')
-                && let (Some(w), Some(h)) = (parse_tex_dim_pt(w_str), parse_tex_dim_pt(h_str))
-                && w > 0.0
-                && h > 0.0
-            {
-                let size = Size::new(w, h)?;
-                self.current_page_size = size;
-                self.default_page_size = size;
+            if let Some((width, height)) = rest.split_once(',') {
+                let size = parse_tex_dim_pt(width).zip(parse_tex_dim_pt(height));
+                self.set_page_size(size, true);
             }
             return Ok(());
         }
-        if let Some(rest) = trimmed.strip_prefix("pdf:pagesize ") {
-            let tokens: Vec<&str> = rest.split_whitespace().collect();
-            let mut width = None;
-            let mut height = None;
-            let mut i = 0;
-            while i + 1 < tokens.len() {
-                match tokens[i] {
-                    "width" => width = parse_tex_dim_pt(tokens[i + 1]),
-                    "height" => height = parse_tex_dim_pt(tokens[i + 1]),
-                    _ => {}
-                }
-                i += 1;
-            }
-            if let (Some(w), Some(h)) = (width, height)
-                && w > 0.0
-                && h > 0.0
-            {
-                self.current_page_size = Size::new(w, h)?;
-            }
-            return Ok(());
-        }
-        if let Some(rest) = trimmed
-            .strip_prefix("pdf:literal ")
-            .or_else(|| trimmed.strip_prefix("pdf:code "))
-        {
-            self.handle_pdf_literal(rest.trim())?;
-            return Ok(());
-        }
-        if let Some(rest) = trimmed
-            .strip_prefix("pdf:ann ")
-            .or_else(|| trimmed.strip_prefix("pdf:bann "))
-        {
-            self.handle_pdf_ann(rest.trim(), trimmed.starts_with("pdf:bann "))?;
-            return Ok(());
-        }
-        if trimmed == "pdf:eann" {
-            if let Some((rect, target)) = self.active_link.take() {
-                let id = self.alloc_item_id();
-                self.items.push(SceneItem::new(
-                    id,
-                    rect,
-                    SpanId::DETACHED,
-                    None,
-                    SceneKind::LinkAnnotation(LinkAnnotation { rect, target }),
-                )?);
-            }
-            return Ok(());
-        }
-        if let Some(rest) = trimmed
-            .strip_prefix("pdf:image ")
-            .or_else(|| trimmed.strip_prefix("pdf:box "))
-        {
-            self.handle_pdf_image_special(rest.trim(), resources, vfs, resolver)?;
-        }
-        Ok(())
-    }
-
-    fn handle_pdf_literal(&mut self, literal: &str) -> Result<(), TexBridgeError> {
-        let origin = self.scene_point(self.regs.h, self.regs.v);
-        let tokens: Vec<&str> = literal.split_whitespace().collect();
-        let mut num_stack: Vec<f64> = Vec::new();
-        let mut commands: Vec<PathCmd> = Vec::new();
-        let mut stroke_color = self.current_color();
-        let mut fill_color = self.current_color();
-        let mut line_width = 0.5f64;
-
-        for tok in tokens {
-            if let Ok(v) = tok.parse::<f64>() {
-                if v.is_finite() {
-                    num_stack.push(v);
-                }
-                continue;
-            }
-            match tok {
-                "m" if num_stack.len() >= 2 => {
-                    let y = num_stack.pop().unwrap_or(0.0);
-                    let x = num_stack.pop().unwrap_or(0.0);
-                    commands.push(PathCmd::MoveTo(Point {
-                        x: origin.x + x,
-                        y: origin.y - y,
-                    }));
-                    num_stack.clear();
-                }
-                "l" if num_stack.len() >= 2 => {
-                    let y = num_stack.pop().unwrap_or(0.0);
-                    let x = num_stack.pop().unwrap_or(0.0);
-                    commands.push(PathCmd::LineTo(Point {
-                        x: origin.x + x,
-                        y: origin.y - y,
-                    }));
-                    num_stack.clear();
-                }
-                "c" if num_stack.len() >= 6 => {
-                    let y3 = num_stack.pop().unwrap_or(0.0);
-                    let x3 = num_stack.pop().unwrap_or(0.0);
-                    let y2 = num_stack.pop().unwrap_or(0.0);
-                    let x2 = num_stack.pop().unwrap_or(0.0);
-                    let y1 = num_stack.pop().unwrap_or(0.0);
-                    let x1 = num_stack.pop().unwrap_or(0.0);
-                    commands.push(PathCmd::CubicTo {
-                        ctrl1: Point {
-                            x: origin.x + x1,
-                            y: origin.y - y1,
-                        },
-                        ctrl2: Point {
-                            x: origin.x + x2,
-                            y: origin.y - y2,
-                        },
-                        to: Point {
-                            x: origin.x + x3,
-                            y: origin.y - y3,
-                        },
-                    });
-                    num_stack.clear();
-                }
-                "re" if num_stack.len() >= 4 => {
-                    let h = num_stack.pop().unwrap_or(0.0);
-                    let w = num_stack.pop().unwrap_or(0.0);
-                    let y = num_stack.pop().unwrap_or(0.0);
-                    let x = num_stack.pop().unwrap_or(0.0);
-                    let p0 = Point {
-                        x: origin.x + x,
-                        y: origin.y - y,
-                    };
-                    let p1 = Point {
-                        x: p0.x + w,
-                        y: p0.y,
-                    };
-                    let p2 = Point {
-                        x: p0.x + w,
-                        y: p0.y - h,
-                    };
-                    let p3 = Point {
-                        x: p0.x,
-                        y: p0.y - h,
-                    };
-                    commands.push(PathCmd::MoveTo(p0));
-                    commands.push(PathCmd::LineTo(p1));
-                    commands.push(PathCmd::LineTo(p2));
-                    commands.push(PathCmd::LineTo(p3));
-                    commands.push(PathCmd::Close);
-                    num_stack.clear();
-                }
-                "h" => {
-                    commands.push(PathCmd::Close);
-                    num_stack.clear();
-                }
-                "w" if !num_stack.is_empty() => {
-                    line_width = num_stack.pop().unwrap_or(0.5).max(0.0);
-                    num_stack.clear();
-                }
-                "rg" if num_stack.len() >= 3 => {
-                    let b = num_stack.pop().unwrap_or(0.0);
-                    let g = num_stack.pop().unwrap_or(0.0);
-                    let r = num_stack.pop().unwrap_or(0.0);
-                    fill_color = rgb_floats_to_color(r, g, b);
-                    num_stack.clear();
-                }
-                "RG" if num_stack.len() >= 3 => {
-                    let b = num_stack.pop().unwrap_or(0.0);
-                    let g = num_stack.pop().unwrap_or(0.0);
-                    let r = num_stack.pop().unwrap_or(0.0);
-                    stroke_color = rgb_floats_to_color(r, g, b);
-                    num_stack.clear();
-                }
-                "g" if !num_stack.is_empty() => {
-                    let level = num_stack.pop().unwrap_or(0.0).clamp(0.0, 1.0) as f32;
-                    fill_color = Color::Gray(level);
-                    num_stack.clear();
-                }
-                "G" if !num_stack.is_empty() => {
-                    let level = num_stack.pop().unwrap_or(0.0).clamp(0.0, 1.0) as f32;
-                    stroke_color = Color::Gray(level);
-                    num_stack.clear();
-                }
-                "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => {
-                    if matches!(tok, "s" | "b" | "b*") {
-                        commands.push(PathCmd::Close);
-                    }
-                    let fill = if matches!(tok, "f" | "F" | "f*" | "B" | "B*" | "b" | "b*") {
-                        let rule = if matches!(tok, "f*" | "B*" | "b*") {
-                            FillRule::EvenOdd
-                        } else {
-                            FillRule::NonZero
-                        };
-                        Some(FillStyle {
-                            color: fill_color,
-                            rule,
-                        })
-                    } else {
-                        None
-                    };
-                    let stroke = if matches!(tok, "S" | "s" | "B" | "B*" | "b" | "b*") {
-                        Some(StrokeStyle::solid(stroke_color, line_width)?)
-                    } else {
-                        None
-                    };
-                    let path_cmds = std::mem::take(&mut commands);
-                    let path = PathItem {
-                        commands: path_cmds,
-                        fill,
-                        stroke,
-                    };
-                    if let Some(bbox) = path.bounds()? {
-                        let id = self.alloc_item_id();
-                        self.items.push(SceneItem::new(
-                            id,
-                            bbox,
-                            SpanId::DETACHED,
-                            None,
-                            SceneKind::Path(path),
-                        )?);
-                    }
-                    num_stack.clear();
-                }
-                _ => {
-                    num_stack.clear();
-                }
+        if let ("color", args) = split_command(trimmed) {
+            match split_command(args) {
+                ("push", spec) => self.push_color(parse_color_spec(spec), spec),
+                ("pop", _) => self.gfx.pop_color(),
+                _ => match parse_color_spec(args) {
+                    Some(color) => self.gfx.set_color(color),
+                    None => self.gfx.warn(format!("unsupported color `{args}`")),
+                },
             }
         }
         Ok(())
     }
 
-    fn handle_pdf_ann(&mut self, spec: &str, is_begin: bool) -> Result<(), TexBridgeError> {
-        let origin = self.scene_point(self.regs.h, self.regs.v);
-        let width = extract_dim_param(spec, "width").unwrap_or(72.0).max(0.0);
-        let height = extract_dim_param(spec, "height").unwrap_or(12.0).max(0.0);
-        let depth = extract_dim_param(spec, "depth").unwrap_or(0.0).max(0.0);
-
-        let rect = if let Some(r) = extract_pdf_rect(spec) {
-            r
-        } else {
-            Rect::new(
-                canonicalize_zero(origin.x),
-                canonicalize_zero(origin.y - height),
-                canonicalize_zero(width),
-                canonicalize_zero(height + depth),
-            )?
-        };
-
-        let target = if let Some(uri) = extract_pdf_paren_string(spec, "/URI") {
-            LinkTarget::ExternalUri(uri)
-        } else if let Some(dest) = extract_pdf_paren_string(spec, "/Dest") {
-            LinkTarget::NamedDest(dest)
-        } else {
-            return Ok(());
-        };
-
-        if is_begin {
-            self.active_link = Some((rect, target));
-        } else {
-            let id = self.alloc_item_id();
-            self.items.push(SceneItem::new(
-                id,
-                rect,
-                SpanId::DETACHED,
-                None,
-                SceneKind::LinkAnnotation(LinkAnnotation { rect, target }),
-            )?);
+    /// Handles `x:` specials, which `graphicx` uses for `\scalebox` and `\rotatebox`.
+    fn handle_xetex_special(&mut self, body: &str) {
+        let cursor = self.cursor_point();
+        let (command, args) = split_command(body);
+        match (command, parse_numbers(args).as_slice()) {
+            ("gsave", _) => self.gfx.save(),
+            ("grestore", _) => self.gfx.restore(),
+            ("scale", &[sx, sy, ..]) => {
+                self.gfx.concat_at([sx, 0.0, 0.0, sy, 0.0, 0.0], cursor);
+            }
+            ("rotate", &[degrees, ..]) => self.gfx.concat_at(rotation(degrees), cursor),
+            _ => {}
         }
-        Ok(())
     }
 
-    fn handle_pdf_image_special(
+    fn handle_pdf_special(
         &mut self,
-        spec: &str,
+        body: &str,
         resources: &mut ResourceRegistry,
         vfs: Option<&Vfs>,
         resolver: Option<&mut TexAssetResolver>,
     ) -> Result<(), TexBridgeError> {
-        let Some(path) = extract_pdf_paren_string(spec, "filename")
-            .or_else(|| extract_quoted_arg(spec, "filename"))
-            .or_else(|| extract_unquoted_filename(spec))
-        else {
+        let cursor = self.cursor_point();
+        let (command, args) = split_command(body);
+        match command {
+            "code" => self.gfx.run_literal(args, None),
+            "literal" => match split_command(args) {
+                ("direct" | "page", literal) => self.gfx.run_literal(literal, None),
+                _ => self.gfx.run_literal(args, Some(cursor)),
+            },
+            "content" => {
+                self.gfx.save();
+                self.gfx.run_literal(args, Some(cursor));
+                self.gfx.restore();
+            }
+            "bcontent" => self.gfx.begin_content(cursor),
+            "econtent" => self.gfx.end_content(),
+            "btrans" | "bt" | "begintransform" | "begintrans" => {
+                self.gfx.save();
+                if let Some(matrix) = parse_transform_options(args) {
+                    self.gfx.concat_at(matrix, cursor);
+                }
+            }
+            "etrans" | "et" | "endtransform" | "endtrans" => self.gfx.restore(),
+            "bcolor" | "bc" | "begincolor" => self.push_color(parse_pdf_color(args), args),
+            "ecolor" | "ec" | "endcolor" => self.gfx.pop_color(),
+            "setcolor" | "sc" | "scolor" => {
+                if let Some(color) = parse_pdf_color(args) {
+                    self.gfx.set_color(color);
+                }
+            }
+            "pagesize" => {
+                let size = dim_option(args, "width").zip(dim_option(args, "height"));
+                self.set_page_size(size, false);
+            }
+            "dest" => self.handle_pdf_dest(args),
+            "ann" | "annot" | "annotate" | "annotation" => self.handle_pdf_ann(args)?,
+            "bann" | "bannot" | "beginann" => {
+                self.gfx.end_link();
+                if let Some(target) = parse_link_target(args) {
+                    self.gfx.begin_link(target);
+                }
+            }
+            "eann" | "eannot" | "endann" => self.gfx.end_link(),
+            "image" | "epdf" | "box" => {
+                self.handle_pdf_image(args, resources, vfs, resolver)?;
+            }
+            // Document-level specials (`docinfo`, `outline`, `put`, ...) draw nothing.
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Pushes `color`; an unrecognized one re-pushes the current colour so pops stay balanced.
+    fn push_color(&mut self, color: Option<Color>, spec: &str) {
+        let color = color.unwrap_or_else(|| {
+            self.gfx.warn(format!("unsupported color `{spec}`"));
+            self.gfx.fill_color()
+        });
+        self.gfx.push_color(color);
+    }
+
+    fn set_page_size(&mut self, size: Option<(f64, f64)>, is_default: bool) {
+        let Some((width, height)) = size.filter(|&(w, h)| w > 0.0 && h > 0.0) else {
+            return;
+        };
+        let size = Size { width, height };
+        self.current_page_size = size;
+        if is_default {
+            self.default_page_size = size;
+        }
+        self.gfx.set_page_size(size);
+    }
+
+    fn handle_pdf_dest(&mut self, args: &str) {
+        let Some((name, page, y)) = parse_dest(args) else {
+            self.gfx.warn("ignored a malformed pdf:dest".to_owned());
+            return;
+        };
+        let y_pt = match y {
+            DestY::Cursor => {
+                let at = self.scene_cursor();
+                let point = Rect {
+                    x: at.x,
+                    y: at.y,
+                    width: 0.0,
+                    height: 0.0,
+                };
+                self.gfx.to_page_space(point).y
+            }
+            DestY::Top => 0.0,
+            DestY::FromBottom(y) => self.current_page_size.height - y,
+        };
+        let y_pt = canonicalize_zero(y_pt.max(0.0));
+        self.destinations
+            .insert(name, (page.unwrap_or(self.page_counter), y_pt));
+    }
+
+    fn handle_pdf_ann(&mut self, args: &str) -> Result<(), TexBridgeError> {
+        let (options, dict) = args.split_at(args.find("<<").unwrap_or(args.len()));
+        let Some(target) = parse_link_target(dict) else {
             return Ok(());
         };
-        let origin = self.scene_point(self.regs.h, self.regs.v);
-        let (format, mut intrinsic_size, content_hash) =
-            resolve_pic_metadata(&path, 0, 1, vfs, resolver);
-        if let Some(w) = extract_dim_param(spec, "width") {
-            intrinsic_size.width = w.max(0.0);
-        }
-        if let Some(h) = extract_dim_param(spec, "height") {
-            intrinsic_size.height = h.max(0.0);
+        let width = dim_option(options, "width").unwrap_or(72.0).max(0.0);
+        let height = dim_option(options, "height").unwrap_or(12.0).max(0.0);
+        let depth = dim_option(options, "depth").unwrap_or(0.0).max(0.0);
+        let origin = self.scene_cursor();
+        let rect = Rect::new(
+            canonicalize_zero(origin.x),
+            canonicalize_zero(origin.y - height),
+            canonicalize_zero(width),
+            canonicalize_zero(height + depth),
+        )?;
+        self.gfx.push_link(self.gfx.to_page_space(rect), target);
+        Ok(())
+    }
+
+    fn handle_pdf_image(
+        &mut self,
+        args: &str,
+        resources: &mut ResourceRegistry,
+        vfs: Option<&Vfs>,
+        resolver: Option<&mut TexAssetResolver>,
+    ) -> Result<(), TexBridgeError> {
+        let Some((options, path)) = parse_image_args(args) else {
+            self.gfx
+                .warn("ignored a pdf:image without a file name".to_owned());
+            return Ok(());
+        };
+        let page = number_option(options, "page").map_or(1, |p| p.max(1.0) as u32);
+        let resolved = resolve_pic_metadata(&path, 0, page, vfs, resolver);
+        let natural = resolved.1;
+        let ratio = |a: f64, b: f64| if b > 0.0 { a / b } else { 1.0 };
+        let size = match (dim_option(options, "width"), dim_option(options, "height")) {
+            (Some(w), Some(h)) => Size {
+                width: w.max(0.0),
+                height: h.max(0.0),
+            },
+            (Some(w), None) => Size {
+                width: w.max(0.0),
+                height: natural.height * ratio(w.max(0.0), natural.width),
+            },
+            (None, Some(h)) => Size {
+                width: natural.width * ratio(h.max(0.0), natural.height),
+                height: h.max(0.0),
+            },
+            (None, None) => natural,
+        };
+        let matrix = parse_transform_options(options).unwrap_or(IDENTITY_MATRIX);
+        self.place_image(resolved, page, size, matrix, resources)
+    }
+
+    /// Registers an image and places it with its lower-left corner at the cursor, transformed by
+    /// the Y-up PDF `matrix` about that corner.
+    fn place_image(
+        &mut self,
+        (format, intrinsic_size, content_hash): (ImageFormat, Size, ContentHash),
+        page: u32,
+        size: Size,
+        matrix: [f64; 6],
+        resources: &mut ResourceRegistry,
+    ) -> Result<(), TexBridgeError> {
+        if format == ImageFormat::PdfXObject && page > 1 {
+            self.gfx.warn(format!(
+                "page {page} of a multi-page PDF figure was requested; page 1 is embedded instead"
+            ));
         }
         let image_id = resources.register_image(ImageDescriptor {
             format,
             intrinsic_size,
             content_hash,
         })?;
+        let origin = self.scene_cursor();
         let dest_rect = Rect::new(
             canonicalize_zero(origin.x),
-            canonicalize_zero(origin.y - intrinsic_size.height),
-            canonicalize_zero(intrinsic_size.width),
-            canonicalize_zero(intrinsic_size.height),
+            canonicalize_zero(origin.y - size.height),
+            canonicalize_zero(size.width),
+            canonicalize_zero(size.height),
         )?;
-        let id = self.alloc_item_id();
-        self.items.push(SceneItem::new(
-            id,
-            dest_rect,
-            SpanId::DETACHED,
-            None,
+        let transform = if matrix == IDENTITY_MATRIX {
+            Transform2D::IDENTITY
+        } else {
+            scene_matrix(matrix, origin)
+        };
+        self.gfx.push(
+            transform.transform_rect(dest_rect),
             SceneKind::Image(ImageItem {
                 image_id,
                 dest_rect,
-                transform: Transform2D::IDENTITY,
+                transform,
             }),
-        )?);
+        );
         Ok(())
     }
 }
@@ -1446,151 +1319,6 @@ enum StepOutcome {
 
 fn canonicalize_zero(v: f64) -> f64 {
     if v == 0.0 { 0.0 } else { v }
-}
-
-fn rgb_floats_to_color(r: f64, g: f64, b: f64) -> Color {
-    let to_u8 = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    Color::rgb8(to_u8(r), to_u8(g), to_u8(b))
-}
-
-fn parse_color_spec(spec: &str) -> Option<Color> {
-    let parts: Vec<&str> = spec.split_whitespace().collect();
-    match parts.as_slice() {
-        ["rgb", r, g, b] => Some(rgb_floats_to_color(
-            r.parse().ok()?,
-            g.parse().ok()?,
-            b.parse().ok()?,
-        )),
-        ["cmyk", c, m, y, k] => Color::cmyk(
-            c.parse::<f32>().ok()?.clamp(0.0, 1.0),
-            m.parse::<f32>().ok()?.clamp(0.0, 1.0),
-            y.parse::<f32>().ok()?.clamp(0.0, 1.0),
-            k.parse::<f32>().ok()?.clamp(0.0, 1.0),
-        )
-        .ok(),
-        ["gray", g] => Color::gray(g.parse::<f32>().ok()?.clamp(0.0, 1.0)).ok(),
-        ["black"] => Some(Color::BLACK),
-        ["white"] => Some(Color::WHITE),
-        ["red"] => Some(Color::rgb8(255, 0, 0)),
-        ["green"] => Some(Color::rgb8(0, 128, 0)),
-        ["blue"] => Some(Color::rgb8(0, 0, 255)),
-        _ => None,
-    }
-}
-
-fn parse_pdf_bcolor(spec: &str) -> Option<Color> {
-    let stripped = spec.trim_start_matches('[').trim_end_matches(']');
-    let nums: Vec<f64> = stripped
-        .split_whitespace()
-        .filter_map(|t| t.parse::<f64>().ok())
-        .collect();
-    match nums.as_slice() {
-        [g] => Color::gray((*g as f32).clamp(0.0, 1.0)).ok(),
-        [r, g, b] => Some(rgb_floats_to_color(*r, *g, *b)),
-        [c, m, y, k] => Color::cmyk(
-            (*c as f32).clamp(0.0, 1.0),
-            (*m as f32).clamp(0.0, 1.0),
-            (*y as f32).clamp(0.0, 1.0),
-            (*k as f32).clamp(0.0, 1.0),
-        )
-        .ok(),
-        _ => None,
-    }
-}
-
-fn parse_tex_dim_pt(raw: &str) -> Option<f64> {
-    let s = raw.trim();
-    let units: &[(&str, f64)] = &[
-        ("pt", 72.0 / 72.27),
-        ("bp", 1.0),
-        ("in", 72.0),
-        ("cm", 72.0 / 2.54),
-        ("mm", 72.0 / 25.4),
-        ("sp", 72.0 / (72.27 * 65536.0)),
-    ];
-    for &(suffix, factor) in units {
-        if let Some(num) = s.strip_suffix(suffix) {
-            let val: f64 = num.trim().parse().ok()?;
-            return if val.is_finite() {
-                Some(val * factor)
-            } else {
-                None
-            };
-        }
-    }
-    let val: f64 = s.parse().ok()?;
-    if val.is_finite() { Some(val) } else { None }
-}
-
-fn extract_dim_param(spec: &str, key: &str) -> Option<f64> {
-    let idx = spec.find(key)?;
-    let rest = spec.get(idx + key.len()..)?.trim_start();
-    let token = rest.split_whitespace().next()?;
-    parse_tex_dim_pt(token)
-}
-
-fn extract_pdf_paren_string(spec: &str, key: &str) -> Option<String> {
-    let idx = spec.find(key)?;
-    let rest = spec.get(idx + key.len()..)?.trim_start();
-    let after_open = rest.strip_prefix('(')?;
-    let mut depth = 1usize;
-    let mut out = String::new();
-    for ch in after_open.chars() {
-        match ch {
-            '(' => {
-                depth += 1;
-                out.push(ch);
-            }
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(out);
-                }
-                out.push(ch);
-            }
-            _ => out.push(ch),
-        }
-    }
-    None
-}
-
-fn extract_quoted_arg(spec: &str, key: &str) -> Option<String> {
-    let idx = spec.find(key)?;
-    let rest = spec.get(idx + key.len()..)?.trim_start();
-    let after_quote = rest.strip_prefix('"')?;
-    let end = after_quote.find('"')?;
-    Some(after_quote[..end].to_owned())
-}
-
-fn extract_unquoted_filename(spec: &str) -> Option<String> {
-    let idx = spec.find("filename")?;
-    let rest = spec.get(idx + "filename".len()..)?.trim_start();
-    let token = rest.split_whitespace().next()?;
-    if token.is_empty() {
-        None
-    } else {
-        Some(token.to_owned())
-    }
-}
-
-fn extract_pdf_rect(spec: &str) -> Option<Rect> {
-    let idx = spec.find("/Rect")?;
-    let rest = spec.get(idx + "/Rect".len()..)?.trim_start();
-    let after_open = rest.strip_prefix('[')?;
-    let close = after_open.find(']')?;
-    let nums: Vec<f64> = after_open[..close]
-        .split_whitespace()
-        .filter_map(|t| t.parse::<f64>().ok())
-        .collect();
-    if nums.len() == 4 {
-        let min_x = nums[0].min(nums[2]);
-        let max_x = nums[0].max(nums[2]);
-        let min_y = nums[1].min(nums[3]);
-        let max_y = nums[1].max(nums[3]);
-        Rect::from_min_max(min_x, min_y, max_x, max_y).ok()
-    } else {
-        None
-    }
 }
 
 fn infer_font_style(name: &str) -> FontStyle {

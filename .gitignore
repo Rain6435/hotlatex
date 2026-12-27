@@ -13,6 +13,8 @@
 *.xdv
 *.toc
 *.out
+!crates/*/tests/fixtures/*
+!tests/corpus/**
 
 # OS & editor junk
 .DS_Store

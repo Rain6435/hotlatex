@@ -215,6 +215,7 @@ fn build_complex_page(resources: &ResourceRegistry, font: FontId, image: ImageId
                 PathCmd::LineTo(Point::new(0.0, 50.0).unwrap()),
                 PathCmd::Close,
             ]),
+            clip_rule: hlx_scene::FillRule::NonZero,
             opacity: 0.75,
             children: vec![inner_child],
         },
@@ -229,6 +230,7 @@ fn build_complex_page(resources: &ResourceRegistry, font: FontId, image: ImageId
         GroupItem {
             transform: Transform2D::translate(50.0, 400.0).unwrap(),
             clip: None,
+            clip_rule: hlx_scene::FillRule::NonZero,
             opacity: 0.9,
             children: vec![inner_group],
         },
@@ -345,6 +347,7 @@ fn hash_stability_neg_zero_and_subquantum_jitter() {
                     PathCmd::MoveTo(Point::new(z, z).unwrap()),
                     PathCmd::LineTo(Point::new(50.0, 50.0).unwrap()),
                 ]),
+                clip_rule: hlx_scene::FillRule::NonZero,
                 opacity: 1.0,
                 children: vec![glyph, path, img, link],
             },
@@ -516,6 +519,7 @@ fn invalid_geometry_and_metadata_are_rejected() {
         GroupItem {
             transform: Transform2D::IDENTITY,
             clip: None,
+            clip_rule: hlx_scene::FillRule::NonZero,
             opacity: 1.5,
             children: vec![],
         },
@@ -561,6 +565,7 @@ fn invalid_geometry_and_metadata_are_rejected() {
         SceneKind::Group(GroupItem {
             transform: Transform2D::IDENTITY,
             clip: None,
+            clip_rule: hlx_scene::FillRule::NonZero,
             opacity: 1.0,
             children: vec![child],
         }),
@@ -578,6 +583,7 @@ fn invalid_geometry_and_metadata_are_rejected() {
         GroupItem {
             transform: Transform2D::IDENTITY,
             clip: None,
+            clip_rule: hlx_scene::FillRule::NonZero,
             opacity: 1.0,
             children: vec![],
         },
@@ -592,6 +598,7 @@ fn invalid_geometry_and_metadata_are_rejected() {
             kind: SceneKind::Group(GroupItem {
                 transform: Transform2D::IDENTITY,
                 clip: None,
+                clip_rule: hlx_scene::FillRule::NonZero,
                 opacity: 1.0,
                 children: vec![nested],
             }),
@@ -711,6 +718,7 @@ fn geometry_primitives_and_pdf_coord_conversion() {
             PathCmd::MoveTo(Point::new(20.0, 30.0).unwrap()),
             PathCmd::LineTo(Point::new(60.0, 70.0).unwrap()),
         ]),
+        clip_rule: hlx_scene::FillRule::NonZero,
         opacity: 1.0,
         children: vec![child],
     };
@@ -738,6 +746,7 @@ fn geometry_primitives_and_pdf_coord_conversion() {
             PathCmd::MoveTo(Point::new(0.0, 0.0).unwrap()),
             PathCmd::LineTo(Point::new(10.0, 10.0).unwrap()),
         ]),
+        clip_rule: hlx_scene::FillRule::NonZero,
         opacity: 1.0,
         children: vec![disjoint_child],
     };
@@ -1043,6 +1052,7 @@ fn visual_and_pdf_hash_separation() {
         GroupItem {
             transform: Transform2D::IDENTITY,
             clip: None,
+            clip_rule: hlx_scene::FillRule::NonZero,
             opacity: 1.0,
             children: vec![link_item],
         },

@@ -234,6 +234,7 @@ pub fn compact_export(
             hash,
             xobject_ref,
             smask_ref,
+            dependency_refs: alloc.alloc_n(decoded.dependency_count())?,
         });
     }
 
@@ -443,6 +444,7 @@ struct CompactImageEntry {
     hash: ContentHash,
     xobject_ref: Ref,
     smask_ref: Option<Ref>,
+    dependency_refs: Vec<Ref>,
 }
 
 struct StructTreeAlloc {
@@ -911,9 +913,15 @@ impl<'a> DirectObjWriter<'a> {
                 let mut chunk = Chunk::with_settings(Settings { pretty: false });
                 let mut form = chunk.form_xobject(entry.xobject_ref, compressed_content);
                 form.bbox(PdfRect::new(0.0, 0.0, *width, *height));
+                form.matrix([1.0 / *width, 0.0, 0.0, 1.0 / *height, 0.0, 0.0]);
                 form.filter(Filter::FlateDecode);
                 form.finish();
                 self.emit_chunk(entry.xobject_ref, &chunk);
+            }
+            DecodedImage::ImportedPdf(form) => {
+                for (obj_ref, chunk) in form.renumbered(entry.xobject_ref, &entry.dependency_refs) {
+                    self.emit_chunk(obj_ref, &chunk);
+                }
             }
         }
     }

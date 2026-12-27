@@ -14,11 +14,14 @@ mod backend;
 #[cfg(unix)]
 mod coordinator;
 mod error;
+mod graphics;
 pub mod launcher;
 mod log_parser;
 pub mod media;
+mod pdf_literal;
 pub mod protocol;
 pub mod retention;
+mod specials;
 mod synctex;
 #[cfg(unix)]
 pub mod unix_ipc;
@@ -29,6 +32,7 @@ pub use crate::backend::{
     CheckpointedTexBackend, DEFAULT_HANDSHAKE_TIMEOUT, TexBridgeConfig, TexCompileStats,
 };
 pub use crate::error::TexBridgeError;
+pub use crate::graphics::XdvWarning;
 #[cfg(unix)]
 pub use crate::launcher::LaunchedWorker;
 pub use crate::launcher::{
@@ -42,6 +46,7 @@ pub use crate::protocol::{
     ClientMessage, HLX_TEX_MAGIC, HandshakeMode, OpenMode, ServerMessage, TEXPRESSO_CLIENT_MAGIC,
     TEXPRESSO_SERVER_MAGIC,
 };
+pub use crate::specials::{DestinationTable, resolve_named_links};
 pub use crate::synctex::{
     SourceSpanStore, SyncTexNode, SyncTexNodeKind, SyncTexSheet, SyncTexStream,
     correlate_page_with_synctex,

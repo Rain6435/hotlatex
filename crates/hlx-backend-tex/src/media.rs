@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use hayro_syntax::Pdf as HayroPdf;
+use hayro_syntax::page::Rotation;
 use hlx_scene::{ContentHash, ImageFormat, Size};
 
 const MAX_PNG_CHUNKS: usize = 4096;
@@ -337,13 +338,20 @@ pub fn probe_pdf_page_bounds(bytes: &[u8], page: u32, box_type: u8) -> Option<Me
     {
         return None;
     }
+    // `/Rotate 90` and `/Rotate 270` display the page with its sides swapped.
+    let (x1, y1) = match pdf_page.rotation() {
+        Rotation::None | Rotation::Flipped => (rect.x1, rect.y1),
+        Rotation::Horizontal | Rotation::FlippedHorizontal => {
+            (rect.x0 + (rect.y1 - rect.y0), rect.y0 + (rect.x1 - rect.x0))
+        }
+    };
     Some(MediaBounds {
         format: ImageFormat::PdfXObject,
         bounds: [
             canonicalize_zero(rect.x0),
             canonicalize_zero(rect.y0),
-            canonicalize_zero(rect.x1),
-            canonicalize_zero(rect.y1),
+            canonicalize_zero(x1),
+            canonicalize_zero(y1),
         ],
         pixel_size: None,
         dpi: None,

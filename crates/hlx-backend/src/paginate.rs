@@ -973,6 +973,7 @@ impl<'a> PaginateState<'a> {
                             GroupItem {
                                 transform: Transform2D::IDENTITY,
                                 clip: None,
+                                clip_rule: hlx_scene::FillRule::NonZero,
                                 opacity: 1.0,
                                 children: std::mem::take(&mut bib_list_items),
                             },
@@ -996,6 +997,7 @@ impl<'a> PaginateState<'a> {
                 GroupItem {
                     transform: Transform2D::IDENTITY,
                     clip: None,
+                    clip_rule: hlx_scene::FillRule::NonZero,
                     opacity: 1.0,
                     children: bib_list_items,
                 },

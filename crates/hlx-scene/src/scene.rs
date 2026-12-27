@@ -601,6 +601,9 @@ pub struct GroupItem {
     pub transform: Transform2D,
     /// Optional clipping path specified in the group's local coordinate space.
     pub clip: Option<Vec<PathCmd>>,
+    /// Winding rule used to evaluate [`Self::clip`].
+    #[serde(default)]
+    pub clip_rule: FillRule,
     /// Layer opacity in `[0.0, 1.0]`.
     pub opacity: f32,
     /// Child scene items in deterministic back-to-front paint order.

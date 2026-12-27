@@ -1,0 +1,956 @@
+//! T21: colour, PDF-literal, hyperref and PDF-figure specials lowered from XDV streams.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::fmt::Write as _;
+use std::process::Command;
+use std::sync::Arc;
+
+use hlx_backend::{FontSlot, builtin_font_bytes};
+use hlx_backend_tex::{XdvBuilder, XdvTranslator, pt_to_sp, resolve_named_links};
+use hlx_pdf_inc::{IncrementalPdfSession, PdfVersion};
+use hlx_render::{IncrementalPdfRenderer, RgbaPixmap};
+use hlx_scene::{
+    Color, ContentHash, DocumentScene, FillRule, FillStyle, GlyphRun, GroupItem, ImageFormat,
+    ImageItem, LineCap, LineJoin, LinkTarget, PageScene, PathCmd, PathItem, Point, Rect,
+    ResourceRegistry, SceneItem, SceneKind, StrokeStyle, Transform2D, diff_documents,
+};
+use hlx_vfs::Vfs;
+
+/// Real `xelatex -no-pdf` output of `fixtures/tikz_hyperref.tex` (TeX Live 2023).
+const REAL_XDV: &[u8] = include_bytes!("fixtures/tikz_hyperref.xdv");
+const REAL_FIGURE: &[u8] = include_bytes!("fixtures/fig.pdf");
+
+/// Page height of the synthetic streams (US Letter).
+const H: f64 = 792.0;
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+struct Translated {
+    pages: Vec<PageScene>,
+    resources: ResourceRegistry,
+    translator: XdvTranslator,
+}
+
+impl Translated {
+    fn warnings(&self) -> Vec<&str> {
+        self.translator
+            .warnings()
+            .iter()
+            .map(|w| w.message.as_str())
+            .collect()
+    }
+}
+
+fn translate(xdv: &[u8], vfs: Option<&Vfs>) -> Translated {
+    let mut translator = XdvTranslator::default();
+    let mut resources = ResourceRegistry::new();
+    let pages = translator
+        .push_bytes(xdv, &mut resources, vfs)
+        .expect("translate xdv");
+    Translated {
+        pages,
+        resources,
+        translator,
+    }
+}
+
+fn builder() -> XdvBuilder {
+    let mut xdv = XdvBuilder::new();
+    xdv.preamble(7, "t21");
+    xdv.define_native_font_v7(1, pt_to_sp(10.0), "TestFont", 0, None);
+    xdv
+}
+
+/// Translates one page per slice of specials.
+fn translate_specials(pages: &[&[&str]]) -> Translated {
+    let mut xdv = builder();
+    for (index, specials) in pages.iter().enumerate() {
+        xdv.bop(index as i32 + 1);
+        for special in *specials {
+            xdv.special(special);
+        }
+        xdv.eop();
+    }
+    xdv.post();
+    translate(&xdv.into_bytes(), None)
+}
+
+fn text(xdv: &mut XdvBuilder, content: &str) {
+    let gids: Vec<u16> = content.bytes().map(u16::from).collect();
+    let coords: Vec<(i32, i32)> = (0..gids.len())
+        .map(|i| (pt_to_sp(5.0 * i as f64), 0))
+        .collect();
+    let width = pt_to_sp(5.0 * gids.len() as f64);
+    xdv.text_and_glyphs(content, width, &coords, &gids);
+}
+
+fn walk<'a>(items: &'a [SceneItem], out: &mut Vec<&'a SceneItem>) {
+    for item in items {
+        out.push(item);
+        if let SceneKind::Group(group) = &item.kind {
+            walk(&group.children, out);
+        }
+    }
+}
+
+fn all_items(page: &PageScene) -> Vec<&SceneItem> {
+    let mut out = Vec::new();
+    walk(&page.items, &mut out);
+    out
+}
+
+fn runs(page: &PageScene) -> Vec<&GlyphRun> {
+    all_items(page)
+        .into_iter()
+        .filter_map(|item| match &item.kind {
+            SceneKind::GlyphRun(run) => Some(run),
+            _ => None,
+        })
+        .collect()
+}
+
+fn run_color(page: &PageScene, content: &str) -> Color {
+    runs(page)
+        .into_iter()
+        .find(|run| run.unicode_text() == content)
+        .unwrap_or_else(|| panic!("no glyph run `{content}`"))
+        .color
+}
+
+fn links(page: &PageScene) -> Vec<(Rect, &LinkTarget)> {
+    all_items(page)
+        .into_iter()
+        .filter_map(|item| match &item.kind {
+            SceneKind::LinkAnnotation(link) => Some((link.rect, &link.target)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn image(page: &PageScene) -> &ImageItem {
+    all_items(page)
+        .into_iter()
+        .find_map(|item| match &item.kind {
+            SceneKind::Image(image) => Some(image),
+            _ => None,
+        })
+        .expect("image item")
+}
+
+fn as_path(item: &SceneItem) -> &PathItem {
+    match &item.kind {
+        SceneKind::Path(path) => path,
+        other => panic!("expected a path, got {other:?}"),
+    }
+}
+
+fn as_group(item: &SceneItem) -> &GroupItem {
+    match &item.kind {
+        SceneKind::Group(group) => group,
+        other => panic!("expected a group, got {other:?}"),
+    }
+}
+
+/// Scene point of the PDF user-space point `(x, y)` on the page.
+fn pt(x: f64, y: f64) -> Point {
+    Point { x, y: H - y }
+}
+
+fn session(resources: &ResourceRegistry, images: &[&[u8]]) -> IncrementalPdfSession {
+    let mut session = IncrementalPdfSession::new(PdfVersion::default(), [7; 16]);
+    let font = builtin_font_bytes(FontSlot::ALL[0]);
+    for resource in resources.fonts() {
+        session.provide_font_bytes(resource.content_hash, font.to_vec());
+    }
+    for bytes in images {
+        session.provide_image_bytes(ContentHash::hash_bytes(bytes), bytes.to_vec());
+    }
+    session
+}
+
+fn document(translated: &Translated) -> DocumentScene {
+    DocumentScene {
+        resources: translated.resources.clone(),
+        pages: translated.pages.clone(),
+    }
+}
+
+fn build_pdf(translated: &Translated, images: &[&[u8]]) -> Vec<u8> {
+    let mut session = session(&translated.resources, images);
+    session
+        .initialize(&document(translated), &translated.resources)
+        .expect("initial PDF");
+    session.full_bytes().to_vec()
+}
+
+fn qpdf_check(pdf: &[u8], name: &str) {
+    let path = std::env::temp_dir().join(format!("hlx-t21-{}-{name}.pdf", std::process::id()));
+    std::fs::write(&path, pdf).unwrap();
+    let output = Command::new("qpdf")
+        .arg("--check")
+        .arg(&path)
+        .output()
+        .expect("qpdf must be installed");
+    let _ = std::fs::remove_file(&path);
+    let mut log = String::new();
+    let _ = write!(
+        log,
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "qpdf --check {name}: {log}");
+    assert!(!log.contains("WARNING"), "qpdf --check {name}: {log}");
+}
+
+/// Renders page 1 at 72 dpi, so one pixel is one point.
+fn render(pdf: Vec<u8>) -> RgbaPixmap {
+    let mut renderer = IncrementalPdfRenderer::with_defaults();
+    renderer.load_pdf(Arc::from(pdf)).expect("load");
+    renderer.render_page(0, 72.0).expect("render")
+}
+
+/// Asserts the pixel at PDF user-space `(x, y)`.
+#[track_caller]
+fn assert_pixel(pixmap: &RgbaPixmap, x: f64, y: f64, expected: [u8; 3]) {
+    let actual = pixmap.pixel_at(x as u32, (H - y) as u32).unwrap();
+    let close = actual.iter().zip(expected).all(|(a, e)| a.abs_diff(e) <= 2);
+    assert!(close, "pixel ({x}, {y}): {actual:?}, expected {expected:?}");
+}
+
+const WHITE: [u8; 3] = [255, 255, 255];
+
+// ---------------------------------------------------------------------------
+// §5.1 TikZ / PGF literals
+// ---------------------------------------------------------------------------
+
+#[test]
+fn literals_lower_to_exact_groups_paths_colors_and_clips() {
+    let translated = translate_specials(&[&[
+        "pdf:code q",
+        "pdf:code 0 1 -1 0 300 400 cm",
+        "pdf:code 1 0 0 rg 0 0 1 RG 2 w 1 J 2 j 5 M [ 6 3 ] 1.5 d",
+        "pdf:code 0 0 m 40 0 l",
+        "pdf:code 40 20 30 40 0 40 c h",
+        "pdf:code B",
+        "pdf:code 10 10 50 20 re W n",
+        "pdf:code 0 1 0 rg 0 0 100 100 re f",
+        "pdf:code Q",
+        "pdf:code 100 100 20 10 re f",
+    ]]);
+    assert_eq!(translated.warnings(), Vec::<&str>::new());
+    let page = &translated.pages[0];
+    assert_eq!(page.items.len(), 2);
+
+    // The Y-up rotation about the page origin, conjugated into Y-down scene space.
+    let group = as_group(&page.items[0]);
+    assert_eq!(
+        group.transform,
+        Transform2D([0.0, -1.0, 1.0, 0.0, 300.0 - H, H - 400.0])
+    );
+    assert_eq!(group.clip, None);
+    assert_eq!(group.children.len(), 2);
+    // A user-space point must land where the PDF matrix sends it.
+    assert_eq!(
+        group.transform.transform_point(pt(40.0, 0.0)),
+        pt(300.0, 440.0)
+    );
+
+    let path = as_path(&group.children[0]);
+    assert_eq!(
+        path.commands,
+        vec![
+            PathCmd::MoveTo(pt(0.0, 0.0)),
+            PathCmd::LineTo(pt(40.0, 0.0)),
+            PathCmd::CubicTo {
+                ctrl1: pt(40.0, 20.0),
+                ctrl2: pt(30.0, 40.0),
+                to: pt(0.0, 40.0),
+            },
+            PathCmd::Close,
+        ]
+    );
+    assert_eq!(
+        path.fill,
+        Some(FillStyle {
+            color: Color::rgb8(255, 0, 0),
+            rule: FillRule::NonZero,
+        })
+    );
+    assert_eq!(
+        path.stroke,
+        Some(StrokeStyle {
+            color: Color::rgb8(0, 0, 255),
+            width: 2.0,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Bevel,
+            miter_limit: 5.0,
+            dash_array: vec![6.0, 3.0],
+            dash_phase: 1.5,
+        })
+    );
+
+    // `W n` clips only what follows it.
+    let clipped = as_group(&group.children[1]);
+    assert_eq!(clipped.transform, Transform2D::IDENTITY);
+    assert_eq!(clipped.clip_rule, FillRule::NonZero);
+    assert_eq!(
+        clipped.clip,
+        Some(vec![
+            PathCmd::MoveTo(pt(10.0, 10.0)),
+            PathCmd::LineTo(pt(60.0, 10.0)),
+            PathCmd::LineTo(pt(60.0, 30.0)),
+            PathCmd::LineTo(pt(10.0, 30.0)),
+            PathCmd::Close,
+        ])
+    );
+    assert_eq!(clipped.children.len(), 1);
+
+    // `Q` restores the black fill and leaves the group.
+    let after = as_path(&page.items[1]);
+    assert_eq!(after.fill.unwrap().color, Color::BLACK);
+
+    let pdf = build_pdf(&translated, &[]);
+    qpdf_check(&pdf, "literals");
+    let pixels = render(pdf);
+    // Local (30, 20) -> page (280, 430): inside the clip.
+    assert_pixel(&pixels, 280.0, 430.0, [0, 255, 0]);
+    // Local (20, 35) -> page (265, 420): inside the shape, outside the clip.
+    assert_pixel(&pixels, 265.5, 415.5, [255, 0, 0]);
+    // Local (80, 80) -> page (220, 480): only covered by the clipped-away fill.
+    assert_pixel(&pixels, 220.0, 480.0, WHITE);
+    assert_pixel(&pixels, 110.0, 105.0, [0, 0, 0]);
+}
+
+#[test]
+fn even_odd_fill_and_clip_keep_their_holes() {
+    let ring = "100 100 90 90 re 130 130 30 30 re";
+    let clip = format!(
+        "pdf:code q 300 0 m {} W* n",
+        ring.replace("100 100", "300 100")
+    );
+    let clip = clip.replace("130 130", "330 130");
+    let fill = format!("pdf:code {ring} f*");
+    let translated =
+        translate_specials(&[&[&fill, &clip, "pdf:code 1 0 0 rg 300 100 90 90 re f Q"]]);
+    let page = &translated.pages[0];
+    assert_eq!(
+        as_path(&page.items[0]).fill.unwrap().rule,
+        FillRule::EvenOdd
+    );
+    assert_eq!(as_group(&page.items[1]).clip_rule, FillRule::EvenOdd);
+
+    let pdf = build_pdf(&translated, &[]);
+    qpdf_check(&pdf, "even-odd");
+    let pixels = render(pdf);
+    assert_pixel(&pixels, 110.0, 110.0, [0, 0, 0]);
+    assert_pixel(&pixels, 145.0, 145.0, WHITE);
+    assert_pixel(&pixels, 310.0, 110.0, [255, 0, 0]);
+    assert_pixel(&pixels, 345.0, 145.0, WHITE);
+}
+
+#[test]
+fn path_shorthands_gray_cmyk_and_paint_variants() {
+    let translated = translate_specials(&[&[
+        "pdf:code 0.5 g 0 0 m 10 10 20 0 v 30 10 40 0 y s",
+        "pdf:code 1 0 0 0 k 0 1 0 0 K 0 0 10 10 re b*",
+        "pdf:code 0 0 10 10 re n",
+        "pdf:code 5 5 m n",
+    ]]);
+    let page = &translated.pages[0];
+    assert_eq!(page.items.len(), 2);
+    let curve = as_path(&page.items[0]);
+    assert_eq!(
+        curve.commands,
+        vec![
+            PathCmd::MoveTo(pt(0.0, 0.0)),
+            PathCmd::CubicTo {
+                ctrl1: pt(0.0, 0.0),
+                ctrl2: pt(10.0, 10.0),
+                to: pt(20.0, 0.0),
+            },
+            PathCmd::CubicTo {
+                ctrl1: pt(30.0, 10.0),
+                ctrl2: pt(40.0, 0.0),
+                to: pt(40.0, 0.0),
+            },
+            PathCmd::Close,
+        ]
+    );
+    assert_eq!(curve.fill, None);
+    let boxed = as_path(&page.items[1]);
+    assert_eq!(
+        boxed.fill,
+        Some(FillStyle {
+            color: Color::cmyk(1.0, 0.0, 0.0, 0.0).unwrap(),
+            rule: FillRule::EvenOdd,
+        })
+    );
+    assert_eq!(
+        boxed.stroke.as_ref().unwrap().color,
+        Color::cmyk(0.0, 1.0, 0.0, 0.0).unwrap()
+    );
+}
+
+#[test]
+fn plain_literals_anchor_at_the_cursor_and_direct_ones_at_the_page() {
+    let mut xdv = builder();
+    xdv.bop(1);
+    xdv.right4(pt_to_sp(28.0));
+    xdv.down4(pt_to_sp(128.0));
+    xdv.special("pdf:literal q 0 0 5 5 re f");
+    xdv.right4(pt_to_sp(50.0));
+    xdv.special("pdf:literal direct 0 0 5 5 re f");
+    // The state saved above survives the cursor having moved.
+    xdv.special("pdf:literal 0 0 5 5 re f Q");
+    xdv.eop();
+    let page = &translate(&xdv.into_bytes(), None).pages[0];
+    let corner = |index: usize| {
+        let b = page.items[index].bbox;
+        (b.x.round(), b.max_y().round())
+    };
+    // The cursor starts one inch in and one inch down.
+    assert_eq!(corner(0), (100.0, 200.0));
+    assert_eq!(corner(1), (0.0, 792.0));
+    assert_eq!(corner(2), (150.0, 200.0));
+}
+
+#[test]
+fn transform_specials_move_tex_material() {
+    let mut xdv = builder();
+    xdv.bop(1);
+    xdv.select_font(1);
+    xdv.right4(pt_to_sp(28.0));
+    xdv.down4(pt_to_sp(128.0));
+    xdv.special("pdf:btrans rotate 90");
+    text(&mut xdv, "ab");
+    xdv.special("pdf:etrans");
+    xdv.special("x:gsave");
+    xdv.special("x:scale 2 2");
+    text(&mut xdv, "cd");
+    xdv.special("x:grestore");
+    text(&mut xdv, "ef");
+    xdv.eop();
+    let translated = translate(&xdv.into_bytes(), None);
+    let page = &translated.pages[0];
+    assert_eq!(page.items.len(), 3);
+
+    let rotated = page.items[0].bbox;
+    assert!((rotated.height - 10.0).abs() < 0.01, "{rotated:?}");
+    assert!((rotated.max_y() - 200.0).abs() < 0.01, "{rotated:?}");
+    let scaled = page.items[1].bbox;
+    assert!((scaled.width - 20.0).abs() < 0.01, "{scaled:?}");
+    assert!((scaled.x - 110.0).abs() < 0.01, "{scaled:?}");
+    assert!(matches!(page.items[2].kind, SceneKind::GlyphRun(_)));
+}
+
+#[test]
+fn unsupported_operators_warn_once_and_keep_the_rest_of_the_page() {
+    let translated = translate_specials(&[&[
+        "pdf:code /Sh1 sh /GS0 gs 0 0 10 10 re f",
+        "pdf:code /Sh2 sh 1 2 m 1 l",
+        "pdf:code BT /F1 12 Tf (text) Tj ET 0 0 10 10 re f",
+        "pdf:code BI /W 1 ID xx EI",
+    ]]);
+    assert_eq!(translated.pages[0].items.len(), 2);
+    assert_eq!(
+        translated.warnings(),
+        vec![
+            "ignored unsupported PDF operator `sh`",
+            "ignored unsupported PDF operator `gs`",
+            "ignored PDF operator `l` with invalid operands",
+            "ignored a PDF text object in a literal special",
+            "ignored an inline image in a literal special",
+        ]
+    );
+}
+
+#[test]
+fn unchanged_diagrams_hash_identically_and_produce_no_patch() {
+    let diagram = |extra: &str| {
+        let mut xdv = builder();
+        xdv.bop(1);
+        xdv.right4(12_345_678);
+        xdv.special("pdf:bcontent");
+        xdv.special("pdf:code q 0.89436 0.44717 -0.44717 0.89436 56.06097 28.03049 cm");
+        xdv.special("pdf:code -0.0 0.1 m 33.33333 -0.0 l S Q");
+        xdv.special("pdf:econtent");
+        xdv.eop();
+        xdv.bop(2);
+        xdv.select_font(1);
+        text(&mut xdv, extra);
+        xdv.eop();
+        translate(&xdv.into_bytes(), None)
+    };
+    let (before, after) = (diagram("one"), diagram("two"));
+    assert_eq!(before.pages[0].visual_hash, after.pages[0].visual_hash);
+    assert_eq!(before.pages[0].pdf_hash, after.pages[0].pdf_hash);
+
+    let (old_doc, new_doc) = (document(&before), document(&after));
+    let diff = diff_documents(&old_doc, &new_doc);
+    let dirty: Vec<u32> = diff.modified_pages.iter().map(|p| p.page_index).collect();
+    assert_eq!(dirty, vec![1]);
+}
+
+// ---------------------------------------------------------------------------
+// §5.2 Colour stack and hyperref
+// ---------------------------------------------------------------------------
+
+#[test]
+fn nested_colors_apply_to_glyphs_rules_and_paths() {
+    let mut xdv = builder();
+    xdv.bop(1);
+    xdv.select_font(1);
+    text(&mut xdv, "black");
+    xdv.special("color push rgb 1 0 0");
+    text(&mut xdv, "red");
+    xdv.set_rule(pt_to_sp(1.0), pt_to_sp(5.0));
+    xdv.special("color push cmyk 1 0 0 0");
+    text(&mut xdv, "cyan");
+    xdv.special("pdf:code 0 0 5 5 re B");
+    xdv.special("color push nosuchcolor");
+    text(&mut xdv, "same");
+    xdv.special("color pop");
+    xdv.special("color pop");
+    text(&mut xdv, "again");
+    xdv.special("color pop");
+    xdv.special("pdf:bcolor [0 0 1]");
+    text(&mut xdv, "blue");
+    xdv.special("pdf:ecolor");
+    xdv.special("color push RGB 0 255 0");
+    text(&mut xdv, "green");
+    xdv.special("color pop");
+    text(&mut xdv, "end");
+    xdv.eop();
+    let translated = translate(&xdv.into_bytes(), None);
+    let page = &translated.pages[0];
+
+    let (red, cyan) = (
+        Color::rgb8(255, 0, 0),
+        Color::cmyk(1.0, 0.0, 0.0, 0.0).unwrap(),
+    );
+    assert_eq!(run_color(page, "black"), Color::BLACK);
+    assert_eq!(run_color(page, "red"), red);
+    assert_eq!(run_color(page, "cyan"), cyan);
+    assert_eq!(run_color(page, "same"), cyan);
+    assert_eq!(run_color(page, "again"), red);
+    assert_eq!(run_color(page, "blue"), Color::rgb8(0, 0, 255));
+    assert_eq!(run_color(page, "green"), Color::rgb8(0, 255, 0));
+    assert_eq!(run_color(page, "end"), Color::BLACK);
+    let paths: Vec<&PathItem> = page
+        .items
+        .iter()
+        .filter_map(|item| match &item.kind {
+            SceneKind::Path(path) => Some(path),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(paths[0].fill.unwrap().color, red);
+    assert_eq!(paths[1].fill.unwrap().color, cyan);
+    assert_eq!(paths[1].stroke.as_ref().unwrap().color, cyan);
+    assert_eq!(
+        translated.warnings(),
+        vec!["unsupported color `nosuchcolor`"]
+    );
+}
+
+#[test]
+fn hyperref_links_track_content_and_resolve_across_pages() {
+    let mut xdv = builder();
+    xdv.bop(1);
+    xdv.select_font(1);
+    xdv.special(
+        "pdf:bann<</Type/Annot/Subtype/Link/A<</S/URI/URI(https://e.org/a_\\(b\\)?width=3)>>>>",
+    );
+    text(&mut xdv, "site");
+    xdv.special("pdf:eann");
+    // An internal link broken across two lines, pointing at a later page.
+    xdv.special("pdf:bann<</Type/Annot/Subtype/Link/A<</S/GoTo/D(section.2)>>>>");
+    text(&mut xdv, "see");
+    xdv.push();
+    xdv.down4(pt_to_sp(12.0));
+    text(&mut xdv, "two");
+    xdv.pop();
+    xdv.special("pdf:eann");
+    xdv.special("pdf:ann width 30bp height 8bp depth 2bp <</Subtype/Link/A<</S/GoTo/D(gone)>>>>");
+    xdv.eop();
+    xdv.bop(2);
+    xdv.down4(pt_to_sp(100.0));
+    xdv.special("pdf:dest (section.2) [@thispage /XYZ @xpos @ypos null]");
+    xdv.eop();
+    let mut translated = translate(&xdv.into_bytes(), None);
+
+    let page = &translated.pages[0];
+    let found = links(page);
+    assert_eq!(found.len(), 4);
+    assert_eq!(
+        found[0].1,
+        &LinkTarget::ExternalUri("https://e.org/a_(b)?width=3".to_owned())
+    );
+    assert!((found[0].0.x - 72.0).abs() < 0.01 && (found[0].0.width - 20.0).abs() < 0.01);
+    assert!((found[2].0.y - found[1].0.y - 12.0).abs() < 0.01);
+    assert!((found[3].0.height - 10.0).abs() < 0.01);
+
+    let (target_page, y) = translated.translator.destinations()["section.2"];
+    assert_eq!(target_page, 1);
+    assert!((y - 172.0).abs() < 0.01);
+
+    let resolved = resolve_named_links(
+        page,
+        translated.translator.destinations(),
+        2,
+        &translated.resources,
+    )
+    .unwrap()
+    .expect("links to resolve");
+    assert_ne!(resolved.pdf_hash, page.pdf_hash);
+    assert_eq!(resolved.visual_hash, page.visual_hash);
+    let targets: Vec<&LinkTarget> = links(&resolved).into_iter().map(|(_, t)| t).collect();
+    assert_eq!(targets[1], &LinkTarget::InternalPage { page: 1, y_pt: y });
+    assert_eq!(targets[2], targets[1]);
+    assert_eq!(targets[3], &LinkTarget::NamedDest("gone".to_owned()));
+
+    // A destination beyond the available pages must stay unresolved.
+    let truncated = resolve_named_links(
+        page,
+        translated.translator.destinations(),
+        1,
+        &translated.resources,
+    );
+    assert_eq!(truncated.unwrap(), None);
+
+    translated.pages[0] = resolved;
+    qpdf_check(&build_pdf(&translated, &[]), "links");
+}
+
+// ---------------------------------------------------------------------------
+// §5.3 Embedded PDF figures
+// ---------------------------------------------------------------------------
+
+/// One-page vector PDF whose crop box is offset from the origin: red, with a green lower-left
+/// quarter drawn through a nested form resource.
+fn vector_figure() -> Vec<u8> {
+    use pdf_writer::{Finish, Name, Pdf, Rect as PdfRect, Ref};
+    let mut pdf = Pdf::new();
+    let [catalog, pages, page, content, form] = [1, 2, 3, 4, 5].map(Ref::new);
+    pdf.catalog(catalog).pages(pages);
+    pdf.pages(pages).kids([page]).count(1);
+    let mut writer = pdf.page(page);
+    writer.parent(pages);
+    writer.media_box(PdfRect::new(0.0, 0.0, 200.0, 200.0));
+    writer.crop_box(PdfRect::new(50.0, 20.0, 150.0, 60.0));
+    writer.contents(content);
+    writer.resources().x_objects().pair(Name(b"Fx"), form);
+    writer.finish();
+    pdf.stream(content, b"1 0 0 rg 50 20 100 40 re f /Fx Do");
+    pdf.form_xobject(form, b"0 1 0 rg 50 20 50 20 re f")
+        .bbox(PdfRect::new(0.0, 0.0, 200.0, 200.0));
+    pdf.finish()
+}
+
+#[test]
+fn pdf_figures_register_embed_and_render_in_place() {
+    let figure = vector_figure();
+    let mut vfs = Vfs::new();
+    vfs.mount_file("plot.pdf", figure.clone()).unwrap();
+
+    // Scaled by two through the `pic_file` matrix, lower-left corner at (172, 520).
+    let mut xdv = builder();
+    xdv.bop(1);
+    xdv.right4(pt_to_sp(100.0));
+    xdv.down4(pt_to_sp(200.0));
+    xdv.pic_file(1, [131_072, 0, 0, 131_072, 0, 0], 1, "plot.pdf");
+    xdv.eop();
+    let by_pic_file = translate(&xdv.into_bytes(), Some(&vfs));
+
+    // The same placement as current graphicx emits it.
+    let mut xdv = builder();
+    xdv.bop(1);
+    xdv.right4(pt_to_sp(100.0));
+    xdv.down4(pt_to_sp(200.0));
+    xdv.special("pdf:btrans");
+    xdv.special("x:scale 2 2");
+    xdv.special("pdf:image matrix 1.0 0.0 0.0 1.0 0.0 0.0 page 0 pagebox cropbox (./plot.pdf)");
+    xdv.special("pdf:etrans");
+    xdv.eop();
+    let by_special = translate(&xdv.into_bytes(), Some(&vfs));
+
+    for (name, translated) in [("pic-file", by_pic_file), ("pdf-image", by_special)] {
+        let page = &translated.pages[0];
+        let resource = translated.resources.image(image(page).image_id).unwrap();
+        assert_eq!(resource.format, ImageFormat::PdfXObject);
+        assert_eq!(resource.content_hash, ContentHash::hash_bytes(&figure));
+        assert_eq!(
+            (
+                resource.intrinsic_size.width,
+                resource.intrinsic_size.height
+            ),
+            (100.0, 40.0)
+        );
+        let bbox = page.items[0].bbox;
+        for (actual, expected) in [
+            (bbox.x, 172.0),
+            (bbox.max_y(), 272.0),
+            (bbox.width, 200.0),
+            (bbox.height, 80.0),
+        ] {
+            assert!((actual - expected).abs() < 0.01, "{name}: {bbox:?}");
+        }
+
+        let mut session = session(&translated.resources, &[&figure]);
+        let doc = document(&translated);
+        session.initialize(&doc, &translated.resources).unwrap();
+        let compacted = session
+            .compact_in_place(&doc, &translated.resources)
+            .unwrap()
+            .to_vec();
+        let live = build_pdf(&translated, &[&figure]);
+        assert_eq!(live, build_pdf(&translated, &[&figure]), "deterministic");
+        for (kind, pdf) in [("live", live), ("compact", compacted)] {
+            qpdf_check(&pdf, &format!("{name}-{kind}"));
+            let pixels = render(pdf);
+            assert_pixel(&pixels, 180.0, 530.0, [0, 255, 0]);
+            assert_pixel(&pixels, 360.0, 530.0, [255, 0, 0]);
+            assert_pixel(&pixels, 180.0, 590.0, [255, 0, 0]);
+            assert_pixel(&pixels, 180.0, 610.0, WHITE);
+            assert_pixel(&pixels, 380.0, 530.0, WHITE);
+        }
+    }
+}
+
+#[test]
+fn corrupt_and_multipage_figures_are_reported() {
+    let mut xdv = builder();
+    xdv.bop(1);
+    xdv.special("pdf:image page 2 (broken.pdf)");
+    xdv.special("pdf:image width 10bp");
+    xdv.eop();
+    let mut vfs = Vfs::new();
+    let broken = b"%PDF-1.5\nnot really".to_vec();
+    vfs.mount_file("broken.pdf", broken.clone()).unwrap();
+    let translated = translate(&xdv.into_bytes(), Some(&vfs));
+    assert_eq!(translated.warnings().len(), 2);
+
+    let result = session(&translated.resources, &[&broken])
+        .initialize(&document(&translated), &translated.resources)
+        .map(|_| ());
+    assert!(result.unwrap_err().to_string().contains("PDF figure"));
+}
+
+// ---------------------------------------------------------------------------
+// §5.4 Unbalanced and hostile input
+// ---------------------------------------------------------------------------
+
+#[test]
+fn unbalanced_state_closes_at_end_of_page() {
+    let mut xdv = builder();
+    xdv.bop(1);
+    xdv.select_font(1);
+    xdv.special("pdf:bcontent");
+    xdv.special("pdf:code q 2 0 0 2 0 0 cm 0 0 9 9 re W n q");
+    xdv.special("color push rgb 1 0 0");
+    xdv.special("pdf:bann <</A<</URI(https://e.org)>>>>");
+    text(&mut xdv, "broken");
+    xdv.special("pdf:code 1 1 m 5 5 l");
+    xdv.eop();
+    xdv.bop(2);
+    xdv.special("pdf:eann");
+    xdv.special("color pop");
+    xdv.special("pdf:econtent");
+    xdv.special("pdf:code Q 3 3 l S");
+    text(&mut xdv, "clean");
+    xdv.eop();
+    let translated = translate(&xdv.into_bytes(), None);
+
+    assert_eq!(
+        run_color(&translated.pages[0], "broken"),
+        Color::rgb8(255, 0, 0)
+    );
+    assert_eq!(links(&translated.pages[0]).len(), 1);
+
+    // The next page starts from a clean slate: ungrouped, unclipped, black, at its own position.
+    let second = &translated.pages[1];
+    assert_eq!(second.items.len(), 1);
+    assert_eq!(run_color(second, "clean"), Color::BLACK);
+    let x = runs(second)[0].origin.x;
+    assert!((x - 72.0).abs() < 1e-9, "{x}");
+    assert!(translated.warnings()[0].contains("closed at end of page"));
+    qpdf_check(&build_pdf(&translated, &[]), "unbalanced");
+}
+
+#[test]
+fn page_level_colors_continue_on_the_next_page() {
+    let mut xdv = builder();
+    xdv.bop(1);
+    xdv.select_font(1);
+    xdv.special("color push rgb 1 0 0");
+    text(&mut xdv, "one");
+    xdv.eop();
+    xdv.bop(2);
+    text(&mut xdv, "two");
+    xdv.special("color pop");
+    text(&mut xdv, "three");
+    xdv.eop();
+    let translated = translate(&xdv.into_bytes(), None);
+    assert_eq!(
+        run_color(&translated.pages[1], "two"),
+        Color::rgb8(255, 0, 0)
+    );
+    assert_eq!(run_color(&translated.pages[1], "three"), Color::BLACK);
+    assert_eq!(translated.warnings(), Vec::<&str>::new());
+}
+
+#[test]
+fn stacks_are_bounded_and_stay_balanced_past_the_limit() {
+    const DEPTH: usize = 400;
+    let mut xdv = builder();
+    xdv.bop(1);
+    xdv.select_font(1);
+    for _ in 0..DEPTH {
+        xdv.special("pdf:bcontent");
+        xdv.special("pdf:code q 1.001 0 0 1.001 0 0 cm 0 0 500 500 re W n");
+        xdv.special("color push rgb 0 1 0");
+    }
+    xdv.special("pdf:code 0 0 5 5 re f");
+    for _ in 0..DEPTH {
+        xdv.special("color pop");
+        xdv.special("pdf:code Q");
+        xdv.special("pdf:econtent");
+    }
+    text(&mut xdv, "after");
+    xdv.eop();
+    let translated = translate(&xdv.into_bytes(), None);
+    let page = &translated.pages[0];
+    let last = page.items.last().unwrap();
+    assert!(matches!(&last.kind, SceneKind::GlyphRun(run) if run.color == Color::BLACK));
+    assert!(translated.warnings().iter().any(|w| w.contains("exceeds")));
+    qpdf_check(&build_pdf(&translated, &[]), "deep");
+}
+
+#[test]
+fn hostile_specials_never_panic_or_lose_the_page() {
+    let huge = "9".repeat(400);
+    let cases = [
+        format!("pdf:code {huge} 0 0 {huge} 0 0 cm 0 0 {huge} 5 re B"),
+        "pdf:code 900000000 0 0 900000000 0 0 cm 900000000 0 0 900000000 0 0 cm 9 9 9 9 re f"
+            .to_owned(),
+        "pdf:code 0 0 0 0 0 0 cm 0 0 5 5 re W n 0 0 5 5 re f".to_owned(),
+        "pdf:code nan inf m l c v y re h S W n Q Q Q [ ( < / \\".to_owned(),
+        "pdf:code [ -1 2 ] 0 d [ 0 0 ] 0 d -5 w 0 M 0 0 m 9 9 l S".to_owned(),
+        "pdf:literal".to_owned(),
+        "pdf:".to_owned(),
+        "pdf:dest".to_owned(),
+        "pdf:dest (é".to_owned(),
+        "pdf:bann <</A<</URI(x".to_owned(),
+        "pdf:ann width 1e400 <</A<</URI(x)>>>>".to_owned(),
+        "pdf:pagesize width -1pt height 0pt".to_owned(),
+        "papersize=nan,inf".to_owned(),
+        "color push rgb nan 2 -1".to_owned(),
+        "color".to_owned(),
+        "pdf:btrans matrix 1 2 3".to_owned(),
+        "x:scale".to_owned(),
+        "x:rotate 1e9".to_owned(),
+    ];
+    for case in &cases {
+        let translated = translate_specials(&[&[case, "pdf:code 1 1 2 2 re f"]]);
+        assert_eq!(translated.pages.len(), 1, "{case}");
+        qpdf_check(&build_pdf(&translated, &[]), "hostile");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Real XeTeX output
+// ---------------------------------------------------------------------------
+
+#[test]
+fn real_tikz_and_hyperref_output_lowers_cleanly() {
+    let mut vfs = Vfs::new();
+    vfs.mount_file("fig.pdf", REAL_FIGURE.to_vec()).unwrap();
+    let mut translated = translate(REAL_XDV, Some(&vfs));
+    assert_eq!(translated.pages.len(), 2);
+    assert_eq!(translated.warnings(), Vec::<&str>::new());
+
+    let page = &translated.pages[0];
+    // XeTeX writes glyph arrays without source text here, so runs are identified by length.
+    let is_run = |item: &SceneItem, glyphs: usize, color: Color| matches!(&item.kind, SceneKind::GlyphRun(r) if r.glyphs.len() == glyphs && r.color == color);
+    let cyan = Color::cmyk(1.0, 0.0, 0.0, 0.0).unwrap();
+    let has = |predicate: &dyn Fn(&SceneItem) -> bool| all_items(page).into_iter().any(predicate);
+    assert!(has(&|item| is_run(item, 3, Color::rgb8(255, 0, 0))), "red");
+    assert!(has(&|item| is_run(item, 2, cyan)), "cy");
+    // `\draw[blue,thick,dashed,->]`
+    assert!(has(&|item| matches!(
+        &item.kind,
+        SceneKind::Path(PathItem { stroke: Some(s), .. })
+            if s.color == Color::rgb8(0, 0, 255) && s.dash_array == [2.98883, 2.98883]
+    )));
+    // `\filldraw[fill=red!30,draw=green!50!black]`
+    assert!(has(&|item| matches!(
+        &item.kind,
+        SceneKind::Path(PathItem { fill: Some(f), stroke: Some(s), .. })
+            if f.color == Color::rgb8(255, 179, 179) && s.color == Color::rgb8(0, 128, 0)
+    )));
+    // `\clip` in the rotated scope holds the orange disc.
+    assert!(has(&|item| matches!(
+        &item.kind,
+        SceneKind::Group(group) if group.clip.is_some()
+            && group.children.iter().any(|child| matches!(
+                &child.kind,
+                SceneKind::Path(PathItem { fill: Some(f), .. })
+                    if f.color == Color::rgb8(255, 128, 0)
+            ))
+    )));
+    // `\node[draw,rotate=45] at (3,0) {Rot}`: PGF closes and reopens `pdf:bcontent` inside `q`, so
+    // the label only lands inside its frame if the state and coordinate stacks are kept apart.
+    let frame = page
+        .items
+        .iter()
+        .filter_map(|item| match &item.kind {
+            SceneKind::Path(PathItem {
+                fill: None,
+                stroke: Some(_),
+                commands,
+            }) if commands.len() == 5 => Some(item.bbox),
+            _ => None,
+        })
+        .next_back()
+        .expect("label frame");
+    let centre = |r: Rect| (r.x + r.width / 2.0, r.y + r.height / 2.0);
+    let (fx, fy) = centre(frame);
+    let label_in_frame = page.items.iter().any(|item| {
+        let mut inner = Vec::new();
+        walk(std::slice::from_ref(item), &mut inner);
+        let (x, y) = centre(item.bbox);
+        inner.into_iter().any(|i| is_run(i, 3, Color::Gray(0.0)))
+            && (x - fx).abs() < 3.0
+            && (y - fy).abs() < 3.0
+    });
+    assert!(label_in_frame, "no label inside {frame:?}");
+
+    let destinations = translated.translator.destinations().clone();
+    for page in &mut translated.pages {
+        if let Some(resolved) =
+            resolve_named_links(page, &destinations, 2, &translated.resources).unwrap()
+        {
+            *page = resolved;
+        }
+    }
+    let targets: Vec<&LinkTarget> = links(&translated.pages[0])
+        .into_iter()
+        .map(|(_, target)| target)
+        .collect();
+    assert!(matches!(
+        targets[0],
+        LinkTarget::InternalPage { page: 1, .. }
+    ));
+    assert_eq!(
+        targets[1],
+        &LinkTarget::ExternalUri("https://example.org/a_(b)?width=3".to_owned())
+    );
+    assert!(matches!(
+        links(&translated.pages[1])[0].1,
+        LinkTarget::InternalPage { page: 0, .. }
+    ));
+    qpdf_check(&build_pdf(&translated, &[REAL_FIGURE]), "real");
+}

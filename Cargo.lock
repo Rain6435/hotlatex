@@ -817,6 +817,7 @@ dependencies = [
  "hayro-syntax",
  "hlx-backend",
  "hlx-pdf-inc",
+ "hlx-render",
  "hlx-scene",
  "hlx-span",
  "hlx-vfs",

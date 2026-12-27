@@ -407,7 +407,11 @@ fn hash_group_header(hasher: &mut Hasher, group: &GroupItem) -> Result<(), Scene
             hasher.update(&[0u8]);
         }
         Some(cmds) => {
-            hasher.update(&[1u8]);
+            let tag = match group.clip_rule {
+                FillRule::NonZero => 1u8,
+                FillRule::EvenOdd => 2u8,
+            };
+            hasher.update(&[tag]);
             hash_path_commands(hasher, cmds)?;
         }
     }

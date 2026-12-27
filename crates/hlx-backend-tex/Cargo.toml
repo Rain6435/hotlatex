@@ -22,6 +22,7 @@ libc = "0.2.192"
 
 [dev-dependencies]
 hlx-pdf-inc.workspace = true
+hlx-render.workspace = true
 pdf-writer.workspace = true
 
 [[test]]

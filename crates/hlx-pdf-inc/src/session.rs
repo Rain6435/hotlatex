@@ -301,7 +301,8 @@ impl IncrementalPdfSession {
                     image_id: None,
                     reason: format!("missing decoded image for hash {hash}"),
                 })?;
-                writer.write_live_image(entry, decoded);
+                let dependency_refs = alloc.alloc_n(decoded.dependency_count())?;
+                writer.write_live_image(entry, decoded, &dependency_refs);
             }
             image_registry.mark_emitted(hash)?;
         }
@@ -731,7 +732,8 @@ impl IncrementalPdfSession {
                         image_id: None,
                         reason: format!("missing decoded image for hash {hash}"),
                     })?;
-                writer.write_live_image(entry, decoded);
+                let dependency_refs = alloc.alloc_n(decoded.dependency_count())?;
+                writer.write_live_image(entry, decoded, &dependency_refs);
             }
             image_registry.mark_emitted(hash)?;
         }
@@ -1126,7 +1128,12 @@ impl RevisionWriter {
         cmap.finish();
     }
 
-    fn write_live_image(&mut self, entry: &LiveImageEntry, decoded: &DecodedImage) {
+    fn write_live_image(
+        &mut self,
+        entry: &LiveImageEntry,
+        decoded: &DecodedImage,
+        dependency_refs: &[Ref],
+    ) {
         match decoded {
             DecodedImage::Jpeg {
                 width,
@@ -1187,8 +1194,16 @@ impl RevisionWriter {
                     .chunk
                     .form_xobject(entry.xobject_ref, compressed_content);
                 form.bbox(PdfRect::new(0.0, 0.0, *width, *height));
+                // `Do` paints images on the unit square, so scale the form to match.
+                form.matrix([1.0 / *width, 0.0, 0.0, 1.0 / *height, 0.0, 0.0]);
                 form.filter(Filter::FlateDecode);
                 form.finish();
+            }
+            DecodedImage::ImportedPdf(form) => {
+                for (obj_ref, chunk) in form.renumbered(entry.xobject_ref, dependency_refs) {
+                    self.mark(obj_ref);
+                    self.chunk.extend(&chunk);
+                }
             }
         }
     }

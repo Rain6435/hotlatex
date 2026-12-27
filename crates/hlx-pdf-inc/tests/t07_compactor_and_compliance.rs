@@ -1455,6 +1455,7 @@ fn pdf_ua2_and_dual_conformance_tagged_pdf_and_qpdf_check() {
         GroupItem {
             transform: Transform2D::IDENTITY,
             clip: None,
+            clip_rule: hlx_scene::FillRule::NonZero,
             opacity: 1.0,
             children: vec![fig_img],
         },
@@ -1492,6 +1493,7 @@ fn pdf_ua2_and_dual_conformance_tagged_pdf_and_qpdf_check() {
         GroupItem {
             transform: Transform2D::IDENTITY,
             clip: None,
+            clip_rule: hlx_scene::FillRule::NonZero,
             opacity: 1.0,
             children: vec![list_item],
         },
