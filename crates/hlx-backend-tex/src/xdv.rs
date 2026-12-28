@@ -21,9 +21,10 @@ use crate::media::probe_media;
 use crate::pdf_objects::Pictures;
 use crate::specials::{
     DestY, DestinationTable, dim_option, number_option, parse_color_spec, parse_dest,
-    parse_image_args, parse_link_target, parse_numbers, parse_pdf_color, parse_tex_dim_pt,
-    parse_transform_options, rotation, split_command,
+    parse_image_args, parse_link_border, parse_link_target, parse_numbers, parse_pdf_color,
+    parse_tex_dim_pt, parse_transform_options, rotation, split_command,
 };
+use crate::unsupported;
 
 /// DVI/XDV scaled point conversion fallback (72.0 / 72.27 pt per TeX pt = 1/65536 sp).
 const DEFAULT_DVI_TO_PT: f64 = 72.0 / (72.27 * 65536.0);
@@ -1280,6 +1281,8 @@ impl XdvTranslator {
                     None => self.gfx.warn(format!("unsupported color `{args}`")),
                 },
             }
+        } else if let Some(message) = unsupported::plain_special(trimmed) {
+            self.gfx.warn_once(message);
         }
         Ok(())
     }
@@ -1295,7 +1298,11 @@ impl XdvTranslator {
                 self.gfx.concat_at([sx, 0.0, 0.0, sy, 0.0, 0.0], cursor);
             }
             ("rotate", &[degrees, ..]) => self.gfx.concat_at(rotation(degrees), cursor),
-            _ => {}
+            _ => {
+                if let Some(message) = unsupported::xetex_special(command, args) {
+                    self.gfx.warn_once(message);
+                }
+            }
         }
     }
 
@@ -1352,15 +1359,22 @@ impl XdvTranslator {
             "ann" | "annot" | "annotate" | "annotation" => self.handle_pdf_ann(args)?,
             "bann" | "bannot" | "beginann" => {
                 self.gfx.end_link();
+                if let Some(message) = unsupported::annotation(args) {
+                    self.gfx.warn_once(message);
+                }
                 if let Some(target) = parse_link_target(args) {
-                    self.gfx.begin_link(target);
+                    self.gfx.begin_link(target, parse_link_border(args));
                 }
             }
             "eann" | "eannot" | "endann" => self.gfx.end_link(),
-            // Document-level specials (`docinfo`, `outline`, ...) draw nothing.
             _ => {
-                self.gfx
-                    .run_object_special(command, args, cursor, &mut pictures)?;
+                if !self
+                    .gfx
+                    .run_object_special(command, args, cursor, &mut pictures)?
+                    && let Some(message) = unsupported::pdf_special(command, args)
+                {
+                    self.gfx.warn_once(message);
+                }
             }
         }
         Ok(())
@@ -1413,6 +1427,9 @@ impl XdvTranslator {
 
     fn handle_pdf_ann(&mut self, args: &str) -> Result<(), TexBridgeError> {
         let (options, dict) = args.split_at(args.find("<<").unwrap_or(args.len()));
+        if let Some(message) = unsupported::annotation(dict) {
+            self.gfx.warn_once(message);
+        }
         let Some(target) = parse_link_target(dict) else {
             return Ok(());
         };
@@ -1426,7 +1443,9 @@ impl XdvTranslator {
             canonicalize_zero(width),
             canonicalize_zero(height + depth),
         )?;
-        self.gfx.push_link(self.gfx.to_page_space(rect), target);
+        let border = parse_link_border(dict);
+        self.gfx
+            .push_link(self.gfx.to_page_space(rect), target, border);
         Ok(())
     }
 

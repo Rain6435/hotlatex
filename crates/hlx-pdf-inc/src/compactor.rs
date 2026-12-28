@@ -15,7 +15,7 @@ use pdf_writer::{Chunk, Filter, Finish, Name, Null, Rect as PdfRect, Ref, Settin
 use crate::allocator::ObjIdAllocator;
 use crate::content::{
     AlphaStateKey, CollectedLink, CompactFontInfo, CompactFontLookup, CompactImageLookup,
-    CompactedPageContent, StructChildNode, lower_page_scene_compacted,
+    CompactedPageContent, StructChildNode, lower_page_scene_compacted, write_link_border,
 };
 use crate::error::{ComplianceIssue, ComplianceIssueKind, PdfError};
 use crate::export::{ExportConfig, SRGB_ICC_PROFILE, build_xmp_metadata};
@@ -391,11 +391,16 @@ pub fn compact_export(
             .enumerate()
         {
             let struct_parent = annot_struct_parents.get(&(page_idx, link_idx)).copied();
+            // PDF/A-4 requires that annotations are printed, which frames are not meant to be.
+            let mut printable = link.clone();
+            if config.profile.is_pdf_a4() {
+                printable.border = None;
+            }
             pack_link_annot(
                 &mut packer,
                 annot_ref,
                 *page_ref,
-                link,
+                &printable,
                 struct_parent,
                 &page_tree,
                 doc,
@@ -1169,8 +1174,11 @@ fn pack_link_annot(
         let mut annot = obj.start::<pdf_writer::writers::Annotation<'_>>();
         annot.subtype(AnnotationType::Link);
         annot.rect(PdfRect::new(bbox[0], bbox[1], bbox[2], bbox[3]));
-        annot.border(0.0, 0.0, 0.0, None);
-        annot.flags(AnnotationFlags::PRINT);
+        write_link_border(&mut annot, link.border.as_ref());
+        // Frames are for the screen only.
+        if link.border.is_none() {
+            annot.flags(AnnotationFlags::PRINT);
+        }
         annot.page(page_ref);
         if let Some(sp) = struct_parent {
             annot.struct_parent(sp);

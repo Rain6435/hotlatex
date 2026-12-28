@@ -788,6 +788,7 @@ pub(crate) fn layout_paragraph_memo(
                             height: ascent + descent,
                         },
                         target: LinkTarget::ExternalUri(uri.clone()),
+                        border: None,
                     }),
                 });
                 occ = occ.saturating_add(1);
@@ -3122,6 +3123,7 @@ fn push_citation_box(
             kind: SceneKind::LinkAnnotation(LinkAnnotation {
                 rect,
                 target: LinkTarget::InternalPage { page, y_pt },
+                border: None,
             }),
         });
         *occ = occ.saturating_add(1);

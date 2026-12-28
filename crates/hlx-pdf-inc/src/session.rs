@@ -9,7 +9,7 @@ use pdf_writer::types::{AnnotationType, CidFontType, FontFlags, SystemInfo};
 use pdf_writer::{Chunk, Filter, Finish, Name, Null, Rect as PdfRect, Ref, Settings, Str};
 
 use crate::allocator::ObjIdAllocator;
-use crate::content::{AlphaStateKey, CollectedLink, lower_page_scene};
+use crate::content::{AlphaStateKey, CollectedLink, lower_page_scene, write_link_border};
 use crate::error::{PdfError, image_error_reason};
 use crate::export::ExportConfig;
 use crate::font_registry::{CidWidthEntry, FontProgramFormat, LiveFontEntry, LiveFontRegistry};
@@ -1345,7 +1345,7 @@ impl RevisionWriter {
             link.pdf_bbox[2],
             link.pdf_bbox[3],
         ));
-        annot.border(0.0, 0.0, 0.0, None);
+        write_link_border(&mut annot, link.border.as_ref());
         annot.page(page_ref);
 
         match &link.target {
