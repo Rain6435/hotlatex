@@ -1194,6 +1194,7 @@ dependencies = [
  "sha2",
  "thiserror",
  "wasmtime",
+ "wat",
 ]
 
 [[package]]

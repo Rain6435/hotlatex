@@ -53,12 +53,24 @@ const XELATEX_PACKAGES: [&str; 6] = [
 ];
 
 /// Returns the text of all files that `source` contains in `filecontents` environments, with the
-/// names of those files.
-pub(crate) fn contained_files(source: &[u8]) -> Vec<u8> {
+/// names of those files, or `None` if there are none.
+pub(crate) fn contained_files(source: &[u8]) -> Option<String> {
     let source = String::from_utf8_lossy(source);
-    let files = source.split("\\begin{filecontents").skip(1);
-    let files = files.map(|rest| rest.split("\\end{filecontents").next().unwrap_or(rest));
-    files.collect::<Vec<_>>().concat().into_bytes()
+    let mut files = String::new();
+    let mut rest = &*source;
+    while let Some((before, after)) = rest.split_once("\\begin{filecontents") {
+        let line = before.rsplit('\n').next().unwrap_or(before);
+        if without_comment(line).len() < line.len() {
+            rest = after;
+            continue;
+        }
+        let (file, after) = after
+            .split_once("\\end{filecontents")
+            .unwrap_or((after, ""));
+        files.push_str(file);
+        rest = after;
+    }
+    (!files.is_empty()).then_some(files)
 }
 
 /// Whether LaTeX source is written for XeLaTeX or LuaLaTeX. All else is taken for pdfLaTeX.
@@ -156,8 +168,9 @@ mod tests {
     #[test]
     fn contained_files_are_found() {
         let source = b"a\\begin{filecontents*}{x.bib}\nX\n\\end{filecontents*}b";
-        assert_eq!(contained_files(source), b"*}{x.bib}\nX\n");
-        assert!(contained_files(b"\\documentclass{article}").is_empty());
+        assert_eq!(contained_files(source).as_deref(), Some("*}{x.bib}\nX\n"));
+        assert_eq!(contained_files(b"% \\begin{filecontents}{a}X"), None);
+        assert_eq!(contained_files(b"\\documentclass{article}"), None);
     }
 
     #[test]

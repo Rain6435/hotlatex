@@ -7,7 +7,7 @@ use hlx_vfs::{BundleEntry, BundleProvider, ContentHash, Vfs, VfsError};
 
 use crate::bundle::{TREE_ROOT, TexTree};
 use crate::error::WasmTexError;
-use crate::format::without_pdf_output;
+use crate::format::{contained_files, without_pdf_output};
 
 /// Directory of the project files, which is also the engines' working directory.
 pub(crate) const WORK: &str = "/work";
@@ -22,6 +22,8 @@ pub(crate) struct Project {
     generated: HashMap<String, Arc<[u8]>>,
     /// Files that an engine has asked for, so that a run sees each of them in one state only.
     seen: HashMap<String, Contents>,
+    /// Whether a file seems to ask for the sizes of other files, which few documents do.
+    uses_sizes: bool,
 }
 
 /// File that is not what it was, and the first byte that differs.
@@ -29,6 +31,8 @@ pub(crate) struct Project {
 pub(crate) struct Change {
     pub(crate) path: String,
     pub(crate) offset: usize,
+    /// Whether the change concerns a file that this one contains, see [`contained_files`].
+    pub(crate) in_contained_file: bool,
 }
 
 impl Project {
@@ -38,6 +42,7 @@ impl Project {
             main,
             generated: HashMap::new(),
             seen: HashMap::new(),
+            uses_sizes: false,
         }
     }
 
@@ -57,6 +62,7 @@ impl Project {
             return Ok(contents.clone());
         }
         let contents = self.read_vfs(path)?;
+        self.uses_sizes |= contents.as_deref().is_some_and(mentions_sizes);
         self.seen.insert(path.to_owned(), contents.clone());
         Ok(contents)
     }
@@ -75,6 +81,10 @@ impl Project {
             }
             contents => contents,
         })
+    }
+
+    pub(crate) fn uses_sizes(&self) -> bool {
+        self.uses_sizes
     }
 
     /// Keeps a file that an engine wrote. The next run reads it in place of the project's own.
@@ -112,14 +122,27 @@ impl Project {
             };
             let new = self.read(&path)?;
             if old != new {
+                let contained = |contents: &Contents| contained_files(contents.as_deref()?);
+                let in_contained_file = contained(&old) != contained(&new);
                 let offset = old
                     .zip(new)
                     .map_or(0, |(old, new)| common_prefix(&old, &new));
-                changes.push(Change { path, offset });
+                changes.push(Change {
+                    path,
+                    offset,
+                    in_contained_file,
+                });
             }
         }
         Ok(changes)
     }
+}
+
+/// Whether TeX source may contain `\filesize`, `\pdffilesize` or `\file_size:n`.
+fn mentions_sizes(source: &[u8]) -> bool {
+    [&b"filesize"[..], b"file_size"]
+        .iter()
+        .any(|name| source.windows(name.len()).any(|part| part == *name))
 }
 
 pub(crate) fn common_prefix(a: &[u8], b: &[u8]) -> usize {
@@ -292,6 +315,7 @@ mod tests {
         let change = Change {
             path: "main.tex".to_owned(),
             offset: 5,
+            in_contained_file: false,
         };
         assert_eq!(project.update(&vfs, &both).unwrap(), [change]);
         assert_eq!(project.update(&vfs, &both).unwrap(), []);
@@ -330,6 +354,30 @@ mod tests {
         let changes = project.update(&vfs, &touched("main.tex")).unwrap();
         assert_eq!(changes.len(), 1);
         assert_eq!(project.read("main.aux").unwrap().unwrap()[..], *b"labels");
+    }
+
+    #[test]
+    fn changes_of_contained_files_are_noticed_in_every_file() {
+        let part = |text: &str| {
+            [
+                "\\begin{filecontents}{a.dat}\n",
+                text,
+                "\\end{filecontents}",
+            ]
+            .concat()
+        };
+        let (mut vfs, mut project) = project(&[("part.tex", &part("one"))]);
+        project.read("part.tex").unwrap();
+        for (text, expected) in [
+            (part("one") + "more", false),
+            (part("two") + "more", true),
+            // LaTeX does not see it any more.
+            ("%".to_owned() + &part("two"), true),
+        ] {
+            vfs.mount_file("part.tex", text.into_bytes()).unwrap();
+            let changes = project.update(&vfs, &touched("part.tex")).unwrap();
+            assert_eq!(changes[0].in_contained_file, expected);
+        }
     }
 
     #[test]

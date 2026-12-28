@@ -174,7 +174,7 @@ fn instantiate(
         host::set_memory(store, memory);
         Ok(instance)
     };
-    let instance = prepare(&mut store).map_err(|error| failure(error, &store))?;
+    let instance = prepare(&mut store).map_err(|error| failure(error, Some(&store)))?;
     Ok((store, instance))
 }
 
@@ -210,7 +210,7 @@ fn run(
         Ok(Signal::Abort) => Outcome::Aborted,
         Ok(Signal::Exit(status)) => Outcome::Exited(status),
         Ok(Signal::Fault(error)) => Outcome::Failed(error),
-        Err(error) => Outcome::Failed(failure(error, store)),
+        Err(error) => Outcome::Failed(failure(error, Some(store))),
     }
 }
 
@@ -223,13 +223,13 @@ fn protocol(message: &str) -> WasmTexError {
 }
 
 /// Describes an error that did not come from the host.
-fn failure(error: wasmtime::Error, store: &Store<HostState>) -> WasmTexError {
+pub(crate) fn failure(error: wasmtime::Error, store: Option<&Store<HostState>>) -> WasmTexError {
     let error = match error.downcast::<Signal>() {
         Ok(Signal::Fault(error)) => return error,
         Ok(signal) => return WasmTexError::Crashed(signal.to_string()),
         Err(error) => error,
     };
-    if store.data().limiter.denied {
+    if let Some(store) = store.filter(|store| store.data().limiter.denied) {
         let limit = store.data().limits.memory;
         return WasmTexError::MemoryLimit { limit };
     }

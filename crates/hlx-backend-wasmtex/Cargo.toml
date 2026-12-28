@@ -23,6 +23,7 @@ wasmtime.workspace = true
 [dev-dependencies]
 hlx-scene.workspace = true
 wasmtime = { workspace = true, features = ["wat"] }
+wat = "1.264.0"
 
 [lints]
 workspace = true

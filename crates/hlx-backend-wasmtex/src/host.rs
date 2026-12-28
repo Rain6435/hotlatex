@@ -26,14 +26,15 @@ const EINVAL: i32 = 28;
 const ESPIPE: i32 = 70;
 const EPERM: i32 = 63;
 const ENOSYS: i32 = 52;
+const EMFILE: i32 = 33;
 
 /// Longest file name that an engine may ask for.
 const MAX_NAME: usize = 4096;
-/// Open files. TeX itself stops at 16 + 16 and a few more.
-const MAX_DESCRIPTORS: usize = 256;
+/// Open files. XeTeX keeps those of its fonts open.
+const MAX_DESCRIPTORS: usize = 4096;
 /// Parts of one read or write. The C library uses two.
 const MAX_PARTS: i32 = 1024;
-/// Terminal output that is kept for messages.
+/// Terminal output that is kept for messages, up to twice as much for a while.
 const MAX_TERMINAL: usize = 100_000;
 const MAX_TABLE: usize = 1 << 20;
 /// Time that an engine gets to reach a safe point after its run was cancelled.
@@ -70,6 +71,8 @@ pub(crate) struct ReadRecord {
     /// Contents at that time, or `None` if the file did not exist.
     pub(crate) contents: Option<Arc<[u8]>>,
     pub(crate) extent: Extent,
+    /// Length of the file, if the run may have used that.
+    pub(crate) length: Option<usize>,
 }
 
 /// The part of a file that a run depends on.
@@ -94,6 +97,9 @@ impl ReadRecord {
         };
         if Arc::ptr_eq(then, now) {
             return true;
+        }
+        if self.length.is_some_and(|length| length != now.len()) {
+            return false;
         }
         match self.extent {
             Extent::Existence => true,
@@ -358,6 +364,7 @@ impl HostState {
                 } else {
                     Extent::Whole
                 },
+                length: None,
             });
         Ok(contents)
     }
@@ -365,7 +372,7 @@ impl HostState {
     fn open(&mut self, name: &str, write: bool, append: bool) -> Result<i32> {
         let path = resolve_path(name);
         if self.files.descriptors.len() >= MAX_DESCRIPTORS {
-            return Ok(-EINVAL);
+            return Ok(-EMFILE);
         }
         let written = self.files.written.get(&path).copied();
         let source = match written {
@@ -387,8 +394,13 @@ impl HostState {
                 }
             }
         };
-        let free = (3..).find(|fd| !self.files.descriptors.contains_key(fd));
-        let fd = free.unwrap_or(i32::MAX);
+        let mut fd = 3;
+        for used in self.files.descriptors.keys() {
+            if *used != fd {
+                break;
+            }
+            fd += 1;
+        }
         self.files.descriptors.insert(
             fd,
             Descriptor {
@@ -411,9 +423,16 @@ impl HostState {
             return Ok((1, self.output(&path).len()));
         }
         if let Some(path) = in_project(&path) {
-            return Ok(self
-                .note_read(path)?
-                .map_or((0, 1), |bytes| (1, bytes.len())));
+            let Some(contents) = self.note_read(path)? else {
+                return Ok((0, 1));
+            };
+            // TeX also comes here for every file that it opens, without a look at the size.
+            if lock(&self.project).uses_sizes()
+                && let Some(record) = self.files.reads.get_mut(path)
+            {
+                record.length = Some(contents.len());
+            }
+            return Ok((1, contents.len()));
         }
         // Files of the tree have no size here, because that would unpack them.
         Ok(match self.tree.stat(&path) {
@@ -442,6 +461,15 @@ impl HostState {
         }
     }
 
+    /// Keeps the end of what the engine says on the terminal.
+    pub(crate) fn print(&mut self, data: &[u8]) {
+        self.terminal
+            .extend_from_slice(&data[data.len().saturating_sub(MAX_TERMINAL)..]);
+        if self.terminal.len() > 2 * MAX_TERMINAL {
+            self.terminal.drain(..self.terminal.len() - MAX_TERMINAL);
+        }
+    }
+
     fn append(&mut self, fd: i32, data: &[u8]) -> Result<()> {
         let output = match self.files.descriptors.get_mut(&fd) {
             Some(file) => match file.source {
@@ -453,9 +481,7 @@ impl HostState {
             None => None,
         };
         let Some((file, output)) = output else {
-            if self.terminal.len() < MAX_TERMINAL {
-                self.terminal.extend_from_slice(data);
-            }
+            self.print(data);
             return Ok(());
         };
         let limit = self.limits.output;

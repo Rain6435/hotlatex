@@ -7,6 +7,7 @@
 
 use std::time::{Duration, Instant};
 
+use hlx_backend::CancelToken;
 use hlx_backend_tex::TexPageStream;
 use wasmtime::{Caller, Instance, Memory, Store, TypedFunc};
 
@@ -395,6 +396,10 @@ fn make_space(checkpoints: &mut Vec<Checkpoint>, added: usize, budget: usize) {
 /// if there is none, in which case the engine has to start again.
 pub(crate) fn rewind(store: &mut Store<HostState>, edit: Option<Change>) -> Result<bool> {
     // An engine that fails here must not be used again.
+    //
+    // The user may have looked at the pages for a long time, which does not count.
+    store.data_mut().watchdog.resume(&CancelToken::new());
+    store.set_epoch_deadline(1);
     let state = store.data_mut();
     let Some(pass) = state.pass.as_mut() else {
         return Ok(false);

@@ -112,17 +112,25 @@ impl WasmTexBackend {
         }
         output.converged &= session.is_settled();
         output.metrics.passes = session.passes().max(1);
-        let notes = session.notes().iter().cloned();
-        let notes = notes.map(|note| (Severity::Warning, note));
+        let warning = |code: DiagnosticCode| {
+            move |message: &String| (Severity::Warning, code, message.clone())
+        };
+        let notes = session.notes().iter();
+        let notes = notes.map(warning(DiagnosticCode::MissingFile));
+        let restart = session.restart_reason();
+        let restart = restart.map(warning(DiagnosticCode::Unsupported));
         let errors = self.assets.errors().into_iter();
-        output.diagnostics.extend(
-            notes
-                .chain(errors.map(|error| (Severity::Error, error)))
-                .map(|(severity, message)| {
-                    let code = DiagnosticCode::MissingFile;
-                    Diagnostic::new(severity, code, SpanId::DETACHED, None, message, None)
-                }),
-        );
+        let errors = errors.map(|error| (Severity::Error, DiagnosticCode::MissingFile, error));
+        output
+            .diagnostics
+            .extend(
+                notes
+                    .chain(restart)
+                    .chain(errors)
+                    .map(|(severity, code, message)| {
+                        Diagnostic::new(severity, code, SpanId::DETACHED, None, message, None)
+                    }),
+            );
         Ok(output)
     }
 }

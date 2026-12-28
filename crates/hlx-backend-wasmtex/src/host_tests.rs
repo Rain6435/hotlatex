@@ -201,6 +201,16 @@ fn only_the_project_and_the_tex_tree_exist() {
 }
 
 #[test]
+fn too_many_open_files_are_an_ordinary_error() {
+    let body = "(local $fd i32)
+        (loop
+            (local.set $fd (call $open (i32.const 160) (i32.const 0) (i32.const 0)))
+            (br_if 0 (i32.gt_s (local.get $fd) (i32.const 0))))
+        (call $exit (local.get $fd))";
+    assert_eq!(exit_status(body), -33);
+}
+
+#[test]
 fn the_clock_stands_still() {
     let hours = "(drop (call $clock (i32.const 0) (i64.const 0) (i32.const 24)))
                  (call $exit (i32.wrap_i64

@@ -12,10 +12,10 @@ use crate::bibliography;
 use crate::checkpoint::{self, Pass};
 use crate::config::WasmTexConfig;
 use crate::error::WasmTexError;
-use crate::format::{NEEDS_XELATEX, TexFormat, contained_files};
+use crate::format::{NEEDS_XELATEX, TexFormat};
 use crate::host::HostState;
 use crate::project::{Change, Project, SharedProject, WORK, lock};
-use crate::runtime::{Outcome, Runtime};
+use crate::runtime::{self, Outcome, Runtime};
 
 /// Passes after which cross-references that keep changing are left as they are.
 const MAX_PASSES: u32 = 5;
@@ -26,6 +26,8 @@ enum State {
     Start,
     /// The engine continues with its memory as it is.
     Resume,
+    /// TeX has reached the end of the document, but BibTeX has not looked at the citations yet.
+    Bibliography,
     /// A pass is complete, but the document needs another one.
     Repeat,
     /// There is nothing to do.
@@ -51,8 +53,6 @@ pub(crate) struct Session {
     format: TexFormat,
     /// Whether the document turned out to need XeLaTeX, whatever its source says.
     needs_xelatex: bool,
-    /// Files that the document itself contains.
-    contained: Vec<u8>,
     job_name: String,
     /// The engine of the current pass.
     store: Option<Store<HostState>>,
@@ -66,6 +66,10 @@ pub(crate) struct Session {
     bibliography_input: Option<BibliographyInput>,
     /// Problems that TeX does not know about.
     notes: Vec<String>,
+    /// Why the engine could not go back to a checkpoint after the last edit.
+    restart_reason: Option<String>,
+    /// Log of a run in [`State::Bibliography`].
+    finished_log: String,
 }
 
 impl Session {
@@ -88,7 +92,6 @@ impl Session {
             stream,
             format: TexFormat::PdfLatex,
             needs_xelatex: false,
-            contained: Vec::new(),
             job_name: job_name.to_owned(),
             store: None,
             state: State::Start,
@@ -98,9 +101,10 @@ impl Session {
             has_bibliography: false,
             bibliography_input: None,
             notes: Vec::new(),
+            restart_reason: None,
+            finished_log: String::new(),
         };
         session.format = session.wanted_format()?;
-        session.contained = contained_files(&session.main_source()?);
         let bibliography = session.output_name("bbl");
         session.has_bibliography = lock(&session.project).read(&bibliography)?.is_some();
         Ok(session)
@@ -116,6 +120,10 @@ impl Session {
 
     pub(crate) fn notes(&self) -> &[String] {
         &self.notes
+    }
+
+    pub(crate) fn restart_reason(&self) -> Option<&String> {
+        self.restart_reason.as_ref()
     }
 
     /// Whether the document is complete.
@@ -139,11 +147,11 @@ impl Session {
             return Ok(());
         }
         self.passes = 0;
+        self.restart_reason = None;
         let format = self.wanted_format()?;
-        // LaTeX does not write such a file again if it exists, so changes need a fresh start.
-        let contained = contained_files(&self.main_source()?);
-        if format != self.format || contained != self.contained {
-            self.contained = contained;
+        // LaTeX does not write a file from `filecontents` again if it exists, so changes there need
+        // a fresh start.
+        if format != self.format || changes.iter().any(|change| change.in_contained_file) {
             self.use_format(format, vfs);
             return Ok(());
         }
@@ -167,13 +175,19 @@ impl Session {
             if self.state == State::Repeat {
                 self.rewind()?;
             }
+            if self.state == State::Bibliography {
+                if !self.finish_bibliography(cancel)? {
+                    return Ok(Progress::Cancelled);
+                }
+                continue;
+            }
             match self.step(pages.unwrap_or(usize::MAX), cancel)? {
                 Outcome::Paused => {}
                 Outcome::Aborted => {
                     self.discard();
                     return Ok(Progress::Cancelled);
                 }
-                Outcome::Exited(status) => self.finish_pass(status, cancel)?,
+                Outcome::Exited(status) => self.finish_pass(status)?,
                 Outcome::Failed(error) => self.give_up(&error),
             }
             // Pages behind the end of the document will not come, whatever the next pass does.
@@ -246,9 +260,9 @@ impl Session {
         )
     }
 
-    fn finish_pass(&mut self, status: i32, cancel: &CancelToken) -> Result<(), WasmTexError> {
+    fn finish_pass(&mut self, status: i32) -> Result<(), WasmTexError> {
         self.passes += 1;
-        let mut log = self.log();
+        let log = self.log();
         if self.format == TexFormat::PdfLatex && log.contains(NEEDS_XELATEX) {
             self.needs_xelatex = true;
             let vfs = lock(&self.project).vfs().clone();
@@ -268,8 +282,12 @@ impl Session {
                 self.give_up(&error);
                 return Ok(());
             }
+            // Files of a run that broke off may end in the middle of a command, on which the next
+            // run would break off as well.
+            let is_usable = !is_broken_off(&log) && (status == 0 || self.shipped() > 0);
+            let outputs = store.data().project_outputs().filter(|_| is_usable);
             let mut project = lock(&self.project);
-            for (path, bytes) in store.data().project_outputs() {
+            for (path, bytes) in outputs {
                 let is_result = [".log", ".xdv", ".synctex", ".synctex(busy)"]
                     .iter()
                     .any(|extension| path.ends_with(extension));
@@ -278,7 +296,21 @@ impl Session {
                 }
             }
         }
-        if let Err(error) = self.run_bibtex(cancel) {
+        self.finished_log = log;
+        self.state = State::Bibliography;
+        Ok(())
+    }
+
+    /// Runs BibTeX if necessary, and decides whether the document is ready. Returns `false` if that
+    /// was cancelled, in which case it has to be done again.
+    fn finish_bibliography(&mut self, cancel: &CancelToken) -> Result<bool, WasmTexError> {
+        let failure = match self.run_bibtex(cancel) {
+            Ok(true) => None,
+            Ok(false) => return Ok(false),
+            Err(error) => Some(error),
+        };
+        let mut log = std::mem::take(&mut self.finished_log);
+        if let Some(error) = failure {
             log.push_str(&format!("\n! BibTeX: {error}.\n"));
         }
         self.stream.finish(log);
@@ -289,7 +321,7 @@ impl Session {
         } else {
             State::Repeat
         };
-        Ok(())
+        Ok(true)
     }
 
     /// Whether the files that the last pass read are the same now.
@@ -314,8 +346,16 @@ impl Session {
         };
         match resumed {
             Ok(true) => self.state = State::Resume,
-            // An engine that cannot go back is as good as none.
-            Ok(false) | Err(_) => self.discard(),
+            Ok(false) => self.discard(),
+            // An engine that cannot go back is as good as none. The document is only slower to
+            // appear, but that should not go unnoticed.
+            Err(error) => {
+                let error = runtime::failure(error, self.store.as_ref());
+                self.restart_reason = Some(format!(
+                    "the document was typeset again from its start, because {error}"
+                ));
+                self.discard();
+            }
         }
         Ok(())
     }
@@ -376,19 +416,20 @@ impl Session {
         format!("{}.{extension}", self.job_name)
     }
 
-    fn run_bibtex(&mut self, cancel: &CancelToken) -> Result<(), WasmTexError> {
+    /// Returns `false` if BibTeX was cancelled.
+    fn run_bibtex(&mut self, cancel: &CancelToken) -> Result<bool, WasmTexError> {
         let aux = self.output_name("aux");
         let commands = bibliography::commands(&mut lock(&self.project), &aux)?;
         let Some(commands) = commands else {
             self.bibliography_input = None;
             self.notes.clear();
-            return Ok(());
+            return Ok(true);
         };
         if let Some((known, files)) = &self.bibliography_input
             && *known == commands
             && self.hash_files(files.iter().map(|(path, _)| path))? == *files
         {
-            return Ok(());
+            return Ok(true);
         }
         self.notes.clear();
         let arguments = vec!["/texmf/bin/bibtex".to_owned(), self.job_name.clone()];
@@ -403,8 +444,10 @@ impl Session {
         {
             Outcome::Exited(_) => {}
             Outcome::Failed(error) => return Err(error),
-            // The next pass runs it again.
-            Outcome::Paused | Outcome::Aborted => return Ok(()),
+            Outcome::Aborted => return Ok(false),
+            Outcome::Paused => {
+                return Err(WasmTexError::Protocol("it reached a safe point".to_owned()));
+            }
         }
         let state = store.data();
         let output = |extension| format!("{WORK}/{}.{extension}", self.job_name);
@@ -420,7 +463,7 @@ impl Session {
         let reads = state.files.reads.keys();
         let files = self.hash_files(reads.filter(|path| !path.ends_with(".aux")))?;
         self.bibliography_input = Some((commands, files));
-        Ok(())
+        Ok(true)
     }
 
     fn hash_files<'a>(
@@ -445,3 +488,14 @@ const ENDINGS: [&str; 4] = [
     "Emergency stop",
     "Fatal error",
 ];
+
+/// Whether a log says that TeX stopped before the end of the document.
+fn is_broken_off(log: &str) -> bool {
+    log.lines().any(|line| {
+        line.trim_end().ends_with("Emergency stop.") || line.contains("==> Fatal error occurred")
+    })
+}
+
+#[cfg(test)]
+#[path = "session_tests.rs"]
+mod tests;

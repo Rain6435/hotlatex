@@ -24,8 +24,11 @@ const BLOB_NAME_LENGTH: usize = 20;
 /// Storage of the files that `tools/xetex-wasm` builds.
 ///
 /// Names are `index.json`, `xetex.wasm`, `pdflatex.fmt.gz` and so on, and `blobs/<hash>.gz`, with
-/// `/` as separator. An implementation may download files on demand and keep them: the contents of
-/// blobs are checked against their names here, so it needs no checks of its own.
+/// `/` as separator. An implementation may download files on demand and keep them.
+///
+/// Damaged blobs are noticed here, since their names are hashes of their contents. That is all: the
+/// index, the engines and the formats are taken as they come, and the index chooses the blobs. An
+/// implementation that does not trust its source has to check these files itself.
 pub trait BundleSource: Send + Sync {
     /// Reads a file, or returns `None` if the bundle has no such file.
     fn read(&self, name: &str) -> Result<Option<Vec<u8>>, WasmTexError>;
