@@ -17,7 +17,7 @@ use hlx_vfs::{BundleProvider, FileId, Vfs};
 use crate::asset_resolver::TexAssetResolver;
 use crate::backend::TexBridgeConfig;
 use crate::error::TexBridgeError;
-use crate::graphics::warning_diagnostics;
+use crate::graphics::XdvWarning;
 use crate::log_parser::parse_tex_log;
 use crate::specials::{DestinationTable, has_named_links, links_are_current, resolve_named_links};
 use crate::synctex::{SourceSpanStore, SyncTexStream, correlate_page_with_synctex};
@@ -127,7 +127,10 @@ pub struct StreamedTexBackend {
     finished: bool,
     /// Whether the current run is over and reached the end of the document.
     complete: bool,
+    /// What the log of the last finished run says.
     diagnostics: Vec<Diagnostic>,
+    /// The translator's warnings for the last output.
+    last_warnings: Vec<XdvWarning>,
     last_destinations: DestinationTable,
     last_pages: Vec<Arc<PageScene>>,
     linked_pages: Vec<LinkedPage>,
@@ -176,6 +179,7 @@ impl StreamedTexBackend {
             finished: false,
             complete: false,
             diagnostics: Vec::new(),
+            last_warnings: Vec::new(),
             last_destinations: DestinationTable::new(),
             last_pages: Vec::new(),
             linked_pages: Vec::new(),
@@ -334,9 +338,9 @@ impl StreamedTexBackend {
             self.last_pages[..pages.len()].clone_from_slice(&pages);
         }
 
-        let mut diagnostics = self.diagnostics.clone();
-        diagnostics.extend(warning_diagnostics(self.readers.xdv.warnings()));
-        let has_error = diagnostics
+        self.update_warnings();
+        let has_error = self
+            .diagnostics
             .iter()
             .any(|diagnostic| diagnostic.severity == Severity::Error);
         let built = pages.len() as u64;
@@ -354,11 +358,34 @@ impl StreamedTexBackend {
             resources: Arc::new(self.resources.clone()),
             font_data: self.embeddable_fonts(),
             image_data: self.asset_resolver.image_data().clone(),
-            diagnostics,
+            diagnostics: self
+                .diagnostics
+                .iter()
+                .cloned()
+                .chain(self.last_warnings.iter().map(XdvWarning::to_diagnostic))
+                .collect(),
             converged: self.finished && !has_error,
             metrics,
             pages,
         })
+    }
+
+    /// Takes the warnings of the pages that were typeset. A rewind forgets those of the pages
+    /// that are typeset again, because the readers that hold them are restored.
+    fn update_warnings(&mut self) {
+        let mut warnings = self.readers.xdv.warnings().to_vec();
+        if !self.complete {
+            // Pages that this run did not reach keep their warnings, as they keep their content.
+            let reached = self.pages.len();
+            for old in &self.last_warnings {
+                if old.page_index as usize >= reached
+                    && !warnings.iter().any(|new| new.message == old.message)
+                {
+                    warnings.push(old.clone());
+                }
+            }
+        }
+        self.last_warnings = warnings;
     }
 
     fn embeddable_fonts(&self) -> BTreeMap<hlx_scene::ContentHash, Arc<[u8]>> {

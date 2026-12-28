@@ -957,7 +957,7 @@ fn real_tikz_and_hyperref_output_lowers_cleanly() {
     vfs.mount_file("fig.pdf", REAL_FIGURE.to_vec()).unwrap();
     let mut translated = translate(REAL_XDV, Some(&vfs));
     assert_eq!(translated.pages.len(), 2);
-    assert_eq!(translated.warnings(), Vec::<&str>::new());
+    assert_eq!(translated.warnings(), ["PDF bookmarks are not written yet"]);
 
     let page = &translated.pages[0];
     // XeTeX writes glyph arrays without source text here, so runs are identified by length.
@@ -1040,4 +1040,178 @@ fn real_tikz_and_hyperref_output_lowers_cleanly() {
         LinkTarget::InternalPage { page: 0, .. }
     ));
     qpdf_check(&build_pdf(&translated, &[REAL_FIGURE]), "real");
+}
+
+/// `pgfplots` writes the data of a smooth surface as a stream inside `pdf:object`.
+#[test]
+fn smooth_pgfplots_surfaces_are_drawn() {
+    let mut translator = XdvTranslator::default();
+    let mut resources = ResourceRegistry::new();
+    let mut resolver = TexAssetResolver::from_config(&TexBridgeConfig::default());
+    let vfs = Vfs::new();
+    let page = translator
+        .push_bytes_with_resolver(
+            include_bytes!("fixtures/smooth_surface.xdv"),
+            &mut resources,
+            Some(&vfs),
+            Some(&mut resolver),
+        )
+        .unwrap()
+        .remove(0);
+    let shading = resolver
+        .image_data()
+        .values()
+        .map(|bytes| String::from_utf8_lossy(bytes))
+        .find(|pdf| pdf.contains("/ShadingType 5"))
+        .expect("a picture of the surface");
+    assert!(shading.contains("/Filter /ASCIIHexDecode"), "{shading}");
+    assert!(shading.contains(">>stream\n"), "{shading}");
+
+    let mut session = IncrementalPdfSession::new(PdfVersion::Pdf20, [7; 16]);
+    for (&hash, bytes) in resolver.image_data() {
+        session.provide_image_bytes(hash, bytes.to_vec());
+    }
+    let doc = DocumentScene {
+        pages: vec![page],
+        resources: resources.clone(),
+    };
+    session.initialize(&doc, &resources).unwrap();
+    let pixmap = render(session.full_bytes().to_vec());
+    let colored = pixmap
+        .pixels
+        .chunks(4)
+        .filter(|pixel| pixel[0].abs_diff(pixel[2]) > 100)
+        .count();
+    assert!(colored > 500, "{colored} coloured pixels");
+}
+
+/// Whatever is left out and matters to a reader is reported, once per document.
+#[test]
+fn left_out_specials_and_annotations_are_reported_once() {
+    let specials = [
+        "pdf:ann @text1 width 80bp height 12bp << /Subtype/Widget/FT/Tx >>",
+        "pdf:ann width 12bp height 12bp <</Type/Annot/Subtype/Widget/A<</S/URI/URI(x)>>>>",
+        "pdf:put @catalog <</AcroForm @aform /PageMode /UseNone>>",
+        "pdf:annot width 1in height 1in << /Subtype /Text /Contents (note) >>",
+        "pdf:ann width 1in height 1in << /Subtype /FileAttachment >>",
+        "pdf:bann<</Type/Annot/Subtype/Link/A<</F(x.txt)/S/Launch>>>>",
+        "pdf:eann",
+        "pdf:out 1 <</Title(One)/A<</S/GoTo/D(section.1)>>>>",
+        "pdf:outline 1 <</Title(Two)>>",
+        "pdf:docinfo<</Title(\\376\\377\\000T)/Author()>>",
+        "pdf:put @thispage <</Rotate 90>>",
+        "pdf:docview <</PageLabels<</Nums[0<</S/r>>1<</S/D>>]>>>>",
+        "pdf:put @catalog <</OCProperties<<>>>>",
+        "background cmyk 0 0 0.2 0",
+        "ps: 1 0 0 setrgbcolor",
+        "PST: tx@Dict begin end",
+        "PSfile=figure.eps llx=0",
+        "html:<a href=\"x\">",
+        "landscape",
+        "pn 8",
+        "x:renderingmode 1",
+        "pdf:frobnicate 1",
+        "frobnicate:now 2",
+    ];
+    let translated = translate_specials(&[&specials, &specials]);
+    let warnings = translated.translator.warnings();
+    assert!(warnings.iter().all(|warning| warning.page_index == 0));
+    assert_eq!(
+        translated.warnings(),
+        [
+            "form fields are not supported yet",
+            "PDF comments and notes are not supported yet",
+            "attached files are not embedded",
+            "links that open other files or run actions are not clickable",
+            "PDF bookmarks are not written yet",
+            "the PDF title, author and other document information are not written yet",
+            "page rotation, as from pdflscape, is not applied",
+            "PDF page labels are not written; viewers number the pages from 1",
+            "PDF layers are not supported; all layers are always shown",
+            "page background colours are not drawn yet",
+            "PostScript specials, as used by PSTricks, are not supported",
+            "links of hyperref's `hypertex` driver are not supported",
+            "the `landscape` special is not supported; the page is not turned",
+            "emTeX and tpic line drawing specials, as used by eepic, are not drawn",
+            "ignored the unsupported special `x:renderingmode`",
+            "ignored the unsupported special `pdf:frobnicate`",
+            "ignored the unsupported special `frobnicate:`",
+        ]
+    );
+}
+
+#[test]
+fn specials_without_a_visible_effect_are_not_reported() {
+    let translated = translate_specials(&[&[
+        "src:12 main.tex",
+        "dvipdfmx:config C 0x0010",
+        "pdf:docview<</OpenAction[@page1/FitH]/PageMode/UseOutlines>>",
+        "pdf:docview <</PageLabels<</Nums[0<</S/D>>]>>>>",
+        "pdf:ann width 3bp height 3bp <</Ff 65537/FT/Btn/Subtype/Widget/T (pbs@ARFix@1)>>",
+        "pdf:ann width 3bp height 3bp <</Subtype/Link/A<</S/Named/N/GoBack>>>>",
+        "pdf:docinfo<</Title(\\376\\377)/Subject()/Creator(LaTeX)/Keywords()>>",
+        "pdf:majorversion 1",
+        "pdf:minorversion 5",
+        "pdf:mapline ptmr8r Times-Roman <ptmr8a.pfb",
+        "pdf:tounicode UTF8-UCS2",
+        "pdf:obj @a []",
+        "pdf:put @a 1",
+        "pdf:close @a",
+        "pdf:names /Dests [(a) @a]",
+        "pdf:put @catalog <</PageMode/UseOutlines/Lang(en)>>",
+        "background gray 1",
+        "pdf:put @thispage <</Trans<</S/R>>>>",
+        "x:fontmapline x y",
+        "pdf:ann width 1in height 1in <</Subtype/Link/A<</S/URI/URI(http://x.example)>>>>",
+    ]]);
+    assert_eq!(translated.warnings(), Vec::<&str>::new());
+}
+
+/// The frames that `hyperref` draws around links are annotation borders.
+#[test]
+fn link_frames_come_from_the_annotation_dictionary() {
+    let link = |entries: &str| {
+        let special = format!("pdf:ann width 1in height 1in <<{entries}/A<</S/URI/URI(x)/D(d)>>>>");
+        let translated = translate_specials(&[&[&special]]);
+        all_items(&translated.pages[0])
+            .into_iter()
+            .find_map(|item| match &item.kind {
+                SceneKind::LinkAnnotation(link) => Some(link.border.clone()),
+                _ => None,
+            })
+            .expect("a link")
+    };
+    let frame = link("/Border[0 0 1]/H/I/C[0 1 1]").unwrap();
+    assert_eq!(frame.color, Color::rgb8(0, 255, 255));
+    assert_eq!((frame.width_pt, frame.underline), (1.0, false));
+    assert!(frame.dash.is_empty());
+    assert_eq!(
+        link("/Border[0 0 2 [3 1]]/C[1 0 0]").unwrap().dash,
+        [3.0, 1.0]
+    );
+    let underline = link("/BS<</S/U/W 1.5>>/C[1 0 0]").unwrap();
+    assert_eq!((underline.width_pt, underline.underline), (1.5, true));
+    assert_eq!(link("/BS<</S/D/W 1>>/C[1 0 0]").unwrap().dash, [3.0]);
+    for none in [
+        "/Border[0 0 0]/C[0 1 1]",
+        "/Border[0 0 1]",
+        "/Border[0 0 1]/C[]",
+        "/BS<</W 0>>/C[1 0 0]",
+        "",
+    ] {
+        assert_eq!(link(none), None, "{none}");
+    }
+
+    // Lines of text in a `pdf:bann` have the frame too.
+    let mut xdv = builder();
+    xdv.bop(1);
+    xdv.special("pdf:bann<</Subtype/Link/Border[0 0 1]/C[1 0 0]/A<</S/URI/URI(x)>>>>");
+    text(&mut xdv, "one");
+    xdv.special("pdf:eann");
+    xdv.eop();
+    xdv.post();
+    let translated = translate(&xdv.into_bytes(), None);
+    assert!(all_items(&translated.pages[0]).iter().any(
+        |item| matches!(&item.kind, SceneKind::LinkAnnotation(link) if link.border.is_some())
+    ));
 }

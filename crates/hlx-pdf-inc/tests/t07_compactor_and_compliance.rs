@@ -14,8 +14,9 @@ use hlx_pdf_inc::{
 use hlx_scene::{
     Color, ContentHash, DocumentScene, FillRule, FillStyle, FontDescriptor, FontId, FontStyle,
     GlyphRun, GroupItem, ImageDescriptor, ImageFormat, ImageId, ImageItem, ItemId, LinkAnnotation,
-    LinkTarget, PageScene, PathCmd, PathItem, Point, PositionedGlyph, Rect, ResourceRegistry,
-    SceneItem, SceneKind, Size, SpanId, StrokeStyle, StructTag, Transform2D, diff_documents,
+    LinkBorder, LinkTarget, PageScene, PathCmd, PathItem, Point, PositionedGlyph, Rect,
+    ResourceRegistry, SceneItem, SceneKind, Size, SpanId, StrokeStyle, StructTag, Transform2D,
+    diff_documents,
 };
 use miniz_oxide::deflate::compress_to_vec_zlib;
 use miniz_oxide::inflate::decompress_to_vec_zlib;
@@ -1520,6 +1521,7 @@ fn pdf_ua2_and_dual_conformance_tagged_pdf_and_qpdf_check() {
         SceneKind::LinkAnnotation(LinkAnnotation {
             rect: Rect::new(72.0, 118.0, 60.0, 14.0).unwrap(),
             target: LinkTarget::ExternalUri("https://example.org".to_string()),
+            border: None,
         }),
     )
     .unwrap();
@@ -1791,4 +1793,81 @@ fn determinism_byte_for_byte_identical_across_all_profiles() {
         let b = compact_export(&doc, &resources, &font_bytes, &BTreeMap::new(), &config).unwrap();
         assert_eq!(a, b, "profile {profile:?} output was not deterministic");
     }
+}
+
+#[test]
+fn link_frames_are_written_for_the_screen_only() {
+    let resources = ResourceRegistry::new();
+    let rect = Rect::new(72.0, 90.0, 80.0, 16.0).unwrap();
+    let link = |id: u64, border: Option<LinkBorder>| {
+        let kind = SceneKind::LinkAnnotation(LinkAnnotation {
+            rect,
+            target: LinkTarget::ExternalUri(format!("https://example.org/{id}")),
+            border,
+        });
+        SceneItem::new(ItemId::from_raw(id), rect, SpanId::from_raw(1), None, kind).unwrap()
+    };
+    let frame = LinkBorder {
+        width_pt: 1.0,
+        color: Color::rgb8(0, 255, 255),
+        dash: vec![3.0, 2.0],
+        underline: false,
+    };
+    let underline = LinkBorder {
+        dash: Vec::new(),
+        underline: true,
+        ..frame.clone()
+    };
+    let page = |items| PageScene::new(0, Size::US_LETTER, items, &resources).unwrap();
+    let plain = page(vec![link(1, None)]);
+    let framed = page(vec![link(1, Some(frame.clone()))]);
+    assert_ne!(plain.pdf_hash, framed.pdf_hash);
+    assert_eq!(plain.visual_hash, framed.visual_hash);
+
+    let doc = DocumentScene {
+        pages: vec![page(vec![
+            link(1, None),
+            link(2, Some(frame)),
+            link(3, Some(underline)),
+        ])],
+        resources: resources.clone(),
+    };
+    let mut session = IncrementalPdfSession::new(PdfVersion::Pdf20, [7; 16]);
+    session.initialize(&doc, &resources).unwrap();
+    let export = |profile| {
+        let config = ExportConfig {
+            profile,
+            metadata: sample_metadata("links"),
+            doc_seed: [7; 16],
+        };
+        compact_export(
+            &doc,
+            &resources,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &config,
+        )
+        .unwrap()
+    };
+    let live = session.full_bytes().to_vec();
+    for (label, pdf) in [
+        ("live", live),
+        ("compacted", export(ExportProfile::StandardPdf20)),
+    ] {
+        assert_qpdf_check(&pdf, label);
+        let text = String::from_utf8_lossy(&expand_qdf(&pdf, label))
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(count_subslice(text.as_bytes(), b"/Border [ 0 0 0 ]"), 1);
+        assert!(text.contains("/Border [ 0 0 1 [ 3 2 ] ]"), "{text}");
+        assert!(text.contains("/C [ 0 1 1 ]"), "{text}");
+        assert!(
+            text.contains("/BS << /S /U /Type /Border /W 1 >>"),
+            "{text}"
+        );
+    }
+    // PDF/A-4 prints annotations, so it has no frames.
+    let archival = expand_qdf(&export(ExportProfile::PdfA4), "a4");
+    assert_eq!(count_subslice(&archival, b"/C ["), 0);
 }

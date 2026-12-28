@@ -46,8 +46,8 @@ pub use crate::resource::{
 };
 pub use crate::scene::{
     FillRule, FillStyle, GlyphRun, GroupItem, ImageItem, ItemId, LineCap, LineJoin, LinkAnnotation,
-    LinkTarget, MAX_GROUP_DEPTH, PageScene, PathCmd, PathItem, PositionedGlyph, SceneHash,
-    SceneItem, SceneKind, StrokeStyle, StructTag, path_bounds,
+    LinkBorder, LinkTarget, MAX_GROUP_DEPTH, PageScene, PathCmd, PathItem, PositionedGlyph,
+    SceneHash, SceneItem, SceneKind, StrokeStyle, StructTag, path_bounds,
 };
 pub use hlx_span::SpanId;
 pub use hlx_vfs::{ContentHash, FileId};

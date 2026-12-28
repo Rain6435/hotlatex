@@ -64,18 +64,21 @@ documents it said nothing about the difference.
 
 | Input | Result |
 | --- | --- |
-| `pgfplots` surface with `shader=interp` | the surface is missing; Poppler reports an invalid shading of type 5 |
 | Overlapping shapes in a TikZ transparency group | the overlap is darker |
 | `blend mode=multiply` | drawn without blending |
-| `fontspec` with `FakeSlant`, `FakeBold`, `FakeStretch` | drawn without them, with a stray letter in front of two of the words |
-| `\TextField` and other form fields | missing |
-| `hyperref` frames around links, bookmarks, title and author | missing |
-| `\attachfile` | missing |
-| `\special{ps:...}` | missing |
 | `makeidx`, `glossaries` | the index and the list are missing |
 
-The warnings of the translator from TeX's output, for instance about items it leaves out, now show up
-with all full LaTeX backends. The documents above were not run again since.
+### Full LaTeX, with a warning
+
+| Input | Result |
+| --- | --- |
+| `fontspec` with `FakeSlant`, `FakeBold`, `FakeStretch` | drawn without them, with a stray letter in front of two of the words |
+| `\TextField` and other form fields | missing |
+| PDF bookmarks, title, author and page labels from `hyperref` | missing |
+| `\attachfile` | missing |
+| `\special{ps:...}` | missing |
+
+The documents above were not run again since these warnings were added.
 
 ### Full LaTeX, with an error
 

@@ -17,11 +17,13 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeSet;
+
 use hlx_backend::{Diagnostic, DiagnosticCode, Severity};
 use hlx_scene::{
     Color, FillRule, FillStyle, GroupItem, ImageItem, ItemId, LineCap, LineJoin, LinkAnnotation,
-    LinkTarget, MAX_GROUP_DEPTH, PathCmd, PathItem, Point, Rect, SceneError, SceneItem, SceneKind,
-    Size, SpanId, StrokeStyle, Transform2D,
+    LinkBorder, LinkTarget, MAX_GROUP_DEPTH, PathCmd, PathItem, Point, Rect, SceneError, SceneItem,
+    SceneKind, Size, SpanId, StrokeStyle, Transform2D,
 };
 
 use crate::pdf_literal::{Operand, Token, parse_number, tokenize};
@@ -30,6 +32,7 @@ use crate::pdf_objects::{
     split_reference, write_entries,
 };
 use crate::specials::{dim_option, parse_transform_options, rgb_floats_to_color};
+use crate::unsupported;
 
 /// Maximum depth of the graphics-state, colour and coordinate stacks.
 pub(crate) const MAX_STACK_DEPTH: usize = 128;
@@ -61,18 +64,17 @@ pub struct XdvWarning {
     pub message: String,
 }
 
-/// Reports problems of the translation like those that TeX found.
-pub(crate) fn warning_diagnostics(warnings: &[XdvWarning]) -> impl Iterator<Item = Diagnostic> {
-    warnings.iter().map(|warning| {
+impl XdvWarning {
+    pub(crate) fn to_diagnostic(&self) -> Diagnostic {
         Diagnostic::new(
             Severity::Warning,
             DiagnosticCode::LayoutWarning,
             SpanId::DETACHED,
             None,
-            format!("page {}: {}", warning.page_index + 1, warning.message),
+            format!("page {}: {}", self.page_index + 1, self.message),
             None,
         )
-    })
+    }
 }
 
 /// Snaps `value` to the canonical grid and normalizes `-0.0`.
@@ -158,6 +160,7 @@ struct OpenGroup {
 #[derive(Debug, Clone)]
 struct ActiveLink {
     target: LinkTarget,
+    border: Option<LinkBorder>,
     rects: Vec<Rect>,
 }
 
@@ -184,6 +187,8 @@ pub(crate) struct PageGraphics {
     link: Option<ActiveLink>,
     next_item_seq: u64,
     warnings: Vec<XdvWarning>,
+    /// Messages of [`Self::warn_once`] so far.
+    reported: BTreeSet<String>,
     objects: PdfObjects,
     /// Resources of the page or form.
     pdf_resources: Entries,
@@ -224,6 +229,7 @@ impl PageGraphics {
             link: None,
             next_item_seq: 1,
             warnings: Vec::new(),
+            reported: BTreeSet::new(),
             objects: PdfObjects::default(),
             pdf_resources: Entries::new(),
             form: None,
@@ -236,6 +242,7 @@ impl PageGraphics {
         let warnings = std::mem::take(&mut self.warnings);
         let colors = std::mem::take(&mut self.colors);
         let objects = std::mem::take(&mut self.objects);
+        let reported = std::mem::take(&mut self.reported);
         // Unlike PDF, `xdvipdfmx` applies `pdf:put @resources` to all pages that follow.
         let pdf_resources = std::mem::take(&mut self.pdf_resources);
         let origin = Point {
@@ -250,6 +257,7 @@ impl PageGraphics {
             coords: vec![origin],
             next_item_seq,
             warnings,
+            reported,
             objects,
             pdf_resources,
             ..Self::new()
@@ -315,6 +323,13 @@ impl PageGraphics {
         };
         if self.warnings.len() < MAX_WARNINGS && !self.warnings.contains(&warning) {
             self.warnings.push(warning);
+        }
+    }
+
+    /// Records a warning once per document and message.
+    pub(crate) fn warn_once(&mut self, message: String) {
+        if self.reported.insert(message.clone()) {
+            self.warn(message);
         }
     }
 
@@ -639,10 +654,11 @@ impl PageGraphics {
     // ----- Links -----------------------------------------------------------------------------
 
     /// Starts tracking the extent of everything typeset until [`Self::end_link`].
-    pub(crate) fn begin_link(&mut self, target: LinkTarget) {
+    pub(crate) fn begin_link(&mut self, target: LinkTarget, border: Option<LinkBorder>) {
         self.end_link();
         self.link = Some(ActiveLink {
             target,
+            border,
             rects: Vec::new(),
         });
     }
@@ -653,17 +669,21 @@ impl PageGraphics {
             return;
         };
         for rect in link.rects {
-            self.push_link(rect, link.target.clone());
+            self.push_link(rect, link.target.clone(), link.border.clone());
         }
     }
 
     /// Emits a link annotation for `rect`, given in page space.
-    pub(crate) fn push_link(&mut self, rect: Rect, target: LinkTarget) {
+    pub(crate) fn push_link(&mut self, rect: Rect, target: LinkTarget, border: Option<LinkBorder>) {
         if !self.has_space() {
             return;
         }
         let id = self.alloc_item_id();
-        let kind = SceneKind::LinkAnnotation(LinkAnnotation { rect, target });
+        let kind = SceneKind::LinkAnnotation(LinkAnnotation {
+            rect,
+            target,
+            border,
+        });
         match SceneItem::new(id, rect, SpanId::DETACHED, None, kind) {
             Ok(item) => self.items.push(item),
             Err(err) => self.warn(format!("dropped an invalid link annotation: {err}")),
@@ -710,10 +730,22 @@ impl PageGraphics {
         match command {
             "obj" | "object" => self.objects.define(args),
             "put" => {
-                if let Some((name, entries)) = self.objects.put(args)
-                    && name == "resources"
+                if let Some((name, entries)) = self.objects.put(args) {
+                    if name == "resources" {
+                        merge_entries(&mut self.pdf_resources, entries);
+                    } else {
+                        for message in unsupported::put_into(&name, &entries) {
+                            self.warn_once(message);
+                        }
+                    }
+                }
+            }
+            // Another way to add to the catalog.
+            "docview" => {
+                for message in
+                    unsupported::put_into("catalog", &parse_entries(args).unwrap_or_default())
                 {
-                    merge_entries(&mut self.pdf_resources, entries);
+                    self.warn_once(message);
                 }
             }
             "stream" => self.objects.define_stream(args),
@@ -759,6 +791,7 @@ impl PageGraphics {
             colors: self.colors.last().copied().into_iter().collect(),
             next_item_seq: self.next_item_seq,
             objects: std::mem::take(&mut self.objects),
+            reported: std::mem::take(&mut self.reported),
             ..Self::new()
         };
         let outer = std::mem::replace(self, inner);
@@ -780,6 +813,7 @@ impl PageGraphics {
         let items = self.close_all();
         let inner = std::mem::replace(self, form.outer);
         self.objects = inner.objects;
+        self.reported = inner.reported;
         self.next_item_seq = inner.next_item_seq;
         for warning in inner.warnings {
             self.warn(warning.message);

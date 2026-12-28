@@ -3,11 +3,12 @@ use std::num::NonZeroU16;
 
 use hlx_scene::{
     Color, FillRule, FontId, GlyphRun, GroupItem, ImageId, ImageItem, LineCap, LineJoin,
-    LinkAnnotation, LinkTarget, MAX_GROUP_DEPTH, PageScene, PathCmd, PathItem, Point, SceneItem,
-    SceneKind, StrokeStyle, StructTag, Transform2D,
+    LinkAnnotation, LinkBorder, LinkTarget, MAX_GROUP_DEPTH, PageScene, PathCmd, PathItem, Point,
+    SceneItem, SceneKind, StrokeStyle, StructTag, Transform2D,
 };
 use miniz_oxide::deflate::compress_to_vec_zlib;
-use pdf_writer::types::{LineCapStyle, LineJoinStyle, StructRole2};
+use pdf_writer::types::{BorderType, LineCapStyle, LineJoinStyle, StructRole2};
+use pdf_writer::writers::Annotation;
 use pdf_writer::{Content, Name, Settings, Str};
 use subsetter::GlyphRemapper;
 
@@ -67,6 +68,33 @@ pub(crate) struct CollectedLink {
     pub(crate) pdf_bbox: [f32; 4],
     /// Link destination target.
     pub(crate) target: LinkTarget,
+    /// Frame drawn around the link on screen.
+    pub(crate) border: Option<LinkBorder>,
+}
+
+/// Writes `/Border`, `/C` and `/BS` of a link annotation.
+pub(crate) fn write_link_border(annot: &mut Annotation<'_>, border: Option<&LinkBorder>) {
+    let Some(border) = border else {
+        annot.border(0.0, 0.0, 0.0, None);
+        return;
+    };
+    let width = canon_f32(f64::from(border.width_pt));
+    let dash = (!border.dash.is_empty()).then_some(border.dash.as_slice());
+    annot.border(0.0, 0.0, width, dash);
+    match border.color {
+        Color::Gray(level) => annot.color_gray(level),
+        Color::Cmyk { c, m, y, k } => annot.color_cmyk(c, m, y, k),
+        Color::Rgba8 { r, g, b, .. } => {
+            let [r, g, b] = [r, g, b].map(|v| f32::from(v) / 255.0);
+            annot.color_rgb(r, g, b)
+        }
+    };
+    if border.underline {
+        annot
+            .border_style()
+            .width(width)
+            .style(BorderType::Underline);
+    }
 }
 
 /// Output of lowering a single [`PageScene`] into a Flate-compressed PDF content stream.
@@ -773,6 +801,7 @@ impl LowerContext<'_> {
                 canon_f32(bbox[3]),
             ],
             target: link.target.clone(),
+            border: link.border.clone(),
         });
         if let Some(tagging) = self.tagging.as_mut() {
             tagging.attach_link_annot(link_idx);
