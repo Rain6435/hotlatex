@@ -31,8 +31,8 @@ The crate runs in `hlx` with `--backend wasmtex`, on Linux. Missing are:
 - a bundle pinned by the hash of its index; only blobs are checked against their names,
 - the C API,
 - a CI job that runs the ignored tests with the real engine and compares `tools/coverage` with the
-  browser. By hand, all 103 documents had the same number of pages as in the browser's code; the pages
-  themselves were not compared.
+  browser. By hand, all 103 documents had the same number of pages as in the browser's code; the
+  words on them are compared with TeX Live in `docs/COVERAGE.md`.
 
 An edit in the 83-page book settles in about 1.4 times the time of Node.js for the engine alone, and
 in 2.4 times with the translation of the pages, which the figure for Node.js leaves out.
