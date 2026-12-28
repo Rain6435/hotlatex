@@ -58,7 +58,7 @@ fn runtime() -> Runtime {
     // Stands in for XeTeX.
     files
         .0
-        .insert("xetex-exnref.wasm".to_owned(), b"(module)".to_vec());
+        .insert("xetex-exnref.wasm".to_owned(), b"\0asm\x01\0\0\0".to_vec());
     let mut config = WasmTexConfig::with_bundle(Arc::new(files));
     config.module_cache = ModuleCache::Off;
     Runtime::load(&config).unwrap()
