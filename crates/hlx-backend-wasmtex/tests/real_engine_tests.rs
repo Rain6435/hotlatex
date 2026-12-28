@@ -26,13 +26,16 @@ fn config() -> WasmTexConfig {
     config
 }
 
+/// Paths and contents.
+type Files = Vec<(String, Vec<u8>)>;
+
 struct Document {
     vfs: Vfs,
     backend: WasmTexBackend,
 }
 
 impl Document {
-    fn new(files: Vec<(String, Vec<u8>)>, config: WasmTexConfig) -> Self {
+    fn new(files: Files, config: WasmTexConfig) -> Self {
         let mut vfs = Vfs::new();
         for (path, bytes) in files {
             vfs.mount_file(&path, bytes).unwrap();
@@ -127,7 +130,7 @@ fn messages(output: &CompileOutput) -> String {
 }
 
 /// Returns every file below `directory`, with its relative path.
-fn read_tree(directory: &Path) -> Vec<(String, Vec<u8>)> {
+fn read_tree(directory: &Path) -> Files {
     let mut files = Vec::new();
     let mut waiting = vec![directory.to_path_buf()];
     while let Some(next) = waiting.pop() {
@@ -592,7 +595,7 @@ fn count_pages() {
     let folders = all
         .iter()
         .filter_map(|(path, _)| path.strip_suffix("/MAIN"));
-    let mut documents: Vec<(String, String, Vec<(String, Vec<u8>)>)> = Vec::new();
+    let mut documents: Vec<(String, String, Files)> = Vec::new();
     for folder in folders {
         let files = all.iter().filter_map(|(path, bytes)| {
             let name = path.strip_prefix(folder)?.strip_prefix('/')?;
