@@ -733,7 +733,7 @@ mod tests {
                     nodes[index] = SyncTexNode {
                         h_pt,
                         v_pt,
-                        ..nodes[index].clone()
+                        ..nodes[index]
                     };
                 }
             }
