@@ -1,0 +1,217 @@
+//! Finds out which LaTeX format a document is written for.
+
+/// LaTeX as XeLaTeX or, with 8-bit fonts, as pdfLaTeX has it. XeTeX is the engine of both, so the
+/// second one only looks like pdfTeX.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TexFormat {
+    PdfLatex,
+    XeLatex,
+}
+
+impl TexFormat {
+    pub(crate) const ALL: [Self; 2] = [Self::PdfLatex, Self::XeLatex];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::PdfLatex => "pdflatex",
+            Self::XeLatex => "xelatex",
+        }
+    }
+
+    /// Path of the format in the TeX tree.
+    pub(crate) fn path(self) -> &'static str {
+        match self {
+            Self::PdfLatex => "/web2c/pdflatex.fmt",
+            Self::XeLatex => "/web2c/xelatex.fmt",
+        }
+    }
+
+    /// The format that `source` asks for.
+    pub(crate) fn of(source: &[u8]) -> Self {
+        let source = String::from_utf8_lossy(source);
+        let preamble = source
+            .split_once("\\begin{document}")
+            .map_or(&*source, |(preamble, _)| preamble);
+        if needs_xelatex(preamble) {
+            Self::XeLatex
+        } else {
+            Self::PdfLatex
+        }
+    }
+}
+
+/// Written to the log by the pdfLaTeX format when a package loads OpenType fonts.
+pub(crate) const NEEDS_XELATEX: &str = "hlx: this document needs xelatex";
+
+const XELATEX_PACKAGES: [&str; 6] = [
+    "fontspec",
+    "unicode-math",
+    "polyglossia",
+    "xeCJK",
+    "mathspec",
+    "xltxtra",
+];
+
+/// Returns the text of all files that `source` contains in `filecontents` environments, with the
+/// names of those files, or `None` if there are none.
+pub(crate) fn contained_files(source: &[u8]) -> Option<String> {
+    let source = String::from_utf8_lossy(source);
+    let mut files = String::new();
+    let mut rest = &*source;
+    while let Some((before, after)) = rest.split_once("\\begin{filecontents") {
+        let line = before.rsplit('\n').next().unwrap_or(before);
+        if without_comment(line).len() < line.len() {
+            rest = after;
+            continue;
+        }
+        let (file, after) = after
+            .split_once("\\end{filecontents")
+            .unwrap_or((after, ""));
+        files.push_str(file);
+        rest = after;
+    }
+    (!files.is_empty()).then_some(files)
+}
+
+/// Whether LaTeX source is written for XeLaTeX or LuaLaTeX. All else is taken for pdfLaTeX.
+fn needs_xelatex(preamble: &str) -> bool {
+    if preamble.lines().any(is_magic_comment) {
+        return true;
+    }
+    let code: Vec<&str> = preamble.lines().map(without_comment).collect();
+    let code = code.join("\n");
+    let loads = |command: &str| {
+        arguments(&code, command).any(|list| {
+            list.split(',')
+                .any(|item| XELATEX_PACKAGES.contains(&item.trim()))
+        })
+    };
+    loads("\\usepackage")
+        || loads("\\RequirePackage")
+        || code.contains("\\setmainfont")
+        || arguments(&code, "\\documentclass").any(|class| class.trim().starts_with("ctex"))
+}
+
+/// Recognizes `% !TeX program = xelatex`, as editors do.
+fn is_magic_comment(line: &str) -> bool {
+    let program = || {
+        let line = line.strip_prefix('%')?.trim_start().strip_prefix('!')?;
+        let line = line.trim_start().to_ascii_lowercase();
+        let line = line.strip_prefix("tex")?.trim_start().to_owned();
+        let line = line.strip_prefix("ts-").unwrap_or(&line);
+        let line = line.strip_prefix("program")?.trim_start();
+        Some(line.strip_prefix('=')?.trim_start().to_owned())
+    };
+    program().is_some_and(|name| {
+        ["xelatex", "xetex", "lualatex", "luatex"]
+            .iter()
+            .any(|known| name.starts_with(known))
+    })
+}
+
+fn without_comment(line: &str) -> &str {
+    let mut escaped = false;
+    for (index, byte) in line.bytes().enumerate() {
+        match byte {
+            b'%' if !escaped => return &line[..index],
+            b'\\' => escaped = !escaped,
+            _ => escaped = false,
+        }
+    }
+    line
+}
+
+/// Returns the first mandatory argument of each `command` in `code`.
+fn arguments<'a>(code: &'a str, command: &'a str) -> impl Iterator<Item = &'a str> {
+    code.split(command).skip(1).filter_map(|rest| {
+        let mut rest = rest.trim_start();
+        if let Some(options) = rest.strip_prefix('[') {
+            rest = options.split_once(']')?.1.trim_start();
+        }
+        Some(rest.strip_prefix('{')?.split_once('}')?.0)
+    })
+}
+
+/// Bytes in which `\pdfoutput` is looked for; arXiv wants it in the first lines.
+const PDF_OUTPUT_RANGE: usize = 4096;
+
+/// Blanks out `\pdfoutput=1`, which arXiv asks for. XeTeX has no such command, and packages would
+/// take one for a sign of pdfTeX.
+pub(crate) fn without_pdf_output(source: &[u8]) -> Option<Vec<u8>> {
+    const COMMAND: &[u8] = b"\\pdfoutput";
+    let head = &source[..source.len().min(PDF_OUTPUT_RANGE)];
+    let start = head
+        .windows(COMMAND.len())
+        .position(|part| part == COMMAND)?;
+    let skip_space = |mut at: usize| {
+        while head.get(at).is_some_and(u8::is_ascii_whitespace) {
+            at += 1;
+        }
+        at
+    };
+    let mut end = skip_space(start + COMMAND.len());
+    if head.get(end) == Some(&b'=') {
+        end = skip_space(end + 1);
+    }
+    if !matches!(head.get(end), Some(b'0' | b'1')) {
+        return None;
+    }
+    let mut changed = source.to_vec();
+    changed[start..=end].fill(b' ');
+    Some(changed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contained_files_are_found() {
+        let source = b"a\\begin{filecontents*}{x.bib}\nX\n\\end{filecontents*}b";
+        assert_eq!(contained_files(source).as_deref(), Some("*}{x.bib}\nX\n"));
+        assert_eq!(contained_files(b"% \\begin{filecontents}{a}X"), None);
+        assert_eq!(contained_files(b"\\documentclass{article}"), None);
+    }
+
+    #[test]
+    fn documents_with_opentype_fonts_get_xelatex() {
+        for source in [
+            "% !TeX program = xelatex\n\\documentclass{article}",
+            "%!TEX TS-program = LuaLaTeX\n",
+            "\\usepackage{amsmath, fontspec}",
+            "\\RequirePackage[math-style=ISO]{unicode-math}\n",
+            "\\documentclass[a4paper]{ctexart}",
+        ] {
+            assert_eq!(
+                TexFormat::of(source.as_bytes()),
+                TexFormat::XeLatex,
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_documents_get_pdflatex() {
+        for source in [
+            "\\documentclass{article}\n",
+            "% \\usepackage{fontspec}\n",
+            "% !TeX program = pdflatex\n",
+            "\\begin{document}\\verb|\\usepackage{fontspec}|",
+            "\\usepackage{fontspec",
+        ] {
+            assert_eq!(
+                TexFormat::of(source.as_bytes()),
+                TexFormat::PdfLatex,
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn pdf_output_is_blanked_out_without_moving_the_rest() {
+        let changed = without_pdf_output(b"% x\n\\pdfoutput = 1 % arXiv\n").unwrap();
+        assert_eq!(changed, b"% x\n               % arXiv\n");
+        assert_eq!(without_pdf_output(b"\\pdfoutput"), None);
+        assert_eq!(without_pdf_output(b"\\ifnum\\pdfoutput>0"), None);
+    }
+}

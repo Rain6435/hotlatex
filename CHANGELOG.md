@@ -18,8 +18,19 @@
 - Looks for full LaTeX again when the server can't be reached at first.
 - Needs a browser with WebAssembly SIMD: Chrome 91, Firefox 89, Safari 16.4 or newer. This also holds for the `hlx-wasm` package.
 
+### Command line
+
+- Typesets with full LaTeX without an installed TeX: `--backend wasmtex` runs the same XeTeX as the web editor, inside a sandbox. `hlx watch` repeats only what follows an edit. The TeX files are built separately and named with `--tex-dir` or `HLX_TEX_DIR`; see [`tools/xetex-wasm`](tools/xetex-wasm/README.md).
+- Stops a document that runs in an endless loop, or needs too much memory or disk space, with an error (`--backend wasmtex`).
+- Reads only files in the folder of the main file with `--backend wasmtex`, also when a link leads elsewhere.
+- Contains the crate `option-ext` under the MPL 2.0, for the cache of the full LaTeX engine. All other crates have permissive licenses.
+- `hlx watch` notices edits that were made while the document compiled for the first time.
+- Needs Rust 1.98 to build `hlx`.
+
 ### Engine
 
+- Reports pictures, fonts and colours of the full LaTeX engine that could not be drawn as warnings, also in the web editor.
+- Shows pages with a huge number of small rules or dots after seconds instead of minutes (full LaTeX and TeX backend). A page is cut off after 500,000 items, with a warning.
 - Repeats less work after an edit: unchanged pages are no longer compared, hashed or matched with the source again.
 - Drops cached paragraphs that a long editing session no longer needs.
 - Limits deeply nested math, `@string` values and macros that expand endlessly, with a warning, instead of running out of stack, memory or time.
@@ -37,6 +48,17 @@
 - Reports these and its other warnings in the web page too, where they were never shown.
 - Keeps the frames that `hyperref` draws around links, with their width, colour and dashes. They are not printed.
 - **Rust API:** `LinkAnnotation` has a new field, `border`.
+
+### Known limits
+
+Full LaTeX on the command line (`--backend wasmtex`):
+
+- The TeX files, about 730 MB, are not part of the release and are not downloaded on their own.
+- It is tested on Linux only.
+- An edit that moves all later pages takes longer to settle than in the browser: about 240 ms in an 83-page book, although the edited page is ready after about 11 ms.
+- Biber, MakeIndex, `minted` and LuaLaTeX documents don't work, and some languages are missing, such as Chinese and Arabic.
+- `\today` prints 1 January 2024 unless `SOURCE_DATE_EPOCH` is set, so that results don't depend on the day.
+- A document with errors gives no PDF.
 
 ## v0.2.0
 

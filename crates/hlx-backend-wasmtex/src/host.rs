@@ -1,0 +1,887 @@
+//! What the engines may do outside their memory: the host side of `tools/xetex-wasm/src/host.c`.
+//!
+//! Engines come from the user's TeX files and process untrusted documents, so every address and
+//! length that they pass is checked, and an engine that misbehaves gets an error instead of a panic.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use hlx_backend::CancelToken;
+use wasmtime::{
+    AsContext, AsContextMut, Caller, ExternType, Linker, Memory, Module, ResourceLimiter, Val,
+    ValType,
+};
+
+use crate::bundle::{EntryKind, TexTree};
+use crate::checkpoint::{self, Pass};
+use crate::config::Limits;
+use crate::error::WasmTexError;
+use crate::project::{SharedProject, WORK, common_prefix, in_project, lock, resolve_path};
+
+// Error numbers of Emscripten, which are negated in results of the `hlx` functions.
+const ENOENT: i32 = 44;
+const EBADF: i32 = 8;
+const EINVAL: i32 = 28;
+const ESPIPE: i32 = 70;
+const EPERM: i32 = 63;
+const ENOSYS: i32 = 52;
+const EMFILE: i32 = 33;
+
+/// Longest file name that an engine may ask for.
+const MAX_NAME: usize = 4096;
+/// Open files. XeTeX keeps those of its fonts open.
+const MAX_DESCRIPTORS: usize = 4096;
+/// Parts of one read or write. The C library uses two.
+const MAX_PARTS: i32 = 1024;
+/// Terminal output that is kept for messages, up to twice as much for a while.
+const MAX_TERMINAL: usize = 100_000;
+const MAX_TABLE: usize = 1 << 20;
+/// Time that an engine gets to reach a safe point after its run was cancelled.
+const CANCEL_GRACE: Duration = Duration::from_millis(500);
+
+/// Reason to leave an engine through its host, which unwinds it like an exception.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Signal {
+    /// Left at a safe point, where `hlx_resume` continues.
+    #[error("paused")]
+    Pause,
+    /// Cancelled between two safe points. The engine cannot continue.
+    #[error("aborted")]
+    Abort,
+    #[error("exited with status {0}")]
+    Exit(i32),
+    #[error(transparent)]
+    Fault(#[from] WasmTexError),
+}
+
+type Result<T, E = wasmtime::Error> = std::result::Result<T, E>;
+
+fn fault(error: impl Into<WasmTexError>) -> wasmtime::Error {
+    Signal::Fault(error.into()).into()
+}
+
+pub(crate) fn protocol_error(message: impl Into<String>) -> wasmtime::Error {
+    fault(WasmTexError::Protocol(message.into()))
+}
+
+/// File that a run read, and how far.
+#[derive(Debug, Clone)]
+pub(crate) struct ReadRecord {
+    /// Contents at that time, or `None` if the file did not exist.
+    pub(crate) contents: Option<Arc<[u8]>>,
+    pub(crate) extent: Extent,
+    /// Length of the file, if the run may have used that.
+    pub(crate) length: Option<usize>,
+}
+
+/// The part of a file that a run depends on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Extent {
+    /// Only that it exists. LaTeX opens and closes source files to find that out.
+    Existence,
+    /// The first bytes, which TeX read line by line.
+    Start(usize),
+    Whole,
+}
+
+impl ReadRecord {
+    /// Whether the run would have gone the same way with other contents.
+    pub(crate) fn allows(&self, now: Option<&Arc<[u8]>>) -> bool {
+        /// Bytes that XeTeX looks at to find out the encoding.
+        const SNIFFED: usize = 4;
+        let (then, now) = match (&self.contents, now) {
+            (Some(then), Some(now)) => (then, now),
+            (None, None) => return true,
+            _ => return false,
+        };
+        if Arc::ptr_eq(then, now) {
+            return true;
+        }
+        if self.length.is_some_and(|length| length != now.len()) {
+            return false;
+        }
+        match self.extent {
+            Extent::Existence => true,
+            Extent::Start(end) => {
+                let same = common_prefix(then, now);
+                // An edit right behind a line that was read may still have changed that line.
+                same > end
+                    || (same == end && end > 0 && now.get(end - 1) == Some(&b'\n'))
+                    || (end == 0 && same >= SNIFFED.min(then.len()))
+            }
+            Extent::Whole => then == now,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum Source {
+    /// File that the run wrote, as an index into [`HostState::outputs`].
+    Output(usize),
+    /// Project file. Its new contents show up here after an edit behind the read part.
+    Project,
+    Tree(Arc<[u8]>),
+}
+
+#[derive(Debug, Clone)]
+struct Descriptor {
+    path: Arc<str>,
+    position: usize,
+    source: Source,
+    writable: bool,
+}
+
+/// State of an engine outside its memory.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FileState {
+    descriptors: BTreeMap<i32, Descriptor>,
+    /// Files that were written, as indices into [`HostState::outputs`].
+    written: BTreeMap<String, usize>,
+    /// Project files that were read, or looked for.
+    pub(crate) reads: BTreeMap<String, ReadRecord>,
+}
+
+impl FileState {
+    /// Open source files of the project, with their positions.
+    pub(crate) fn open_sources(&self) -> impl Iterator<Item = (&str, usize)> {
+        self.descriptors.values().filter_map(|file| {
+            let path = in_project(&file.path).filter(|_| is_source(&file.path))?;
+            match self.reads.get(path)?.extent {
+                Extent::Start(end) => Some((path, end)),
+                _ => None,
+            }
+        })
+    }
+}
+
+/// Saved [`FileState`], with the lengths of all outputs.
+#[derive(Debug, Clone)]
+pub(crate) struct SavedFiles {
+    pub(crate) state: FileState,
+    lengths: Vec<usize>,
+}
+
+/// Decides when a run has to end.
+#[derive(Debug)]
+pub(crate) struct Watchdog {
+    cancel: CancelToken,
+    cancelled_at: Option<Instant>,
+    /// When TeX last read a line or finished a page.
+    progress_at: Instant,
+    resumed_at: Instant,
+    /// Time of the run before it was resumed.
+    spent: Duration,
+    stall: Duration,
+    pass: Duration,
+}
+
+impl Watchdog {
+    fn new(limits: &Limits) -> Self {
+        let now = Instant::now();
+        Self {
+            cancel: CancelToken::new(),
+            cancelled_at: None,
+            progress_at: now,
+            resumed_at: now,
+            spent: Duration::ZERO,
+            stall: limits.stall,
+            pass: limits.pass,
+        }
+    }
+
+    pub(crate) fn resume(&mut self, cancel: &CancelToken) {
+        self.cancel = cancel.clone();
+        self.cancelled_at = None;
+        self.resumed_at = Instant::now();
+        self.progress_at = self.resumed_at;
+    }
+
+    pub(crate) fn pause(&mut self) {
+        self.spent += self.resumed_at.elapsed();
+    }
+
+    /// Starts to count anew, because an edit sent the run back.
+    pub(crate) fn restart(&mut self) {
+        self.spent = Duration::ZERO;
+    }
+
+    pub(crate) fn progress(&mut self, now: Instant) {
+        self.progress_at = now;
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
+    }
+
+    fn check(&mut self) -> Result<(), Signal> {
+        let now = Instant::now();
+        if now.duration_since(self.progress_at) > self.stall {
+            return Err(WasmTexError::Stalled.into());
+        }
+        if self.spent + now.duration_since(self.resumed_at) > self.pass {
+            let seconds = self.pass.as_secs();
+            return Err(WasmTexError::TimeLimit { seconds }.into());
+        }
+        if self.is_cancelled()
+            && now.duration_since(*self.cancelled_at.get_or_insert(now)) > CANCEL_GRACE
+        {
+            return Err(Signal::Abort);
+        }
+        Ok(())
+    }
+}
+
+/// Limits the memory of an engine and remembers whether it wanted more.
+#[derive(Debug)]
+pub(crate) struct MemoryLimiter {
+    limit: usize,
+    /// Whether the host grows the memory, which can do without.
+    pub(crate) by_host: bool,
+    pub(crate) denied: bool,
+}
+
+impl ResourceLimiter for MemoryLimiter {
+    fn memory_growing(&mut self, _: usize, desired: usize, _: Option<usize>) -> Result<bool> {
+        let allowed = desired <= self.limit;
+        self.denied |= !allowed && !self.by_host;
+        Ok(allowed)
+    }
+
+    fn table_growing(&mut self, _: usize, desired: usize, _: Option<usize>) -> Result<bool> {
+        Ok(desired <= MAX_TABLE)
+    }
+}
+
+/// Everything about a running engine that is not in its memory.
+pub(crate) struct HostState {
+    arguments: Vec<String>,
+    environment: Vec<String>,
+    /// Seconds since 1970.
+    date: u64,
+    pub(crate) limits: Limits,
+    pub(crate) project: SharedProject,
+    tree: Arc<TexTree>,
+    memory: Option<Memory>,
+    pub(crate) files: FileState,
+    /// Contents of the files that were written. They only grow, so a prefix of them is an earlier
+    /// state.
+    outputs: Vec<Vec<u8>>,
+    output_size: usize,
+    terminal: Vec<u8>,
+    pub(crate) limiter: MemoryLimiter,
+    pub(crate) watchdog: Watchdog,
+    /// Pages and checkpoints of XeTeX.
+    pub(crate) pass: Option<Pass>,
+}
+
+impl HostState {
+    pub(crate) fn new(
+        arguments: Vec<String>,
+        date: u64,
+        limits: Limits,
+        project: SharedProject,
+        tree: Arc<TexTree>,
+        pass: Option<Pass>,
+    ) -> Self {
+        Self {
+            arguments,
+            environment: vec!["TEXMFCNF=/texmf/web2c".to_owned()],
+            date,
+            project,
+            tree,
+            memory: None,
+            files: FileState::default(),
+            outputs: Vec::new(),
+            output_size: 0,
+            terminal: Vec::new(),
+            limiter: MemoryLimiter {
+                limit: limits.memory,
+                by_host: false,
+                denied: false,
+            },
+            watchdog: Watchdog::new(&limits),
+            limits,
+            pass,
+        }
+    }
+
+    /// Called about every [`crate::runtime::TICK`] while the engine runs.
+    pub(crate) fn tick(&mut self) -> Result<()> {
+        self.watchdog.check().map_err(Into::into)
+    }
+
+    /// Contents of a file that this run wrote.
+    pub(crate) fn output(&self, path: &str) -> &[u8] {
+        self.files
+            .written
+            .get(path)
+            .and_then(|index| self.outputs.get(*index))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Project files that this run wrote.
+    pub(crate) fn project_outputs(&self) -> impl Iterator<Item = (&str, &[u8])> {
+        self.files.written.iter().filter_map(|(path, index)| {
+            Some((in_project(path)?, self.outputs.get(*index)?.as_slice()))
+        })
+    }
+
+    /// The last thing that the engine said on the terminal.
+    pub(crate) fn last_words(&self) -> String {
+        let text = String::from_utf8_lossy(&self.terminal);
+        let line = text.lines().rev().find(|line| !line.trim().is_empty());
+        line.unwrap_or("it gave no reason").trim().to_owned()
+    }
+
+    pub(crate) fn save_files(&self) -> SavedFiles {
+        SavedFiles {
+            state: self.files.clone(),
+            lengths: self.outputs.iter().map(Vec::len).collect(),
+        }
+    }
+
+    /// Goes back to a saved state. States that were saved after it become invalid.
+    pub(crate) fn restore_files(&mut self, saved: &SavedFiles) {
+        self.outputs.truncate(saved.lengths.len());
+        for (output, length) in self.outputs.iter_mut().zip(&saved.lengths) {
+            output.truncate(*length);
+        }
+        self.output_size = self.outputs.iter().map(Vec::len).sum();
+        self.files = saved.state.clone();
+    }
+
+    /// Reads a project file for the run and notes that its output depends on it.
+    fn note_read(&mut self, path: &str) -> Result<Option<Arc<[u8]>>> {
+        let contents = lock(&self.project).read(path).map_err(fault)?;
+        self.files
+            .reads
+            .entry(path.to_owned())
+            .or_insert_with(|| ReadRecord {
+                contents: contents.clone(),
+                extent: if is_source(path) {
+                    Extent::Existence
+                } else {
+                    Extent::Whole
+                },
+                length: None,
+            });
+        Ok(contents)
+    }
+
+    fn open(&mut self, name: &str, write: bool, append: bool) -> Result<i32> {
+        let path = resolve_path(name);
+        if self.files.descriptors.len() >= MAX_DESCRIPTORS {
+            return Ok(-EMFILE);
+        }
+        let written = self.files.written.get(&path).copied();
+        let source = match written {
+            Some(index) if !write || append => Source::Output(index),
+            _ if write => {
+                self.outputs.push(Vec::new());
+                let index = self.outputs.len() - 1;
+                self.files.written.insert(path.clone(), index);
+                Source::Output(index)
+            }
+            _ => {
+                let source = match in_project(&path) {
+                    Some(path) => self.note_read(path)?.map(|_| Source::Project),
+                    None => self.tree.read(&path).map_err(fault)?.map(Source::Tree),
+                };
+                match source {
+                    Some(source) => source,
+                    None => return Ok(-ENOENT),
+                }
+            }
+        };
+        let mut fd = 3;
+        for used in self.files.descriptors.keys() {
+            if *used != fd {
+                break;
+            }
+            fd += 1;
+        }
+        self.files.descriptors.insert(
+            fd,
+            Descriptor {
+                path: Arc::from(path),
+                position: 0,
+                source,
+                writable: write,
+            },
+        );
+        Ok(fd)
+    }
+
+    /// Returns 0 for no file, 1 for a file and 2 for a directory, and the size of a file.
+    fn stat(&mut self, name: &str) -> Result<(i32, usize)> {
+        let path = resolve_path(name);
+        if path == WORK {
+            return Ok((2, 1));
+        }
+        if self.files.written.contains_key(&path) {
+            return Ok((1, self.output(&path).len()));
+        }
+        if let Some(path) = in_project(&path) {
+            let Some(contents) = self.note_read(path)? else {
+                return Ok((0, 1));
+            };
+            // TeX also comes here for every file that it opens, without a look at the size.
+            if lock(&self.project).uses_sizes()
+                && let Some(record) = self.files.reads.get_mut(path)
+            {
+                record.length = Some(contents.len());
+            }
+            return Ok((1, contents.len()));
+        }
+        // Files of the tree have no size here, because that would unpack them.
+        Ok(match self.tree.stat(&path) {
+            Some(EntryKind::File) => (1, 1),
+            Some(EntryKind::Directory) => (2, 1),
+            None => (0, 1),
+        })
+    }
+
+    fn with_contents<T>(&self, file: &Descriptor, read: impl FnOnce(&[u8]) -> T) -> Result<T> {
+        Ok(match &file.source {
+            Source::Output(index) => read(self.outputs.get(*index).map_or(&[], Vec::as_slice)),
+            Source::Tree(contents) => read(contents),
+            Source::Project => {
+                let path = in_project(&file.path).unwrap_or_default();
+                let contents = lock(&self.project).read(path).map_err(fault)?;
+                read(contents.as_deref().unwrap_or_default())
+            }
+        })
+    }
+
+    fn size(&self, fd: i32) -> Result<Option<usize>> {
+        match self.files.descriptors.get(&fd) {
+            Some(file) => self.with_contents(file, <[u8]>::len).map(Some),
+            None => Ok((0..3).contains(&fd).then_some(0)),
+        }
+    }
+
+    /// Keeps the end of what the engine says on the terminal.
+    pub(crate) fn print(&mut self, data: &[u8]) {
+        self.terminal
+            .extend_from_slice(&data[data.len().saturating_sub(MAX_TERMINAL)..]);
+        if self.terminal.len() > 2 * MAX_TERMINAL {
+            self.terminal.drain(..self.terminal.len() - MAX_TERMINAL);
+        }
+    }
+
+    fn append(&mut self, fd: i32, data: &[u8]) -> Result<()> {
+        let output = match self.files.descriptors.get_mut(&fd) {
+            Some(file) => match file.source {
+                Source::Output(index) if file.writable => {
+                    self.outputs.get_mut(index).map(|output| (file, output))
+                }
+                _ => None,
+            },
+            None => None,
+        };
+        let Some((file, output)) = output else {
+            self.print(data);
+            return Ok(());
+        };
+        let limit = self.limits.output;
+        self.output_size += data.len();
+        if self.output_size > limit {
+            return Err(fault(WasmTexError::OutputLimit { limit }));
+        }
+        output.extend_from_slice(data);
+        file.position = output.len();
+        Ok(())
+    }
+}
+
+fn is_source(path: &str) -> bool {
+    path.ends_with(".tex") || path.ends_with(".ltx")
+}
+
+fn memory(caller: &mut Caller<'_, HostState>) -> Result<Memory> {
+    if let Some(memory) = caller.data().memory {
+        return Ok(memory);
+    }
+    let memory = caller
+        .get_export("memory")
+        .and_then(wasmtime::Extern::into_memory)
+        .ok_or_else(|| protocol_error("it exports no memory"))?;
+    caller.data_mut().memory = Some(memory);
+    Ok(memory)
+}
+
+/// Returns `length` bytes of an engine's memory.
+pub(crate) fn slice(memory: &[u8], address: u32, length: u32) -> Result<&[u8]> {
+    let start = address as usize;
+    memory
+        .get(start..start.saturating_add(length as usize))
+        .ok_or_else(|| protocol_error("it used an address outside its memory"))
+}
+
+pub(crate) fn slice_mut(memory: &mut [u8], address: u32, length: u32) -> Result<&mut [u8]> {
+    let start = address as usize;
+    memory
+        .get_mut(start..start.saturating_add(length as usize))
+        .ok_or_else(|| protocol_error("it used an address outside its memory"))
+}
+
+/// Reads `count` numbers from an engine's memory.
+pub(crate) fn read_numbers(memory: &[u8], address: u32, count: usize) -> Result<Vec<u32>> {
+    let length = u32::try_from(count * 4).map_err(|_| protocol_error("a list is too long"))?;
+    let bytes = slice(memory, address, length)?;
+    let (numbers, _) = bytes.as_chunks::<4>();
+    Ok(numbers.iter().copied().map(u32::from_le_bytes).collect())
+}
+
+fn write(caller: &mut Caller<'_, HostState>, address: i32, bytes: &[u8]) -> Result<()> {
+    let memory = memory(caller)?;
+    let length = u32::try_from(bytes.len()).map_err(|_| protocol_error("a result is too long"))?;
+    slice_mut(memory.data_mut(caller), address.cast_unsigned(), length)?.copy_from_slice(bytes);
+    Ok(())
+}
+
+fn string(caller: &mut Caller<'_, HostState>, address: i32) -> Result<String> {
+    let memory = memory(caller)?;
+    let bytes = memory
+        .data(&*caller)
+        .get(address.cast_unsigned() as usize..)
+        .ok_or_else(|| protocol_error("it used an address outside its memory"))?;
+    let end = bytes
+        .iter()
+        .take(MAX_NAME)
+        .position(|byte| *byte == 0)
+        .ok_or_else(|| protocol_error("a file name is too long"))?;
+    Ok(String::from_utf8_lossy(&bytes[..end]).into_owned())
+}
+
+/// Reads the (address, length) pairs of a read or write.
+fn parts(caller: &mut Caller<'_, HostState>, list: i32, count: i32) -> Result<Vec<(u32, u32)>> {
+    if !(0..=MAX_PARTS).contains(&count) {
+        return Err(protocol_error("it moves data in too many parts"));
+    }
+    let memory = memory(caller)?;
+    let numbers = read_numbers(
+        memory.data(&*caller),
+        list.cast_unsigned(),
+        count.unsigned_abs() as usize * 2,
+    )?;
+    let (pairs, _) = numbers.as_chunks::<2>();
+    Ok(pairs
+        .iter()
+        .map(|[start, length]| (*start, *length))
+        .collect())
+}
+
+fn fd_read(
+    mut caller: Caller<'_, HostState>,
+    fd: i32,
+    list: i32,
+    count: i32,
+    out: i32,
+) -> Result<i32> {
+    let mut total = 0u32;
+    if let Some(mut file) = caller.data().files.descriptors.get(&fd).cloned() {
+        // The contents are borrowed from the host, so they are taken out before they are copied.
+        let contents: Arc<[u8]>;
+        let output;
+        let whole: &[u8] = match &file.source {
+            Source::Tree(tree) => tree,
+            Source::Project => {
+                let path = in_project(&file.path).unwrap_or_default();
+                let read = lock(&caller.data().project).read(path).map_err(fault)?;
+                contents = read.unwrap_or_else(|| Arc::from([]));
+                &contents
+            }
+            Source::Output(index) => {
+                let parts = parts(&mut caller, list, count)?;
+                let wanted: usize = parts.iter().map(|(_, length)| *length as usize).sum();
+                let written = caller.data().outputs.get(*index);
+                let rest = written.and_then(|bytes| bytes.get(file.position..));
+                let rest = rest.unwrap_or_default();
+                output = rest[..rest.len().min(wanted)].to_vec();
+                &output
+            }
+        };
+        let start = match file.source {
+            Source::Output(_) => 0,
+            _ => file.position,
+        };
+        let mut rest = whole.get(start..).unwrap_or_default();
+        for (address, wanted) in parts(&mut caller, list, count)? {
+            let (part, behind) = rest.split_at(rest.len().min(wanted as usize));
+            write(&mut caller, address.cast_signed(), part)?;
+            rest = behind;
+            file.position += part.len();
+            total += u32::try_from(part.len()).unwrap_or(u32::MAX);
+            if part.len() < wanted as usize {
+                break;
+            }
+        }
+        let position = file.position;
+        if let Some(file) = caller.data_mut().files.descriptors.get_mut(&fd) {
+            file.position = position;
+        }
+    } else if fd != 0 {
+        return Ok(EBADF);
+    }
+    write(&mut caller, out, &total.to_le_bytes())?;
+    Ok(0)
+}
+
+fn fd_write(
+    mut caller: Caller<'_, HostState>,
+    fd: i32,
+    list: i32,
+    count: i32,
+    out: i32,
+) -> Result<i32> {
+    if fd > 2 && !caller.data().files.descriptors.contains_key(&fd) {
+        return Ok(EBADF);
+    }
+    let mut total = 0u32;
+    let memory = memory(&mut caller)?;
+    for (address, length) in parts(&mut caller, list, count)? {
+        let (bytes, state) = memory.data_and_store_mut(&mut caller);
+        state.append(fd, slice(bytes, address, length)?)?;
+        total = total.saturating_add(length);
+    }
+    write(&mut caller, out, &total.to_le_bytes())?;
+    Ok(0)
+}
+
+fn fd_seek(
+    mut caller: Caller<'_, HostState>,
+    fd: i32,
+    offset: i64,
+    whence: i32,
+    out: i32,
+) -> Result<i32> {
+    let state = caller.data();
+    let Some(file) = state.files.descriptors.get(&fd) else {
+        return Ok(if (0..3).contains(&fd) { ESPIPE } else { EBADF });
+    };
+    let base = match whence {
+        0 => 0,
+        1 => file.position,
+        2 => state.with_contents(file, <[u8]>::len)?,
+        _ => return Ok(EINVAL),
+    };
+    let position = i64::try_from(base)
+        .unwrap_or(i64::MAX)
+        .saturating_add(offset)
+        .max(0);
+    if let Some(file) = caller.data_mut().files.descriptors.get_mut(&fd) {
+        file.position = usize::try_from(position).unwrap_or(usize::MAX);
+    }
+    write(&mut caller, out, &position.to_le_bytes())?;
+    Ok(0)
+}
+
+fn fd_close(mut caller: Caller<'_, HostState>, fd: i32) -> i32 {
+    let files = &mut caller.data_mut().files;
+    match files.descriptors.remove(&fd) {
+        Some(file) => {
+            // At position 0, the file was only opened, which does not depend on its contents.
+            if matches!(file.source, Source::Project)
+                && file.position > 0
+                && let Some(record) =
+                    in_project(&file.path).and_then(|path| files.reads.get_mut(path))
+            {
+                record.extent = Extent::Whole;
+            }
+            0
+        }
+        None if (0..3).contains(&fd) => 0,
+        None => EBADF,
+    }
+}
+
+/// Notes how far TeX has read an open file.
+fn position(mut caller: Caller<'_, HostState>, fd: i32, position: i32) {
+    let files = &mut caller.data_mut().files;
+    let Some(file) = files.descriptors.get(&fd) else {
+        return;
+    };
+    if matches!(file.source, Source::Project)
+        && let Some(path) = in_project(&file.path)
+        && let Some(record) = files.reads.get_mut(path)
+    {
+        let end = usize::try_from(position).map_or(Extent::Whole, Extent::Start);
+        record.extent = record.extent.max(end);
+    }
+}
+
+fn string_sizes(
+    caller: &mut Caller<'_, HostState>,
+    strings: &[String],
+    count: i32,
+    size: i32,
+) -> Result<i32> {
+    let total: usize = strings.iter().map(|text| text.len() + 1).sum();
+    for (address, number) in [(count, strings.len()), (size, total)] {
+        let number = u32::try_from(number).unwrap_or(u32::MAX);
+        write(caller, address, &number.to_le_bytes())?;
+    }
+    Ok(0)
+}
+
+fn copy_strings(
+    caller: &mut Caller<'_, HostState>,
+    strings: &[String],
+    list: i32,
+    buffer: i32,
+) -> Result<i32> {
+    let (mut list, mut buffer) = (list, buffer);
+    for text in strings {
+        write(caller, list, &buffer.to_le_bytes())?;
+        let mut bytes = text.clone().into_bytes();
+        bytes.push(0);
+        write(caller, buffer, &bytes)?;
+        list = list.wrapping_add(4);
+        buffer = buffer.wrapping_add(i32::try_from(bytes.len()).unwrap_or(i32::MAX));
+    }
+    Ok(0)
+}
+
+/// Makes the functions that the engines import. Whatever `module` wants besides, such as pipes and
+/// other programs, always fails.
+pub(crate) fn linker(module: &Module) -> Result<Linker<HostState>> {
+    let mut linker = Linker::<HostState>::new(module.engine());
+    linker.allow_shadowing(true);
+    for import in module.imports() {
+        let ExternType::Func(function) = import.ty() else {
+            continue;
+        };
+        let types: Vec<ValType> = function.results().collect();
+        linker.func_new(
+            import.module(),
+            import.name(),
+            function,
+            move |_, _, results| {
+                for (result, kind) in results.iter_mut().zip(&types) {
+                    *result = match kind {
+                        ValType::I32 => Val::I32(-ENOSYS),
+                        ValType::I64 => Val::I64(-i64::from(ENOSYS)),
+                        _ => return Err(protocol_error("it called an unknown function")),
+                    };
+                }
+                Ok(())
+            },
+        )?;
+    }
+    linker.func_wrap(
+        "hlx",
+        "open",
+        |mut caller: Caller<'_, _>, name, write: i32, append: i32| {
+            let name = string(&mut caller, name)?;
+            HostState::open(caller.data_mut(), &name, write != 0, append != 0)
+        },
+    )?;
+    linker.func_wrap("hlx", "stat", |mut caller: Caller<'_, _>, name, out| {
+        let name = string(&mut caller, name)?;
+        let (kind, size) = HostState::stat(caller.data_mut(), &name)?;
+        let size = i32::try_from(size).unwrap_or(i32::MAX);
+        write(&mut caller, out, &size.to_le_bytes())?;
+        Ok(kind)
+    })?;
+    linker.func_wrap("hlx", "fstat", |caller: Caller<'_, HostState>, fd: i32| {
+        let size = caller.data().size(fd)?;
+        Ok(size.map_or(-1, |size| i32::try_from(size).unwrap_or(i32::MAX)))
+    })?;
+    linker.func_wrap("hlx", "unlink", |mut caller: Caller<'_, _>, name| {
+        let path = resolve_path(&string(&mut caller, name)?);
+        let state = HostState::from_caller(&mut caller);
+        // The project's own files stay.
+        Ok(match state.files.written.remove(&path) {
+            Some(_) => 0,
+            None => -EPERM,
+        })
+    })?;
+    linker.func_wrap(
+        "hlx",
+        "watched",
+        |caller: Caller<'_, HostState>, fd: i32| {
+            let file = caller.data().files.descriptors.get(&fd);
+            let watched =
+                |file: &Descriptor| in_project(&file.path).is_some() && is_source(&file.path);
+            i32::from(file.is_some_and(watched))
+        },
+    )?;
+    linker.func_wrap("hlx", "position", position)?;
+    linker.func_wrap("hlx", "safe_point", checkpoint::safe_point)?;
+    // The clock of the runtime ends loops that never get to a safe point.
+    linker.func_wrap("hlx", "tick", || {})?;
+
+    const WASI: &str = "wasi_snapshot_preview1";
+    linker.func_wrap(
+        WASI,
+        "args_sizes_get",
+        |mut caller: Caller<'_, _>, count, size| {
+            let strings = HostState::from_caller(&mut caller).arguments.clone();
+            string_sizes(&mut caller, &strings, count, size)
+        },
+    )?;
+    linker.func_wrap(
+        WASI,
+        "args_get",
+        |mut caller: Caller<'_, _>, list, buffer| {
+            let strings = HostState::from_caller(&mut caller).arguments.clone();
+            copy_strings(&mut caller, &strings, list, buffer)
+        },
+    )?;
+    linker.func_wrap(
+        WASI,
+        "environ_sizes_get",
+        |mut caller: Caller<'_, _>, count, size| {
+            let strings = HostState::from_caller(&mut caller).environment.clone();
+            string_sizes(&mut caller, &strings, count, size)
+        },
+    )?;
+    linker.func_wrap(
+        WASI,
+        "environ_get",
+        |mut caller: Caller<'_, _>, list, buffer| {
+            let strings = HostState::from_caller(&mut caller).environment.clone();
+            copy_strings(&mut caller, &strings, list, buffer)
+        },
+    )?;
+    linker.func_wrap(
+        WASI,
+        "clock_time_get",
+        |mut caller: Caller<'_, HostState>, _clock: i32, _precision: i64, out: i32| {
+            let time = caller.data().date.saturating_mul(1_000_000_000);
+            write(&mut caller, out, &time.to_le_bytes())?;
+            Ok(0i32)
+        },
+    )?;
+    linker.func_wrap(WASI, "fd_read", fd_read)?;
+    linker.func_wrap(WASI, "fd_write", fd_write)?;
+    linker.func_wrap(WASI, "fd_seek", fd_seek)?;
+    linker.func_wrap(WASI, "fd_close", fd_close)?;
+    linker.func_wrap(WASI, "proc_exit", |status: i32| -> Result<()> {
+        Err(Signal::Exit(status).into())
+    })?;
+    linker.func_wrap("env", "emscripten_notify_memory_growth", |_: i32| {})?;
+
+    Ok(linker)
+}
+
+impl HostState {
+    fn from_caller<'a>(caller: &'a mut Caller<'_, Self>) -> &'a mut Self {
+        caller.data_mut()
+    }
+}
+
+/// Memory of an engine that was started.
+pub(crate) fn engine_memory(context: impl AsContext<Data = HostState>) -> Result<Memory> {
+    context
+        .as_context()
+        .data()
+        .memory
+        .ok_or_else(|| protocol_error("it did not start"))
+}
+
+pub(crate) fn set_memory(mut context: impl AsContextMut<Data = HostState>, memory: Memory) {
+    context.as_context_mut().data_mut().memory = Some(memory);
+}

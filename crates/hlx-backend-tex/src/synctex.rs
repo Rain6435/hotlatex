@@ -441,7 +441,7 @@ pub fn correlate_page_with_synctex(
         }
     }
 
-    let nodes = NodesByHeight::new(&sheet.nodes);
+    let mut nodes = NodeTree::new(&sheet.nodes, MAX_SEARCH_STEPS);
     let mut span_occurrences: BTreeMap<SpanId, u32> = BTreeMap::new();
     for item in &mut page.items {
         let anchor = match &item.kind {
@@ -474,51 +474,80 @@ pub fn correlate_page_with_synctex(
     Ok(())
 }
 
-/// Nodes of a sheet by height, to search only around a point.
-struct NodesByHeight<'a> {
-    nodes: &'a [SyncTexNode],
-    /// Height and index of each node.
-    sorted: Vec<(f64, usize)>,
+/// Steps of the search for the nodes of one page, after which the remaining items stay without a
+/// source position. Ordinary pages need less than a hundredth of it.
+const MAX_SEARCH_STEPS: usize = 50_000_000;
+
+/// Point of the page with a node.
+struct NodePoint {
+    position: [f64; 2],
+    /// Index of the node in the sheet.
+    index: usize,
+    /// Coordinate that separates the points before this one in the tree from those after it.
+    axis: usize,
 }
 
-impl<'a> NodesByHeight<'a> {
-    fn new(nodes: &'a [SyncTexNode]) -> Self {
-        let mut sorted: Vec<(f64, usize)> = nodes
-            .iter()
-            .enumerate()
-            .map(|(index, node)| (node.v_pt, index))
-            .collect();
-        sorted.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        Self { nodes, sorted }
+/// Nodes of a sheet as a k-d tree: the middle point of a slice splits the rest in the direction in
+/// which they are spread most. The nodes of a line of text differ in one direction only.
+struct NodeTree<'a> {
+    nodes: &'a [SyncTexNode],
+    points: Vec<NodePoint>,
+    /// Points that the search has looked at.
+    steps: usize,
+    max_steps: usize,
+}
+
+impl<'a> NodeTree<'a> {
+    fn new(nodes: &'a [SyncTexNode], max_steps: usize) -> Self {
+        let mut points: Vec<NodePoint> = Vec::with_capacity(nodes.len());
+        let mut previous: Option<(&SyncTexNode, u8)> = None;
+        for (index, node) in nodes.iter().enumerate() {
+            let specificity = node_specificity(node.kind);
+            // Whatever the search thinks of the node before, it never prefers one that directly
+            // follows at the same place and is not more specific.
+            if let Some((last, most)) = previous
+                && last.h_pt.to_bits() == node.h_pt.to_bits()
+                && last.v_pt.to_bits() == node.v_pt.to_bits()
+                && most >= specificity
+            {
+                continue;
+            }
+            previous = Some((node, specificity));
+            points.push(NodePoint {
+                position: [node.h_pt, node.v_pt],
+                index,
+                axis: 0,
+            });
+        }
+        split(&mut points);
+        Self {
+            nodes,
+            points,
+            steps: 0,
+            max_steps,
+        }
     }
 
     /// Finds the node closest to a point. Of nodes at practically the same distance, the most
     /// specific one counts, and then the first in the sheet.
-    fn nearest(&self, x_pt: f64, y_pt: f64) -> Option<&'a SyncTexNode> {
-        let split = self.sorted.partition_point(|&(v_pt, _)| v_pt < y_pt);
-        let (above, below) = self.sorted.split_at(split);
-        let mut near: Vec<(f64, usize)> = Vec::new();
-        let mut min_dist2 = f64::INFINITY;
-        let mut search = |&(v_pt, index): &(f64, usize)| {
-            let dy2 = (v_pt - y_pt) * (v_pt - y_pt);
-            if dy2 > min_dist2 + NEAR_DIST2 {
-                return false;
-            }
-            if let Some(node) = self.nodes.get(index) {
-                let dx = node.h_pt - x_pt;
-                let dist2 = dx * dx + dy2;
-                if dist2 <= min_dist2 + NEAR_DIST2 {
-                    min_dist2 = min_dist2.min(dist2);
-                    near.push((dist2, index));
-                }
-            }
-            true
+    fn nearest(&mut self, x_pt: f64, y_pt: f64) -> Option<&'a SyncTexNode> {
+        let mut search = Search {
+            target: [x_pt, y_pt],
+            min_dist2: f64::INFINITY,
+            near: None,
+            steps_left: self.max_steps.saturating_sub(self.steps),
         };
-        let _ = below.iter().all(&mut search);
-        let _ = above.iter().rev().all(&mut search);
+        let steps_before = search.steps_left;
+        search.visit(&self.points);
+        search.near = Some(Vec::new());
+        search.visit(&self.points);
+        self.steps += steps_before - search.steps_left;
+        if search.steps_left == 0 {
+            return None;
+        }
 
-        near.retain(|&(dist2, _)| dist2 <= min_dist2 + NEAR_DIST2);
-        near.sort_by_key(|&(_, index)| index);
+        let mut near = search.near.unwrap_or_default();
+        near.sort_unstable_by_key(|&(_, index)| index);
         let mut best: Option<(&SyncTexNode, f64, u8)> = None;
         for (dist2, index) in near {
             let Some(node) = self.nodes.get(index) else {
@@ -537,6 +566,72 @@ impl<'a> NodesByHeight<'a> {
             }
         }
         best.map(|(node, _, _)| node)
+    }
+}
+
+/// Orders `points` as a k-d tree.
+fn split(points: &mut [NodePoint]) {
+    if points.len() < 2 {
+        return;
+    }
+    let extent = |axis: usize| {
+        let positions = points.iter().map(|point| point.position[axis]);
+        let ends = positions.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), at| {
+            (low.min(at), high.max(at))
+        });
+        ends.1 - ends.0
+    };
+    let axis = usize::from(extent(1) > extent(0));
+    let middle = points.len() / 2;
+    points.select_nth_unstable_by(middle, |a, b| a.position[axis].total_cmp(&b.position[axis]));
+    let (before, after) = points.split_at_mut(middle);
+    after[0].axis = axis;
+    split(before);
+    split(&mut after[1..]);
+}
+
+/// Search for the smallest distance to a point and then, with `near`, for all nodes that have
+/// practically that distance.
+struct Search {
+    target: [f64; 2],
+    min_dist2: f64,
+    near: Option<Vec<(f64, usize)>>,
+    steps_left: usize,
+}
+
+impl Search {
+    fn visit(&mut self, points: &[NodePoint]) {
+        let Some(point) = points.get(points.len() / 2) else {
+            return;
+        };
+        if self.steps_left == 0 {
+            return;
+        }
+        self.steps_left -= 1;
+        let [dx, dy] = [0, 1].map(|axis| point.position[axis] - self.target[axis]);
+        let dist2 = dx * dx + dy * dy;
+        match &mut self.near {
+            None if dist2 < self.min_dist2 => self.min_dist2 = dist2,
+            Some(near) if dist2 <= self.min_dist2 + NEAR_DIST2 => near.push((dist2, point.index)),
+            _ => {}
+        }
+
+        let (before, after) = points.split_at(points.len() / 2);
+        let after = &after[1..];
+        let offset = point.position[point.axis] - self.target[point.axis];
+        let (closer, farther) = if offset > 0.0 {
+            (before, after)
+        } else {
+            (after, before)
+        };
+        self.visit(closer);
+        let reach = match self.near {
+            None => self.min_dist2,
+            Some(_) => self.min_dist2 + NEAR_DIST2,
+        };
+        if offset * offset <= reach {
+            self.visit(farther);
+        }
     }
 }
 
@@ -601,7 +696,7 @@ mod tests {
     }
 
     #[test]
-    fn search_by_height_finds_the_same_node_as_a_full_scan() {
+    fn the_search_finds_the_same_node_as_a_full_scan() {
         const KINDS: [SyncTexNodeKind; 7] = [
             SyncTexNodeKind::VBox,
             SyncTexNodeKind::HBox,
@@ -618,7 +713,7 @@ mod tests {
         };
         for _ in 0..200 {
             // Few distinct positions, some of them almost the same, so that ties are common.
-            let nodes: Vec<SyncTexNode> = (0..60)
+            let mut nodes: Vec<SyncTexNode> = (0..60)
                 .map(|line| SyncTexNode {
                     kind: KINDS[random(7) as usize],
                     line,
@@ -631,12 +726,62 @@ mod tests {
                     depth_pt: 0.0,
                 })
                 .collect();
-            let by_height = NodesByHeight::new(&nodes);
+            // Boxes and glue often start where the node before them did.
+            for index in 1..nodes.len() {
+                if random(2) == 0 {
+                    let SyncTexNode { h_pt, v_pt, .. } = nodes[index - 1];
+                    nodes[index] = SyncTexNode {
+                        h_pt,
+                        v_pt,
+                        ..nodes[index]
+                    };
+                }
+            }
+            let mut tree = NodeTree::new(&nodes, usize::MAX);
             for _ in 0..40 {
                 let (x, y) = (f64::from(random(70)), f64::from(random(60)));
-                assert_eq!(by_height.nearest(x, y), nearest_of_all(&nodes, x, y));
+                assert_eq!(tree.nearest(x, y), nearest_of_all(&nodes, x, y));
             }
         }
-        assert_eq!(NodesByHeight::new(&[]).nearest(0.0, 0.0), None);
+        assert_eq!(NodeTree::new(&[], usize::MAX).nearest(0.0, 0.0), None);
+    }
+    fn glue(count: u32, h_pt: impl Fn(u32) -> f64) -> Vec<SyncTexNode> {
+        let node = |line| SyncTexNode {
+            kind: SyncTexNodeKind::Glue,
+            line,
+            h_pt: h_pt(line),
+            v_pt: 100.0,
+            input_tag: 1,
+            column: 0,
+            width_pt: 0.0,
+            height_pt: 0.0,
+            depth_pt: 0.0,
+        };
+        (0..count).map(node).collect()
+    }
+
+    #[test]
+    fn many_nodes_at_one_height_take_few_steps() {
+        let nodes = glue(100_000, |line| f64::from(line) * 0.015);
+        let mut tree = NodeTree::new(&nodes, MAX_SEARCH_STEPS);
+        for line in 0..100_000 {
+            let found = tree.nearest(f64::from(line) * 0.015, 100.0);
+            assert_eq!(found.map(|node| node.line), Some(line));
+        }
+        assert!(tree.steps < 100_000 * 100, "{} steps", tree.steps);
+    }
+
+    #[test]
+    fn a_hopeless_search_ends() {
+        // All nodes have the same distance from the middle, so each search looks at all of them.
+        let mut nodes = glue(1000, |_| 0.0);
+        for (index, node) in (0u32..).zip(&mut nodes) {
+            let angle = f64::from(index) * 0.01;
+            (node.h_pt, node.v_pt) = (10.0 * angle.cos(), 10.0 * angle.sin());
+        }
+        let mut tree = NodeTree::new(&nodes, 10_000);
+        assert!(tree.nearest(0.0, 0.0).is_some());
+        assert!((0..100).any(|_| tree.nearest(0.0, 0.0).is_none()));
+        assert!(tree.steps <= 10_000);
     }
 }

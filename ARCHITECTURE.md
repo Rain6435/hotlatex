@@ -44,6 +44,8 @@ flowchart TD
     Engine --> Backend{"CompilerBackend Trait"}
     Backend --> RustBack["hlx-backend (Pure-Rust comemo)"]
     Backend --> TexBack["hlx-backend-tex (Checkpointed XeTeX)"]
+    Backend --> WasmBack["hlx-backend-wasmtex (XeTeX in Wasmtime)"]
+    WasmBack --> TexBack
     RustBack --> Scene["hlx-scene (PageScene IR + Content Hashes + PageDiff)"]
     TexBack --> Scene
     Scene --> Spatial["hlx-spatial (Per-Page R*-Tree + DirtyRects)"]

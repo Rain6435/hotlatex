@@ -170,4 +170,14 @@ done
 emcc $LINK -sMAXIMUM_MEMORY=512MB "$OBJ"/bibtex/*.o "${libraries[@]:0:2}" -o "$OUT/bibtex.wasm"
 em++ $LINK -sMAXIMUM_MEMORY=2GB "$OBJ"/xetex/*.o "${libraries[@]}" \
     -o "$OUT/xetex.wasm"
+
+# Browsers still differ in which form of exceptions they know, but Wasmtime only takes the final one.
+# `--all-features` would add extensions that it refuses.
+for engine in xetex bibtex; do
+    "$(em-config BINARYEN_ROOT)/bin/wasm-opt" --enable-simd --enable-bulk-memory \
+        --enable-bulk-memory-opt --enable-nontrapping-float-to-int --enable-sign-ext \
+        --enable-mutable-globals --enable-exception-handling --enable-reference-types \
+        --enable-multivalue --translate-to-exnref \
+        "$OUT/$engine.wasm" -o "$OUT/$engine-exnref.wasm"
+done
 ls -l "$OUT"/*.wasm

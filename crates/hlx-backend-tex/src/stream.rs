@@ -4,7 +4,7 @@
 //! [`TexPageStream`]. [`StreamedTexBackend`] turns them into scenes in the same way as
 //! [`crate::CheckpointedTexBackend`], without processes, sockets or a file system.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hlx_backend::{
@@ -39,7 +39,7 @@ pub struct TexPageStream {
 
 #[derive(Debug, Default)]
 struct EventQueue {
-    events: Vec<Event>,
+    events: VecDeque<Event>,
     /// Pages of the engine's current run, including those whose events were taken already.
     page_count: usize,
 }
@@ -61,7 +61,7 @@ impl EventQueue {
         }
         // The checkpoint is older than everything in the queue.
         self.events.clear();
-        self.events.push(Event::Rewind(page_count));
+        self.events.push_back(Event::Rewind(page_count));
     }
 }
 
@@ -75,13 +75,13 @@ impl TexPageStream {
     /// Adds the next page, as the bytes that the engine appended to its XDV and SyncTeX output.
     pub fn push_page(&self, xdv: Vec<u8>, synctex: Vec<u8>) {
         let mut queue = self.queue();
-        queue.events.push(Event::Page { xdv, synctex });
+        queue.events.push_back(Event::Page { xdv, synctex });
         queue.page_count += 1;
     }
 
     /// Notes that the engine saved its state, so that [`Self::rewind`] may return to this point.
     pub fn checkpoint(&self) {
-        self.queue().events.push(Event::Checkpoint);
+        self.queue().events.push_back(Event::Checkpoint);
     }
 
     /// Drops all pages after the first `page_count`, because the engine typesets them again.
@@ -93,7 +93,7 @@ impl TexPageStream {
 
     /// Notes that the engine reached the end of the document or gave up, with its complete log.
     pub fn finish(&self, log: String) {
-        self.queue().events.push(Event::Finished { log });
+        self.queue().events.push_back(Event::Finished { log });
     }
 
     fn queue(&self) -> MutexGuard<'_, EventQueue> {
@@ -186,9 +186,14 @@ impl StreamedTexBackend {
         }
     }
 
-    fn receive_events(&mut self, vfs: &Vfs) -> Result<(), TexBridgeError> {
-        let events = std::mem::take(&mut self.stream.queue().events);
-        for event in events {
+    fn receive_events(&mut self, vfs: &Vfs, cancel: &CancelToken) -> Result<(), TexBridgeError> {
+        loop {
+            // What is left in the queue after this waits for the next call.
+            cancel.check().map_err(|_| TexBridgeError::Cancelled)?;
+            let event = self.stream.queue().events.pop_front();
+            let Some(event) = event else {
+                return Ok(());
+            };
             match event {
                 Event::Page { xdv, synctex } => self.receive_page(&xdv, &synctex, vfs)?,
                 Event::Checkpoint => {
@@ -206,7 +211,6 @@ impl StreamedTexBackend {
                 }
             }
         }
-        Ok(())
     }
 
     fn receive_page(
@@ -266,7 +270,7 @@ impl StreamedTexBackend {
         cancel.check().map_err(|_| TexBridgeError::Cancelled)?;
         let root_file = self.root_file.ok_or(TexBridgeError::RootNotOpened)?;
         self.spans.ensure_indexed(root_file, vfs)?;
-        self.receive_events(vfs)?;
+        self.receive_events(vfs, cancel)?;
 
         let mut pages = self.pages.clone();
         let wanted = viewport_page.map_or(usize::MAX, |page| page as usize + 1);

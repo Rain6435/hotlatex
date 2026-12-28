@@ -2,11 +2,11 @@ use std::ops::Range;
 use std::path::Path;
 use std::time::Instant;
 
-use hlx_engine::{CompactionPolicy, DocumentMetadata, EngineError, ExportConfig, HotLatexEngine};
+use hlx_engine::{CompactionPolicy, DocumentMetadata, EngineError, ExportConfig};
 use hlx_pdf_inc::PdfError;
 use hlx_span::LineIndex;
 
-use crate::cli::{BackendArg, ProfileArg, build_engine_config, default_output_path};
+use crate::cli::{BackendArgs, ProfileArg, default_output_path, new_engine};
 use crate::diagnostics::print_diagnostics;
 use crate::error::CliError;
 use crate::project::{ProjectWorkspace, deterministic_doc_seed};
@@ -15,16 +15,13 @@ use crate::watch::write_file_atomic;
 pub(crate) fn run_compile(
     input: &Path,
     output: Option<&Path>,
-    backend: BackendArg,
-    xetex_bin: Option<&Path>,
+    backend: &BackendArgs,
 ) -> Result<(), CliError> {
     let start = Instant::now();
     let output_path = output.map_or_else(|| default_output_path(input), Path::to_path_buf);
     let seed = deterministic_doc_seed(input);
-    let config = build_engine_config(backend, xetex_bin, CompactionPolicy::default(), Some(seed));
-
-    let mut engine = HotLatexEngine::new(config)?;
-    let workspace = ProjectWorkspace::load_into(input, &mut engine)?;
+    let mut engine = new_engine(backend, CompactionPolicy::default(), Some(seed))?;
+    let workspace = ProjectWorkspace::load_into(input, &mut engine, backend.backend)?;
     let root_vpath = workspace.root_vpath().to_owned();
     let init = engine.open_root(&root_vpath)?;
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -64,15 +61,12 @@ pub(crate) fn run_export(
     author: Option<String>,
     subject: Option<String>,
     lang: String,
-    backend: BackendArg,
-    xetex_bin: Option<&Path>,
+    backend: &BackendArgs,
 ) -> Result<(), CliError> {
     let start = Instant::now();
     let seed = deterministic_doc_seed(input);
-    let config = build_engine_config(backend, xetex_bin, CompactionPolicy::default(), Some(seed));
-
-    let mut engine = HotLatexEngine::new(config)?;
-    let workspace = ProjectWorkspace::load_into(input, &mut engine)?;
+    let mut engine = new_engine(backend, CompactionPolicy::default(), Some(seed))?;
+    let workspace = ProjectWorkspace::load_into(input, &mut engine, backend.backend)?;
     let root_vpath = workspace.root_vpath().to_owned();
     let init = engine.open_root(&root_vpath)?;
 
@@ -124,8 +118,7 @@ pub(crate) fn run_export(
 pub(crate) fn run_bench(
     input: &Path,
     iterations: usize,
-    backend: BackendArg,
-    xetex_bin: Option<&Path>,
+    backend: &BackendArgs,
 ) -> Result<(), CliError> {
     if iterations == 0 {
         return Err(CliError::InvalidArgument {
@@ -147,10 +140,9 @@ pub(crate) fn run_bench(
     let mut page_count = 0u32;
 
     for _ in 0..cold_runs {
-        let cfg = build_engine_config(backend, xetex_bin, no_compaction, Some(seed));
         let t0 = Instant::now();
-        let mut engine = HotLatexEngine::new(cfg)?;
-        let workspace = ProjectWorkspace::load_into(input, &mut engine)?;
+        let mut engine = new_engine(backend, no_compaction, Some(seed))?;
+        let workspace = ProjectWorkspace::load_into(input, &mut engine, backend.backend)?;
         let root_vpath = workspace.root_vpath().to_owned();
         let init = engine.open_root(&root_vpath)?;
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;

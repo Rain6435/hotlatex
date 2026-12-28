@@ -1,8 +1,8 @@
-# XeTeX for the browser
+# XeTeX in WebAssembly
 
 These scripts compile XeTeX and BibTeX to WebAssembly and pack TeX Live, so that the web app can
 typeset with full LaTeX in the page. Everything runs in the visitor's browser, and the result is a
-folder of static files, which any web server can host.
+folder of static files, which any web server can host. The command line tool can use the same folder.
 
 ## Build
 
@@ -21,7 +21,7 @@ apt-get install lmodern cm-super tex-gyre fonts-texgyre texlive-xetex texlive-la
     texlive-lang-european texlive-lang-french texlive-lang-german texlive-lang-spanish
 
 site=/tmp/xetex-wasm/site
-OUT=$site ./build-engine.sh           # xetex.wasm and bibtex.wasm
+OUT=$site ./build-engine.sh           # xetex*.wasm and bibtex*.wasm
 python3 pack.py $site                 # index.json, blobs/ and licenses/
 (cd ../../web && npm ci)              # build-format.ts uses modules of the web app
 node build-format.ts $site            # pdflatex.fmt.gz and xelatex.fmt.gz
@@ -42,6 +42,14 @@ ln -s /tmp/xetex-wasm/site web/public/tex
 To host them elsewhere, set `VITE_TEX_URL` when the web app is built. That server has to allow
 requests from other origins. Files in `blobs/` never change under the same name, so they can be
 cached forever. The folder `generated/` is not needed.
+
+The command line tool typesets with the same files, without an installed TeX. It reads them from
+the folder in `--tex-dir` or the environment variable `HLX_TEX_DIR`, and uses the engines that end
+in `-exnref.wasm`:
+
+```bash
+HLX_TEX_DIR=/tmp/xetex-wasm/site hlx compile --backend wasmtex main.tex
+```
 
 | Part | Size | Downloaded |
 | --- | --- | --- |

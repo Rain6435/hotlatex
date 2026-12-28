@@ -19,7 +19,7 @@ use hlx_spatial::{
     DocumentSpatialIndex, ForwardLookupOptions, MatchConfidence, PdfLocation, SourceHit,
     compute_dirty_rects,
 };
-use hlx_vfs::{EditSummary, FileId, Vfs};
+use hlx_vfs::{EditSummary, FileId, FileProvider, Vfs};
 
 use crate::clock::Clock;
 use crate::config::{BackendKind, EngineConfig};
@@ -180,6 +180,13 @@ impl HotLatexEngine {
         }
 
         Ok(file_id)
+    }
+
+    /// Reads project files that are not mounted from `provider`, when the backend asks for them.
+    ///
+    /// Call this before [`Self::open_root`]. A file that changes later has to be mounted.
+    pub fn set_file_provider(&mut self, provider: Arc<dyn FileProvider>) {
+        self.vfs.set_file_provider(provider);
     }
 
     /// Registers raw OpenType/TrueType font bytes keyed by their [`ContentHash`] for PDF embedding.

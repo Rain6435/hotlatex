@@ -1,0 +1,724 @@
+//! Compiles real documents with the engines and packages that `tools/xetex-wasm` builds.
+//!
+//! `HLX_TEX_DIR=/path/to/site cargo test --release -p hlx-backend-wasmtex -- --ignored --nocapture`
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use hlx_backend::{BackendError, CancelToken, CompileOutput, CompilerBackend, Severity};
+use hlx_backend_wasmtex::{
+    BundleSource, DirectoryBundle, ModuleCache, WasmTexBackend, WasmTexConfig, WasmTexError,
+};
+use hlx_scene::SceneHash;
+use hlx_vfs::Vfs;
+
+fn tex_dir() -> PathBuf {
+    let directory = std::env::var_os("HLX_TEX_DIR");
+    PathBuf::from(directory.expect("HLX_TEX_DIR must name the files built by tools/xetex-wasm"))
+}
+
+fn config() -> WasmTexConfig {
+    let mut config = WasmTexConfig::new(tex_dir());
+    config.module_cache = ModuleCache::Directory(std::env::temp_dir().join("hlx-wasmtex-tests"));
+    config
+}
+
+/// Paths and contents.
+type Files = Vec<(String, Vec<u8>)>;
+
+struct Document {
+    vfs: Vfs,
+    backend: WasmTexBackend,
+}
+
+impl Document {
+    fn new(files: Files, config: WasmTexConfig) -> Self {
+        let mut vfs = Vfs::new();
+        for (path, bytes) in files {
+            vfs.mount_file(&path, bytes).unwrap();
+        }
+        Self::open(vfs, config)
+    }
+
+    fn open(vfs: Vfs, config: WasmTexConfig) -> Self {
+        let root = vfs.file_id("main.tex").unwrap().unwrap();
+        let mut backend = WasmTexBackend::new(config).unwrap();
+        backend.open_root(root, &vfs).unwrap();
+        Self { vfs, backend }
+    }
+
+    fn text(source: &str) -> Self {
+        let main = ("main.tex".to_owned(), source.as_bytes().to_vec());
+        Self::new(vec![main], config())
+    }
+
+    fn corpus(project: &str) -> Self {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus");
+        Self::new(read_tree(&root.join(project)), config())
+    }
+
+    fn converge(&mut self) -> CompileOutput {
+        let cancel = CancelToken::new();
+        self.backend
+            .converge_background(&self.vfs, &cancel)
+            .unwrap()
+    }
+
+    fn viewport(&mut self, page: u32) -> CompileOutput {
+        let cancel = CancelToken::new();
+        self.backend
+            .compile_viewport(&self.vfs, page, &cancel)
+            .unwrap()
+    }
+
+    /// Replaces the first `old` in a file.
+    fn replace(&mut self, path: &str, old: &str, new: &str) {
+        let file = self.vfs.file_id(path).unwrap().unwrap();
+        let source = self.vfs.read_bytes(file).unwrap();
+        let start = std::str::from_utf8(&source).unwrap().find(old);
+        let start = start.unwrap_or_else(|| panic!("no `{old}` in {path}"));
+        self.replace_at(path, start, old, new);
+    }
+
+    fn replace_at(&mut self, path: &str, start: usize, old: &str, new: &str) {
+        let file = self.vfs.file_id(path).unwrap().unwrap();
+        let summary = self.vfs.apply_edit(file, start..start + old.len(), new);
+        self.backend.notify_edit(&summary.unwrap(), &self.vfs);
+    }
+
+    fn mount(&mut self, path: &str, contents: &str) {
+        let file = self.vfs.mount_file(path, contents.as_bytes().to_vec());
+        self.backend.notify_vfs_change(&[file.unwrap()], &self.vfs);
+    }
+
+    /// Compares the current pages with those of a backend that knows nothing about earlier edits.
+    fn assert_like_new(&mut self, what: &str) -> CompileOutput {
+        let edited = self.converge();
+        assert!(edited.converged, "{what}: {:?}", errors(&edited));
+        let fresh = Self::open(self.vfs.clone(), config()).converge();
+        let pairs = hashes(&edited).into_iter().zip(hashes(&fresh));
+        let different: Vec<usize> = pairs
+            .enumerate()
+            .filter_map(|(page, (edited, fresh))| (edited != fresh).then_some(page + 1))
+            .collect();
+        assert_eq!(edited.pages.len(), fresh.pages.len(), "{what}");
+        assert_eq!(different, [0; 0], "{what}: pages differ");
+        edited
+    }
+}
+
+fn hashes(output: &CompileOutput) -> Vec<SceneHash> {
+    output.pages.iter().map(|page| page.pdf_hash).collect()
+}
+
+fn errors(output: &CompileOutput) -> Vec<String> {
+    let errors = output.diagnostics.iter();
+    errors
+        .filter(|diagnostic| diagnostic.severity == Severity::Error)
+        .map(|diagnostic| diagnostic.message.clone())
+        .collect()
+}
+
+fn messages(output: &CompileOutput) -> String {
+    let messages = output.diagnostics.iter();
+    messages
+        .map(|found| format!("{}\n", found.message))
+        .collect()
+}
+
+/// Returns every file below `directory`, with its relative path.
+fn read_tree(directory: &Path) -> Files {
+    let mut files = Vec::new();
+    let mut waiting = vec![directory.to_path_buf()];
+    while let Some(next) = waiting.pop() {
+        for entry in std::fs::read_dir(next).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                waiting.push(path);
+            } else {
+                let name = path.strip_prefix(directory).unwrap().to_str().unwrap();
+                files.push((name.replace('\\', "/"), std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    files
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn the_corpus_compiles() {
+    for (project, pages) in [
+        ("ieee_twocolumn", 2..=4),
+        ("thesis_multifile", 50..=70),
+        ("accessible_report", 2..=5),
+        ("tikz_slides", 3..=3),
+    ] {
+        let mut document = Document::corpus(project);
+        let output = document.converge();
+        // This one uses a command that only the built-in backend knows.
+        let expected: &[&str] = match project {
+            "accessible_report" => &["Undefined control sequence."],
+            _ => &[],
+        };
+        assert_eq!(errors(&output), expected, "{project}");
+        assert_eq!(output.converged, expected.is_empty(), "{project}");
+        assert!(!messages(&output).contains("undefined"), "{project}");
+        let count = output.pages.len();
+        println!("{project}: {count} pages, {} passes", output.metrics.passes);
+        assert!(pages.contains(&count), "{project} has {count} pages");
+        assert!(!document.backend.has_pending_work());
+        // Nothing changed, so there is nothing to typeset.
+        assert_eq!(document.converge().updated_pages, [0; 0]);
+    }
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn edits_give_the_same_pages_as_a_new_compilation() {
+    let mut document = Document::corpus("thesis_multifile");
+    let original = hashes(&document.converge());
+
+    let edit = ("Relative positions solve", "Relative places solve");
+    document.replace("chapters/ch3.tex", edit.0, edit.1);
+    let output = document.assert_like_new("edit of an included file");
+    let updated = output.updated_pages.len();
+    println!(
+        "edit of chapter 3 changed {updated} of {} pages",
+        original.len()
+    );
+    assert!((1..10).contains(&updated));
+    document.replace("chapters/ch3.tex", edit.1, edit.0);
+    assert_eq!(hashes(&document.converge()), original, "undo");
+
+    let edit = ("\\begin{document}", "\\linespread{1.1}\n\\begin{document}");
+    document.replace("main.tex", edit.0, edit.1);
+    document.assert_like_new("edit of the preamble");
+    document.replace("main.tex", edit.1, edit.0);
+    assert_eq!(
+        hashes(&document.converge()),
+        original,
+        "undo in the preamble"
+    );
+
+    // The new section moves the numbers in the table of contents, and references to them.
+    let edit = (
+        "\\subsection{Error Tolerance}",
+        "\\subsection{New}\\newpage Text.\n\\subsection{Error Tolerance}",
+    );
+    document.replace("chapters/ch2.tex", edit.0, edit.1);
+    let output = document.assert_like_new("new section");
+    assert!(output.updated_pages[0] < 3, "the table of contents changed");
+    document.replace("chapters/ch2.tex", edit.1, edit.0);
+    assert_eq!(hashes(&document.converge()), original, "undo of a section");
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn a_label_changes_pages_before_it() {
+    let mut document = Document::text(
+        "\\documentclass{article}\n\\begin{document}\nSee section~\\ref{end}.\n\\newpage\n\
+         Middle.\n\\newpage\n\\section{Last}\\label{end}\nEnd.\n\\end{document}\n",
+    );
+    let original = hashes(&document.converge());
+    document.replace("main.tex", "Middle.", "\\section{First}");
+    let output = document.assert_like_new("new number");
+    assert_eq!(output.updated_pages, [0, 1, 2]);
+    document.replace("main.tex", "\\section{First}", "Middle.");
+    assert_eq!(hashes(&document.converge()), original);
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn the_viewport_comes_before_the_rest() {
+    let mut document = Document::corpus("thesis_multifile");
+    let first = document.viewport(2);
+    assert_eq!(first.pages.len(), 3);
+    assert!(!first.converged && document.backend.has_pending_work());
+    // Edits before, in and behind the part that is typeset already.
+    document.replace("chapters/ch5.tex", "The ", "Every ");
+    document.replace("chapters/ch1.tex", "The ", "Every ");
+    assert_eq!(document.viewport(0).pages.len(), 1);
+    document.replace("chapters/ch1.tex", "Every ", "Each ");
+    document.assert_like_new("several edits at once");
+    // The document has no such page.
+    let last = document.converge().pages.len();
+    document.replace("chapters/ch5.tex", "Every ", "Each ");
+    assert_eq!(document.viewport(1000).pages.len(), last);
+    document.assert_like_new("viewport behind the end");
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn bibtex_follows_citations_and_databases() {
+    let mut document = Document::text(
+        "\\documentclass{article}\n\\begin{document}\nOne \\cite{one}.\n\
+         \\bibliographystyle{plain}\\bibliography{refs}\n\\end{document}\n",
+    );
+    let output = document.converge();
+    assert!(messages(&output).contains("I couldn't open database file refs.bib"));
+
+    let entry = |key, title| format!("@misc{{{key}, author={{A. Author}}, title={{{title}}}}}\n");
+    let both = entry("one", "First") + &entry("two", "Second");
+    document.mount("refs.bib", &both);
+    let output = document.assert_like_new("new database");
+    assert!(!messages(&output).contains("undefined"));
+    let original = hashes(&output);
+
+    document.replace("main.tex", "\\cite{one}", "\\cite{one,two}");
+    let output = document.assert_like_new("new citation");
+    assert!(!messages(&output).contains("undefined"));
+    document.mount("refs.bib", &both.replace("Second", "Other"));
+    let updated = document.assert_like_new("changed database").updated_pages;
+    assert_eq!(updated, [0]);
+    document.replace("main.tex", "\\cite{one,two}", "\\cite{one}");
+    assert_eq!(hashes(&document.converge()), original);
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn a_supplied_bibliography_stays_without_its_database() {
+    let main = "\\documentclass{article}\n\\begin{document}\nOne \\cite{one}.\n\
+                \\bibliographystyle{plain}\\bibliography{refs}\n\\end{document}\n";
+    let bbl = "\\begin{thebibliography}{1}\n\\bibitem{one} Supplied.\n\\end{thebibliography}\n";
+    let files = [("main.tex", main), ("main.bbl", bbl)];
+    let files = files.map(|(path, text)| (path.to_owned(), text.as_bytes().to_vec()));
+    let output = Document::new(files.to_vec(), config()).converge();
+    assert!(
+        !messages(&output).contains("undefined"),
+        "{}",
+        messages(&output)
+    );
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn files_that_the_document_writes_can_be_read_back() {
+    let mut document = Document::text(
+        "\\begin{filecontents}{part.tex}\nWritten by the document.\\newpage Two.\n\
+         \\end{filecontents}\n\\documentclass{article}\n\\begin{document}\n\\input{part}\n\
+         \\end{document}\n",
+    );
+    assert_eq!(document.converge().pages.len(), 2);
+    document.replace("main.tex", "Two.", "Two.\\newpage Three.");
+    assert_eq!(document.assert_like_new("written file").pages.len(), 3);
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn files_that_an_included_file_contains_are_written_again() {
+    let mut document = Document::text(
+        "\\documentclass{article}\n\\begin{document}\n\\input{outer}\\input{inner}\n\
+         \\end{document}\n",
+    );
+    let outer = "\\begin{filecontents}{inner.tex}\nOne.\n\\end{filecontents}\n";
+    document.mount("outer.tex", outer);
+    assert_eq!(document.converge().pages.len(), 1);
+    document.replace("outer.tex", "One.", "One.\\newpage Two.");
+    assert_eq!(document.assert_like_new("contained file").pages.len(), 2);
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn opentype_fonts_get_xelatex() {
+    for loads in [
+        "\\usepackage{fontspec}\\setmainfont{TeX Gyre Pagella}",
+        // The source itself does not say that it needs XeLaTeX.
+        "\\usepackage{mystyle}",
+    ] {
+        let source = format!(
+            "\\documentclass{{article}}\n{loads}\n\\begin{{document}}\nGrüße Ελλάδα\n\\end{{document}}\n"
+        );
+        let mut document = Document::text(&source);
+        document.mount("mystyle.sty", "\\RequirePackage{fontspec}\n");
+        let output = document.converge();
+        assert_eq!(errors(&output), [""; 0], "{loads}");
+        assert!(output.converged && output.pages.len() == 1);
+    }
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn untrusted_documents_are_contained() {
+    let document = |body: &str| {
+        let source = format!(
+            "\\documentclass{{article}}\n\\begin{{document}}\nStart.\n{body}\n\\end{{document}}\n"
+        );
+        let mut config = config();
+        config.limits.stall = Duration::from_secs(2);
+        config.limits.pages = 50;
+        config.limits.output = 4 << 20;
+        Document::new(vec![("main.tex".to_owned(), source.into_bytes())], config)
+    };
+    let failure = |body: &str| {
+        let mut document = document(body);
+        let start = Instant::now();
+        let output = document
+            .backend
+            .converge_background(&document.vfs, &CancelToken::new());
+        assert!(start.elapsed() < Duration::from_secs(20), "{body}");
+        match output {
+            Ok(output) => errors(&output).join("\n"),
+            Err(error) => error.to_string(),
+        }
+    };
+    for (body, expected) in [
+        // Loops without output, in the expansion of macros and in commands.
+        ("\\def\\x{\\x}\\x", "endless loop"),
+        ("\\def\\x{\\relax\\x}\\x", "endless loop"),
+        ("\\loop\\iftrue\\repeat", "endless loop"),
+        // Endless output.
+        ("\\loop x\\newpage\\iftrue\\repeat", "more than 50 pages"),
+        (
+            "\\newwrite\\w\\immediate\\openout\\w=big.txt \
+          \\loop\\immediate\\write\\w{xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx}\\iftrue\\repeat",
+            "more output than allowed",
+        ),
+        // Endless memory, which TeX limits itself.
+        ("\\def\\x{\\x x}\\x", "TeX capacity exceeded"),
+        ("\\def\\x{\\hbox\\bgroup\\x}\\x", "TeX capacity exceeded"),
+        ("\\input{missing}", "`missing.tex' not found"),
+        ("\\includegraphics{missing}", "Undefined control sequence"),
+    ] {
+        let found = failure(body);
+        assert!(found.contains(expected), "{body}: {found}");
+    }
+
+    // Files outside the project do not exist, and there are no other programs.
+    let probe = "\\newread\\r\\openin\\r=/etc/passwd \\ifeof\\r\\else\\newpage\\fi\n\
+                 \\openin\\r=../../etc/passwd \\ifeof\\r\\else\\newpage\\fi\n\
+                 \\immediate\\write18{echo text > shell.tex}\n\
+                 \\IfFileExists{shell.tex}{\\newpage}{}Only page.";
+    let output = document(probe).converge();
+    assert_eq!((output.pages.len(), errors(&output)), (1, vec![]));
+
+    // The document recovers from a failure.
+    let mut document = document("Text.\\relax");
+    let original = hashes(&document.converge());
+    document.replace("main.tex", "\\relax", "\\def\\x{\\x}\\x");
+    let output = document.converge();
+    assert!(
+        errors(&output)[0].contains("endless loop"),
+        "{:?}",
+        errors(&output)
+    );
+    assert_eq!(output.pages.len(), 1, "the last pages stay");
+    document.replace("main.tex", "\\def\\x{\\x}\\x", "\\relax");
+    assert_eq!(hashes(&document.converge()), original);
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn deep_recursion_is_an_error() {
+    let mut nested = String::from("\\documentclass{article}\n\\begin{document}\n\\newcount\\n\n");
+    nested.push_str("\\n=0");
+    nested.push_str(&"\\ifnum0=0".repeat(20_000));
+    nested.push_str("\\relax\n\\end{document}\n");
+    let mut document = Document::text(&nested);
+    let vfs = document.vfs.clone();
+    let result = document
+        .backend
+        .converge_background(&vfs, &CancelToken::new());
+    let message = result.unwrap_err().to_string();
+    assert!(message.contains("TeX capacity exceeded"), "{message}");
+    // The backend is as good as new.
+    document.replace("main.tex", &"\\ifnum0=0".repeat(20_000), "1 Text.");
+    let output = document.assert_like_new("shorter document");
+    assert_eq!((output.pages.len(), errors(&output)), (1, vec![]));
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn a_document_recovers_after_it_broke_off() {
+    let body = "\\section{One}\\label{one}\\newpage\n\\section{Two} See \\ref{one}.";
+    let source = |body: &str| {
+        format!("\\documentclass{{article}}\n\\begin{{document}}\n{body}\n\\end{{document}}\n")
+    };
+    let mut document = Document::text(&source(body));
+    let original = hashes(&document.converge());
+    for broken in [
+        // The file ends in the middle of an argument, on the second page and before the first.
+        ("Two}", "Two"),
+        ("\\section{One}", "\\csname "),
+        ("\\documentclass", "\\documentclas"),
+    ] {
+        document.replace("main.tex", broken.0, broken.1);
+        let vfs = document.vfs.clone();
+        let result = document
+            .backend
+            .converge_background(&vfs, &CancelToken::new());
+        assert!(result.map_or(true, |output| !errors(&output).is_empty()));
+        document.replace("main.tex", broken.1, broken.0);
+        assert_eq!(hashes(&document.converge()), original, "{broken:?}");
+    }
+
+    // The first run ever breaks off.
+    let mut document = Document::text(&source("\\section{A}\\textbf{"));
+    let vfs = document.vfs.clone();
+    let _ = document
+        .backend
+        .converge_background(&vfs, &CancelToken::new());
+    document.replace("main.tex", "\\textbf{", "\\textbf{B}");
+    document.assert_like_new("after a first run that broke off");
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn millions_of_items_on_a_page_take_seconds() {
+    let mut document = Document::text(
+        "\\documentclass{article}\n\\begin{document}\n\\shipout\\hbox{\\xleaders\\hbox to 1000sp\
+         {\\vrule width 1sp height 1pt\\hss}\\hskip 5000pt}\n\\end{document}\n",
+    );
+    let start = Instant::now();
+    let output = document.converge();
+    let elapsed = start.elapsed();
+    println!("{} items in {elapsed:.1?}", output.pages[0].items.len());
+    assert!(output.pages[0].items.len() > 300_000);
+    assert!(elapsed < Duration::from_secs(30), "{elapsed:?}");
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn sizes_of_files_are_current() {
+    let mut document = Document::text(
+        "\\documentclass{article}\n\\begin{document}\nSize: \\filesize{part.tex}\n\
+         \\end{document}\n",
+    );
+    document.mount("part.tex", "short");
+    let original = hashes(&document.converge());
+    document.replace("part.tex", "short", "much longer");
+    let output = document.assert_like_new("another size");
+    assert_ne!(hashes(&output), original);
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn cancelling_returns_soon_and_loses_nothing() {
+    let mut document = Document::corpus("thesis_multifile");
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let vfs = document.vfs.clone();
+    let result = document.backend.converge_background(&vfs, &cancel);
+    assert!(matches!(result, Err(BackendError::Cancelled)));
+
+    for delay in [30, 150, 400] {
+        let cancel = CancelToken::new();
+        let remote = cancel.clone();
+        let timer = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(delay));
+            remote.cancel();
+            Instant::now()
+        });
+        let result = document.backend.converge_background(&vfs, &cancel);
+        let end = Instant::now();
+        let waited = end.saturating_duration_since(timer.join().unwrap());
+        println!(
+            "cancelled after {delay} ms: {}, returned after {waited:?}",
+            result.is_err()
+        );
+        assert!(waited < Duration::from_millis(700));
+    }
+    document.assert_like_new("cancelled compilation");
+
+    // This one never gets to a safe point.
+    let mut endless = Document::text(
+        "\\documentclass{article}\n\\begin{document}\n\\def\\x{\\x}\\x\n\\end{document}\n",
+    );
+    let cancel = CancelToken::new();
+    let remote = cancel.clone();
+    let timer = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(1500));
+        remote.cancel();
+    });
+    let start = Instant::now();
+    let vfs = endless.vfs.clone();
+    let result = endless.backend.converge_background(&vfs, &cancel);
+    assert!(matches!(result, Err(BackendError::Cancelled)));
+    assert!(start.elapsed() < Duration::from_secs(4));
+    timer.join().unwrap();
+}
+
+/// Bundle in which one kind of file is damaged.
+struct Damaged {
+    files: DirectoryBundle,
+    prefix: &'static str,
+    damage: fn(&mut Vec<u8>),
+}
+
+impl BundleSource for Damaged {
+    fn read(&self, name: &str) -> Result<Option<Vec<u8>>, WasmTexError> {
+        let mut bytes = self.files.read(name)?;
+        if let Some(bytes) = bytes.as_mut().filter(|_| name.starts_with(self.prefix)) {
+            (self.damage)(bytes);
+        }
+        Ok(bytes)
+    }
+
+    fn location(&self) -> String {
+        self.files.location()
+    }
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn damaged_files_are_reported() {
+    let cut: fn(&mut Vec<u8>) = |bytes| bytes.truncate(bytes.len() / 2);
+    let flip: fn(&mut Vec<u8>) = |bytes| {
+        let middle = bytes.len() / 2;
+        bytes[middle] ^= 0x55;
+    };
+    for damage in [cut, flip] {
+        for prefix in ["blobs/", "pdflatex", "index", "xetex"] {
+            let files = DirectoryBundle::new(tex_dir());
+            let bundle = Damaged {
+                files,
+                prefix,
+                damage,
+            };
+            let mut damaged = WasmTexConfig::with_bundle(Arc::new(bundle));
+            damaged.module_cache = config().module_cache;
+            let error = WasmTexBackend::new(damaged).map(|mut backend| {
+                let mut vfs = Vfs::new();
+                let source = "\\documentclass{article}\n\\begin{document}x\\end{document}\n";
+                let root = vfs.mount_file("main.tex", source.as_bytes().to_vec());
+                backend.open_root(root.unwrap(), &vfs).unwrap();
+                let result = backend.converge_background(&vfs, &CancelToken::new());
+                result.map(|output| errors(&output).join("\n"))
+            });
+            let message = match error {
+                Err(error) => error.to_string(),
+                Ok(Err(error)) => error.to_string(),
+                Ok(Ok(messages)) => messages,
+            };
+            println!("{prefix}: {message}");
+            // A changed byte in the index or in the machine code may do no harm here.
+            if ["blobs/", "pdflatex"].contains(&prefix) {
+                assert!(message.contains("is damaged"), "{prefix}: {message}");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn two_compilations_are_the_same() {
+    let source = "\\documentclass{article}\n\\begin{document}\n\\today\\ \\number\\time\\ \
+                  \\the\\year\n\\end{document}\n";
+    let first = Document::text(source).converge();
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(hashes(&first), hashes(&Document::text(source).converge()));
+    let mut other = config();
+    other.date += 86_400;
+    let files = vec![("main.tex".to_owned(), source.as_bytes().to_vec())];
+    let other = Document::new(files, other).converge();
+    assert_ne!(hashes(&first), hashes(&other));
+}
+
+/// Prints the times that ADR 1 compares, for the documents named in `HLX_BENCH_DOCS`, separated by
+/// commas. The edit inserts and removes a letter in the paragraph after the middle.
+#[test]
+#[ignore = "needs HLX_TEX_DIR and HLX_BENCH_DOCS"]
+fn measure() {
+    let Ok(paths) = std::env::var("HLX_BENCH_DOCS") else {
+        return;
+    };
+    for path in paths.split(',') {
+        let source = std::fs::read_to_string(path).unwrap();
+        let start = Instant::now();
+        let mut document = Document::text(&source);
+        let loaded = start.elapsed();
+        document.viewport(0);
+        let first = start.elapsed();
+        let output = document.converge();
+        let complete = start.elapsed();
+        let middle = source.len() / 2;
+        let site = source[middle..].find("Paragraph").map(|at| middle + at);
+        let site = site.or_else(|| source.rfind("Fig ")).unwrap();
+        // The page with the edit.
+        document.replace_at("main.tex", site, "", "x");
+        let updated = document.converge().updated_pages;
+        document.replace_at("main.tex", site, "x", "");
+        document.converge();
+        let page = updated.first().copied().unwrap_or(0);
+        let mut times = [Vec::new(), Vec::new()];
+        for round in 0..20 {
+            let (old, new) = if round % 2 == 0 { ("", "x") } else { ("x", "") };
+            let start = Instant::now();
+            document.replace_at("main.tex", site, old, new);
+            document.viewport(page);
+            times[0].push(start.elapsed());
+            document.converge();
+            times[1].push(start.elapsed());
+        }
+        let [viewport, settled] = times.map(|mut times| {
+            times.sort();
+            times[times.len() / 2]
+        });
+        println!(
+            "{path}: {} pages in {} passes, loaded {loaded:.0?}, first page {first:.0?}, complete \
+             {complete:.0?}; edit on page {}: shown {viewport:.1?}, settled {settled:.1?}",
+            output.pages.len(),
+            output.metrics.passes,
+            page + 1,
+        );
+    }
+}
+
+/// Prints the number of pages of every document below `HLX_TEST_DOCS`, which has the layout of
+/// `tools/coverage/documents`: `.tex` files, and folders whose file `MAIN` names the main file.
+#[test]
+#[ignore = "needs HLX_TEX_DIR and HLX_TEST_DOCS"]
+fn count_pages() {
+    let Ok(directory) = std::env::var("HLX_TEST_DOCS") else {
+        return;
+    };
+    let all = read_tree(Path::new(&directory));
+    let folders = all
+        .iter()
+        .filter_map(|(path, _)| path.strip_suffix("/MAIN"));
+    let mut documents: Vec<(String, String, Files)> = Vec::new();
+    for folder in folders {
+        let files = all.iter().filter_map(|(path, bytes)| {
+            let name = path.strip_prefix(folder)?.strip_prefix('/')?;
+            Some((name.to_owned(), bytes.clone()))
+        });
+        let files: Vec<_> = files.collect();
+        let main = files.iter().find(|(name, _)| name == "MAIN").unwrap();
+        let main = String::from_utf8_lossy(&main.1).trim().to_owned();
+        documents.push((folder.to_owned(), main, files));
+    }
+    for (path, bytes) in all.iter().filter(|(path, _)| path.ends_with(".tex")) {
+        if !documents
+            .iter()
+            .any(|(folder, ..)| Path::new(path).starts_with(folder))
+        {
+            let part = ("part.tex".to_owned(), b"Included text.\n".to_vec());
+            let files = vec![("doc.tex".to_owned(), bytes.clone()), part];
+            documents.push((path.clone(), "doc.tex".to_owned(), files));
+        }
+    }
+    documents.sort();
+    for (name, main, files) in documents {
+        let mut vfs = Vfs::new();
+        for (path, bytes) in files.into_iter().filter(|(path, _)| path != "MAIN") {
+            vfs.mount_file(&path, bytes).unwrap();
+        }
+        let root = vfs.file_id(&main).unwrap().unwrap();
+        let mut backend = WasmTexBackend::new(config()).unwrap();
+        backend.open_root(root, &vfs).unwrap();
+        let start = Instant::now();
+        let result = backend.converge_background(&vfs, &CancelToken::new());
+        let (pages, errors) = match result {
+            Ok(output) => (output.pages.len(), errors(&output)),
+            Err(error) => (0, vec![error.to_string()]),
+        };
+        let seconds = start.elapsed().as_secs_f32();
+        let error = errors.first().map_or("", String::as_str).replace('\n', " ");
+        println!(
+            "PAGES\t{name}\t{pages}\t{seconds:.1}\t{}\t{error}",
+            errors.len()
+        );
+    }
+}

@@ -13,3 +13,9 @@ accepted = [
 targets = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "wasm32-unknown-unknown"]
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
+
+# Only this crate, not the MPL in general. Wasmtime's cache on disk needs it, by way of `directories`,
+# to find the user's cache directory. The MPL covers the files of the crate itself, which are used
+# unchanged; their source is on crates.io.
+[option-ext]
+accepted = ["MPL-2.0"]

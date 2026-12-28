@@ -9,6 +9,7 @@ An embeddable **Rust** (with a stable **C ABI**) hot-reloading LaTeX-to-PDF engi
 - **Dual-Track Pluggable Compiler Backends (`hlx-backend`):**
   1. **Pure-Rust Incremental Frontend (`hlx-backend-rust`):** `tree-sitter-latex` + `comemo` constrained memoization for sub-20 ms cross-platform & WASM-ready hot-reloading.
   2. **Checkpointed TeX Bridge (`hlx-backend-tex`):** TeXpresso-style `fork()`/CoW snapshot orchestration + XDV-to-Scene translation, for documents that need real LaTeX packages, TikZ or journal templates. Runs on Linux and macOS, and needs a TeX installation with TeXpresso's `texpresso-xetex`.
+  3. **XeTeX in WebAssembly (`hlx-backend-wasmtex`):** the XeTeX of the web editor in a [Wasmtime](https://wasmtime.dev) sandbox, for full LaTeX without an installed TeX. Needs the files built by [`tools/xetex-wasm`](tools/xetex-wasm/README.md) and, to compile it, Rust 1.98. Tested on Linux only.
 - **Standards-Compliant Export (`hlx-pdf-inc`):** Compacted single-xref export supporting **ISO 32000-2 (PDF 2.0)**, **PDF/A-4 (ISO 19005-4)**, and **PDF/UA-2 (ISO 14289-2)** Tagged PDFs with proper font subsetting.
 - **Embeddable C SDK (`hlx-ffi`):** Opaque-handle C ABI with auto-generated `include/hotlatex.h` for embedding in C/C++, Swift, Electron/Node, Python, or custom native viewers.
 
@@ -46,6 +47,7 @@ crates/
 ├── hlx-pdf-inc/         # ISO 32000-2 §7.5.6 incremental PDF patcher + Balanced Page Tree + Compactor
 ├── hlx-backend/         # CompilerBackend trait + Pure-Rust incremental LaTeX backend
 ├── hlx-backend-tex/     # Unix checkpointed XeTeX/Tectonic bridge (TeXpresso-style protocol)
+├── hlx-backend-wasmtex/ # XeTeX in WebAssembly, run by Wasmtime with checkpoints
 ├── hlx-render/          # Incremental tile/page rasterizer (hayro)
 ├── hlx-engine/          # Two-speed orchestrator (fast viewport + async background convergence)
 ├── hlx-ffi/             # C ABI (extern "C") + cbindgen header generation (hotlatex.h)
@@ -84,4 +86,4 @@ Some bundled files have their own terms:
 
 The full LaTeX engine for the web editor is not part of this repository or its releases. If you build and host it, its [own licenses](tools/xetex-wasm/README.md#licences) apply, among them the GPL.
 
-Release archives list the licenses of all Rust crates they contain in `THIRD-PARTY-LICENSES.txt`.
+Release archives list the licenses of all Rust crates they contain in `THIRD-PARTY-LICENSES.txt`. All are permissive, except that `hlx` contains [`option-ext`](https://crates.io/crates/option-ext) under the MPL 2.0.

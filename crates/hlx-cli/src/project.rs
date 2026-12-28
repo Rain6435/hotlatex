@@ -1,11 +1,15 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::SystemTime;
 
 use hlx_engine::HotLatexEngine;
 use hlx_vfs::{FileId, normalize_virtual_path};
 
+use crate::cli::BackendArg;
 use crate::error::CliError;
+use crate::project_files::{FileRead, ProjectFiles};
 
 const MAX_PROJECT_FILES: usize = 128;
 const MAX_INCLUDE_DEPTH: usize = 32;
@@ -18,6 +22,8 @@ pub(crate) struct TrackedFile {
     pub(crate) is_text: bool,
     pub(crate) last_text: Option<String>,
     pub(crate) last_bytes: Vec<u8>,
+    /// Modification time from before `last_bytes` were read, so that later changes are noticed.
+    pub(crate) modified: Option<SystemTime>,
 }
 
 /// Manages a root `.tex` file and its relative `\input`/`\include`/`\includegraphics`/bibliography
@@ -29,6 +35,8 @@ pub(crate) struct ProjectWorkspace {
     root_file_id: FileId,
     files: BTreeMap<FileId, TrackedFile>,
     vpath_to_id: BTreeMap<String, FileId>,
+    /// Gives access to the whole directory, for backends that find out themselves what they need.
+    pub(crate) directory: Option<Arc<ProjectFiles>>,
 }
 
 impl ProjectWorkspace {
@@ -36,6 +44,7 @@ impl ProjectWorkspace {
     pub(crate) fn load_into(
         input_path: &Path,
         engine: &mut HotLatexEngine,
+        backend: BackendArg,
     ) -> Result<Self, CliError> {
         let root_name = input_path
             .file_name()
@@ -55,7 +64,19 @@ impl ProjectWorkspace {
             _ => PathBuf::from("."),
         };
 
-        let bytes = read_file_bytes(input_path)?;
+        let directory = match backend {
+            BackendArg::WasmTex => {
+                let files = Arc::new(ProjectFiles::new(&root_dir, &root_vpath)?);
+                engine.set_file_provider(Arc::<ProjectFiles>::clone(&files));
+                Some(files)
+            }
+            BackendArg::Rust | BackendArg::Tex => None,
+        };
+
+        let (bytes, modified) = read_with_time(input_path).map_err(|source| CliError::Io {
+            path: input_path.to_path_buf(),
+            source,
+        })?;
         let text = decode_utf8(input_path, &bytes)?.to_owned();
         let file_id = engine.mount_file(&root_vpath, bytes.clone())?;
 
@@ -65,6 +86,7 @@ impl ProjectWorkspace {
             root_file_id: file_id,
             files: BTreeMap::new(),
             vpath_to_id: BTreeMap::new(),
+            directory,
         };
         workspace.vpath_to_id.insert(root_vpath.clone(), file_id);
         workspace.files.insert(
@@ -75,6 +97,7 @@ impl ProjectWorkspace {
                 is_text: true,
                 last_text: Some(text.clone()),
                 last_bytes: bytes,
+                modified,
             },
         );
 
@@ -97,6 +120,56 @@ impl ProjectWorkspace {
             return Ok(Vec::new());
         };
         self.scan_references_recursive(from_file_id, &text, 0, engine)
+    }
+
+    /// Mounts files that the backend read from the project's directory, so that they are watched.
+    pub(crate) fn track_read_files(
+        &mut self,
+        engine: &mut HotLatexEngine,
+    ) -> Result<Vec<FileId>, CliError> {
+        let mut added = Vec::new();
+        let read = self.directory.as_ref().map(|files| files.read_so_far());
+        for (vpath, FileRead { bytes, modified }) in read.unwrap_or_default() {
+            if self.vpath_to_id.contains_key(&vpath) {
+                continue;
+            }
+            let last_bytes = bytes.to_vec();
+            let last_text = String::from_utf8(last_bytes.clone()).ok();
+            let file_id = engine.mount_file(&vpath, bytes)?;
+            self.vpath_to_id.insert(vpath.clone(), file_id);
+            self.files.insert(
+                file_id,
+                TrackedFile {
+                    disk_path: self.root_dir.join(&vpath),
+                    vpath,
+                    is_text: last_text.is_some(),
+                    last_text,
+                    last_bytes,
+                    modified,
+                },
+            );
+            added.push(file_id);
+        }
+        Ok(added)
+    }
+
+    /// Whether a file may be read. Backends that see the whole directory must not get anything else
+    /// through a link that leads out of it, since a document can print what it reads. The root file
+    /// is what the user asked for.
+    fn may_read(&self, disk_path: &Path) -> bool {
+        let is_inside = |files: &Arc<ProjectFiles>| files.contains(disk_path);
+        self.directory.as_ref().is_none_or(is_inside)
+            || self
+                .files
+                .get(&self.root_file_id)
+                .is_some_and(|root| root.disk_path == disk_path)
+    }
+
+    /// Reads a file of the project, and when it was modified last.
+    pub(crate) fn read(&self, disk_path: &Path) -> Option<(Vec<u8>, Option<SystemTime>)> {
+        self.may_read(disk_path)
+            .then(|| read_with_time(disk_path).ok())
+            .flatten()
     }
 
     /// Returns the virtual path of the root `.tex` file.
@@ -149,10 +222,12 @@ impl ProjectWorkspace {
             return Ok(());
         }
         let disk_path = self.root_dir.join(&vpath);
-        let Ok(text) = fs::read_to_string(&disk_path) else {
+        let Some((last_bytes, modified)) = self.read(&disk_path) else {
             return Ok(());
         };
-        let last_bytes = text.clone().into_bytes();
+        let Ok(text) = String::from_utf8(last_bytes.clone()) else {
+            return Ok(());
+        };
         let file_id = engine.mount_file(&vpath, last_bytes.clone())?;
         self.vpath_to_id.insert(vpath.clone(), file_id);
         self.files.insert(
@@ -163,6 +238,7 @@ impl ProjectWorkspace {
                 is_text: true,
                 last_text: Some(text),
                 last_bytes,
+                modified,
             },
         );
         Ok(())
@@ -198,7 +274,7 @@ impl ProjectWorkspace {
                 continue;
             }
 
-            let Ok(bytes) = fs::read(&disk_path) else {
+            let Some((bytes, modified)) = self.read(&disk_path) else {
                 continue;
             };
             let is_text = ref_item.kind != ReferenceKind::Image;
@@ -221,6 +297,7 @@ impl ProjectWorkspace {
                     is_text,
                     last_text: last_text.clone(),
                     last_bytes: bytes,
+                    modified,
                 },
             );
             added.push(file_id);
@@ -249,11 +326,14 @@ pub(crate) fn deterministic_doc_seed(input_path: &Path) -> [u8; 16] {
     seed
 }
 
-pub(crate) fn read_file_bytes(path: &Path) -> Result<Vec<u8>, CliError> {
-    fs::read(path).map_err(|source| CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    })
+/// Reads a file, and before that its modification time. A change in between is then noticed later.
+pub(crate) fn read_with_time(path: &Path) -> std::io::Result<(Vec<u8>, Option<SystemTime>)> {
+    let modified = modified_time(path);
+    Ok((fs::read(path)?, modified))
+}
+
+pub(crate) fn modified_time(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).ok()?.modified().ok()
 }
 
 pub(crate) fn decode_utf8<'a>(path: &Path, bytes: &'a [u8]) -> Result<&'a str, CliError> {

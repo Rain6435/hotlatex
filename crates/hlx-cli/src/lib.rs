@@ -7,9 +7,10 @@ mod diagnostics;
 mod diff;
 mod error;
 mod project;
+mod project_files;
 mod watch;
 
-pub use crate::cli::{BackendArg, Cli, Command, ProfileArg};
+pub use crate::cli::{BackendArg, BackendArgs, Cli, Command, ProfileArg};
 pub use crate::diff::compute_minimal_utf8_edit;
 pub use crate::error::CliError;
 pub use crate::watch::{PdfDiskWriter, format_watch_telemetry};
@@ -21,21 +22,13 @@ pub fn run(cli: Cli) -> Result<(), CliError> {
             input,
             output,
             backend,
-            xetex_bin,
-        } => commands::run_compile(&input, output.as_deref(), backend, xetex_bin.as_deref()),
+        } => commands::run_compile(&input, output.as_deref(), &backend),
         Command::Watch {
             input,
             output,
             backend,
-            xetex_bin,
             viewport_page,
-        } => watch::run_watch(
-            &input,
-            output.as_deref(),
-            backend,
-            xetex_bin.as_deref(),
-            viewport_page,
-        ),
+        } => watch::run_watch(&input, output.as_deref(), &backend, viewport_page),
         Command::Export {
             input,
             output,
@@ -45,24 +38,14 @@ pub fn run(cli: Cli) -> Result<(), CliError> {
             subject,
             lang,
             backend,
-            xetex_bin,
         } => commands::run_export(
-            &input,
-            &output,
-            profile,
-            title,
-            author,
-            subject,
-            lang,
-            backend,
-            xetex_bin.as_deref(),
+            &input, &output, profile, title, author, subject, lang, &backend,
         ),
         Command::Bench {
             input,
             iterations,
             backend,
-            xetex_bin,
-        } => commands::run_bench(&input, iterations, backend, xetex_bin.as_deref()),
+        } => commands::run_bench(&input, iterations, &backend),
     }
 }
 
