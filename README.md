@@ -86,4 +86,4 @@ Some bundled files have their own terms:
 
 The full LaTeX engine for the web editor is not part of this repository or its releases. If you build and host it, its [own licenses](tools/xetex-wasm/README.md#licences) apply, among them the GPL.
 
-Release archives list the licenses of all Rust crates they contain in `THIRD-PARTY-LICENSES.txt`.
+Release archives list the licenses of all Rust crates they contain in `THIRD-PARTY-LICENSES.txt`. All are permissive, except that `hlx` contains [`option-ext`](https://crates.io/crates/option-ext) under the MPL 2.0.

@@ -5,7 +5,8 @@ What works, measured, and what is known to fail. Update this file with every cha
 **There is no full scoreboard yet.** This is a first sample from 2026-12-27, compared with TeX Live 2023.
 A document passes if the page count is equal and 95% of its longer words are within a point of
 their place. Graphics, fonts and links are not compared. See [`tools/coverage`](../tools/coverage).
-"Full LaTeX" is XeTeX in the web page, in a build from before PR 61.
+"Full LaTeX" is XeTeX in the web page, in a build from before PR 61. `hlx --backend wasmtex` runs the same
+engine and gives the same number of pages for all 103 small documents; nothing else was compared.
 
 ## Results
 
@@ -31,7 +32,7 @@ documents it said nothing about the difference.
 
 | Paper | Reason |
 | --- | --- |
-| 1806.00674, 1906.00274, 2506.02360 | The paper comes with a `.bbl` file and without `.bib`, as arXiv asks. The web page runs BibTeX anyway and replaces the list with an empty one (`web/src/tex/texSession.ts`). |
+| 1806.00674, 1906.00274, 2506.02360 | The paper comes with a `.bbl` file and without `.bib`, as arXiv asks. That build ran BibTeX anyway and replaced the list with an empty one. Fixed since, not measured again. |
 | 1806.00265 | One interlaced PNG image stops the whole document after the first page. |
 | 2506.01282 | `microtype` cannot stretch fonts in XeTeX, so lines break elsewhere. |
 | math/9906005 | AMS-TeX, not LaTeX. |
@@ -73,8 +74,8 @@ documents it said nothing about the difference.
 | `\special{ps:...}` | missing |
 | `makeidx`, `glossaries` | the index and the list are missing |
 
-The web page also never shows the warnings of the translator from TeX's output, because only the
-native backend reads them.
+The warnings of the translator from TeX's output, for instance about items it leaves out, now show up
+with all full LaTeX backends. The documents above were not run again since.
 
 ### Full LaTeX, with an error
 

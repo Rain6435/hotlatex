@@ -22,6 +22,21 @@ an installed TeX.
 4. **Limits.** Memory, time and output are bounded, and the engine sees only project and bundle files.
 5. **Licence.** The engines are separate files with their own licences and source, found at run time.
 
+## Still open
+
+The crate runs in `hlx` with `--backend wasmtex`, on Linux. Missing are:
+
+- the trial on Windows and macOS, and with it the comparison of PDF bytes between the systems,
+- downloads on demand; `BundleSource` is the place for them, but only a local directory exists,
+- a bundle pinned by the hash of its index; only blobs are checked against their names,
+- the C API,
+- a CI job that runs the ignored tests with the real engine and compares `tools/coverage` with the
+  browser. By hand, all 103 documents had the same number of pages as in the browser's code; the pages
+  themselves were not compared.
+
+An edit in the 83-page book settles in about 1.4 times the time of Node.js for the engine alone, and
+in 2.4 times with the translation of the pages, which the figure for Node.js leaves out.
+
 ## Out of scope
 
 pdfTeX, LuaHBTeX, Biber, index tools and shell escape, which each get their own task.

@@ -22,10 +22,15 @@
 
 - Typesets with full LaTeX without an installed TeX: `--backend wasmtex` runs the same XeTeX as the web editor, inside a sandbox. `hlx watch` repeats only what follows an edit. The TeX files are built separately and named with `--tex-dir` or `HLX_TEX_DIR`; see [`tools/xetex-wasm`](tools/xetex-wasm/README.md).
 - Stops a document that runs in an endless loop, or needs too much memory or disk space, with an error (`--backend wasmtex`).
+- Reads only files in the folder of the main file with `--backend wasmtex`, also when a link leads elsewhere.
+- Contains the crate `option-ext` under the MPL 2.0, for the cache of the full LaTeX engine. All other crates have permissive licenses.
+- `hlx watch` notices edits that were made while the document compiled for the first time.
+- Needs Rust 1.98 to build `hlx`.
 
 ### Engine
 
 - Reports pictures, fonts and colours of the full LaTeX engine that could not be drawn as warnings, also in the web editor.
+- Shows pages with a huge number of small rules or dots after seconds instead of minutes (full LaTeX and TeX backend). A page is cut off after 500,000 items, with a warning.
 - Repeats less work after an edit: unchanged pages are no longer compared, hashed or matched with the source again.
 - Drops cached paragraphs that a long editing session no longer needs.
 - Limits deeply nested math, `@string` values and macros that expand endlessly, with a warning, instead of running out of stack, memory or time.
