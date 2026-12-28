@@ -39,8 +39,6 @@ fn is_harmless(command: &str) -> bool {
         "src:"
         // Settings of the `xdvipdfmx` program, which does not run.
         | "dvipdfmx:"
-        // How a viewer should open the file.
-        | "pdf:docview"
         // Font maps: a font that cannot be found is reported where it is used.
         | "pdf:mapline" | "pdf:mapfile" | "x:fontmapline" | "x:fontmapfile"
         // Tables for copying text: the PDF writers make their own.
@@ -78,7 +76,7 @@ pub(crate) fn plain_special(special: &str) -> Option<String> {
         "" => return None,
         "background" => return background(args),
         "landscape" => LANDSCAPE,
-        "ps:" | "PSfile" | "psfile" | "header" => POSTSCRIPT,
+        "ps:" | "PST:" | "PSfile" | "psfile" | "header" => POSTSCRIPT,
         "html:" => HYPERTEX,
         "em:" | "pn" | "pa" | "fp" | "ip" | "da" | "dt" | "sp" | "ar" | "ia" | "sh" | "wh"
         | "bk" | "tx" => TPIC,
@@ -150,7 +148,7 @@ pub(crate) fn put_into(name: &str, entries: &Entries) -> Vec<String> {
                 "AA" => SCRIPTS,
                 "AcroForm" if name == "catalog" => FORMS,
                 "OCProperties" if name == "catalog" => LAYERS,
-                "PageLabels" if name == "catalog" => PAGE_LABELS,
+                "PageLabels" if name == "catalog" && !counts_from_one(value) => PAGE_LABELS,
                 "EmbeddedFiles" if name == "names" => ATTACHMENTS,
                 "JavaScript" if name == "names" => SCRIPTS,
                 "Names" if find_entry(entries, key)?.contains("/EmbeddedFiles") => ATTACHMENTS,
@@ -161,11 +159,26 @@ pub(crate) fn put_into(name: &str, entries: &Entries) -> Vec<String> {
         .collect()
 }
 
+/// `hyperref` writes page labels for every document. Those of a plain one say what viewers do
+/// without them.
+fn counts_from_one(labels: &str) -> bool {
+    let compact: String = labels.chars().filter(|c| !c.is_whitespace()).collect();
+    compact == "<</Nums[0<</S/D>>]>>"
+}
+
 /// For the dictionary of `pdf:ann` or `pdf:bann`, unless it is a link that can be followed.
 pub(crate) fn annotation(dictionary: &str) -> Option<String> {
     let message = match name_value(dictionary, "Subtype") {
+        // `animate`, `media9` and `ocgx2` add this button to work around a fault of Adobe Reader.
+        Some("Widget")
+            if string_value(dictionary, "T").is_some_and(|t| t.starts_with("pbs@ARFix")) =>
+        {
+            return None;
+        }
         Some("Widget") => FORMS,
         Some("Link") | None if parse_link_target(dictionary).is_some() => return None,
+        // Buttons of the viewer, such as "back", which `beamer` puts on every slide.
+        Some("Link") if name_value(dictionary, "S") == Some("Named") => return None,
         Some("Link") => LINK_ACTIONS,
         Some(
             "Text" | "FreeText" | "Popup" | "Highlight" | "Underline" | "Squiggly" | "StrikeOut"

@@ -712,6 +712,14 @@ impl PageGraphics {
                     }
                 }
             }
+            // Another way to add to the catalog.
+            "docview" => {
+                for message in
+                    unsupported::put_into("catalog", &parse_entries(args).unwrap_or_default())
+                {
+                    self.warn_once(message);
+                }
+            }
             "stream" => self.objects.define_stream(args),
             "bxobj" | "beginxobj" => {
                 if let Some((name, options)) = split_reference(args) {
