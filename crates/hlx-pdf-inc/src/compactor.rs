@@ -41,6 +41,8 @@ const MAX_OBJ_STM_OBJECTS: usize = 100;
 /// - **Lossless `/ToUnicode` CMaps** preserving multi-character ligatures (`fi`, `fl`, `ffi`) and
 ///   Unicode math symbols.
 /// - **Deduplicated images and `ExtGState` dictionaries** across all pages.
+/// - **Unreadable images** become a crossed-out box in the standard profile. PDF/A-4 and PDF/UA-2
+///   export fail instead.
 /// - **Zero `unsafe`**, **zero panics**, and **byte-for-byte deterministic** output for identical
 ///   inputs.
 pub fn compact_export(
@@ -127,13 +129,21 @@ pub fn compact_export(
         if let std::collections::btree_map::Entry::Vacant(e) =
             decoded_images.entry(res.content_hash)
         {
-            let raw = image_bytes
+            let decoded = image_bytes
                 .get(&res.content_hash)
                 .ok_or(PdfError::MissingImageData {
                     image_id,
                     content_hash: res.content_hash,
-                })?;
-            let decoded = decode_image_for_pdf(res, raw)?;
+                })
+                .and_then(|raw| decode_image_for_pdf(res, raw));
+            let decoded = match decoded {
+                Ok(decoded) => decoded,
+                // Archival and accessible files must not silently lose a figure.
+                Err(err) if config.profile.is_pdf_a4() || config.profile.is_pdf_ua2() => {
+                    return Err(err);
+                }
+                Err(_) => DecodedImage::placeholder(),
+            };
             if config.profile.is_pdf_a4() && is_cmyk_image(&decoded) {
                 issues.push(ComplianceIssue::new(
                     ComplianceIssueKind::UnsupportedColorSpace {

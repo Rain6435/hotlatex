@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hlx_scene::{
-    ContentHash, DocumentDiff, DocumentScene, FontId, ImageId, LinkTarget, MAX_GROUP_DEPTH,
-    ResourceRegistry, SceneItem, SceneKind, Size,
+    ContentHash, DocumentDiff, DocumentScene, FontId, ImageId, ImageResource, LinkTarget,
+    MAX_GROUP_DEPTH, ResourceRegistry, SceneItem, SceneKind, Size,
 };
 use miniz_oxide::deflate::compress_to_vec_zlib;
 use pdf_writer::types::{AnnotationType, CidFontType, FontFlags, SystemInfo};
@@ -10,7 +10,7 @@ use pdf_writer::{Chunk, Filter, Finish, Name, Null, Rect as PdfRect, Ref, Settin
 
 use crate::allocator::ObjIdAllocator;
 use crate::content::{AlphaStateKey, CollectedLink, lower_page_scene, write_link_border};
-use crate::error::PdfError;
+use crate::error::{PdfError, image_error_reason};
 use crate::export::ExportConfig;
 use crate::font_registry::{CidWidthEntry, FontProgramFormat, LiveFontEntry, LiveFontRegistry};
 use crate::image_codec::{DecodedImage, ImageColorSpace, decode_image_for_pdf};
@@ -56,6 +56,26 @@ pub struct RevisionPatch {
     pub dirty_pages: Vec<u32>,
 }
 
+/// An image that a page shows as a placeholder because it cannot be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageFailure {
+    /// One of the scene images with this content.
+    pub image_id: ImageId,
+    /// Content hash of the image file.
+    pub content_hash: ContentHash,
+    /// Why the image cannot be read.
+    pub reason: String,
+}
+
+/// Why an image became a placeholder. Kept per [`ContentHash`], so that a bad file is decoded once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ImageProblem {
+    /// No bytes were supplied. Supplying them later replaces the placeholder.
+    Missing,
+    /// The bytes cannot be decoded.
+    Unreadable(String),
+}
+
 /// Cached per-leaf metadata enabling cheap `/Page` dict re-emission during B-tree splits/merges.
 #[derive(Debug, Clone, PartialEq)]
 struct PageEmitMeta {
@@ -80,6 +100,7 @@ pub struct IncrementalPdfSession {
     image_registry: LiveImageRegistry,
     font_bytes: BTreeMap<ContentHash, Vec<u8>>,
     image_bytes: BTreeMap<ContentHash, Vec<u8>>,
+    image_problems: BTreeMap<ContentHash, ImageProblem>,
     ext_gstates: BTreeMap<AlphaStateKey, Ref>,
     page_meta: BTreeMap<Ref, PageEmitMeta>,
     prev_xref_offset: Option<u64>,
@@ -105,6 +126,7 @@ impl IncrementalPdfSession {
             image_registry: LiveImageRegistry::new(),
             font_bytes: BTreeMap::new(),
             image_bytes: BTreeMap::new(),
+            image_problems: BTreeMap::new(),
             ext_gstates: BTreeMap::new(),
             page_meta: BTreeMap::new(),
             prev_xref_offset: None,
@@ -135,6 +157,37 @@ impl IncrementalPdfSession {
     /// Supplies raw image payload bytes (JPEG, PNG, or PDF Form XObject) keyed by [`ContentHash`].
     pub fn provide_image_bytes(&mut self, content_hash: ContentHash, bytes: impl Into<Vec<u8>>) {
         self.image_bytes.insert(content_hash, bytes.into());
+    }
+
+    /// Returns the images on current pages that are drawn as placeholders, one per distinct
+    /// content, ordered by [`ImageId`].
+    ///
+    /// An image that cannot be decoded, or has no bytes, never fails a revision.
+    #[must_use]
+    pub fn image_failures(&self, resources: &ResourceRegistry) -> Vec<ImageFailure> {
+        if self.image_problems.is_empty() {
+            return Vec::new();
+        }
+        let used: BTreeSet<ImageId> = self
+            .page_meta
+            .values()
+            .flat_map(|meta| meta.used_images.iter().copied())
+            .collect();
+        let mut seen = BTreeSet::new();
+        used.into_iter()
+            .filter_map(|image_id| {
+                let content_hash = resources.image(image_id)?.content_hash;
+                let reason = match self.image_problems.get(&content_hash)? {
+                    ImageProblem::Missing => "no image data is available".to_string(),
+                    ImageProblem::Unreadable(reason) => reason.clone(),
+                };
+                seen.insert(content_hash).then_some(ImageFailure {
+                    image_id,
+                    content_hash,
+                    reason,
+                })
+            })
+            .collect()
     }
 
     /// Emits Revision 0 containing the document catalog, balanced page tree, initial fonts/images,
@@ -197,21 +250,19 @@ impl IncrementalPdfSession {
             }
         }
         let mut decoded_images: BTreeMap<ContentHash, DecodedImage> = BTreeMap::new();
+        let mut image_problems = self.image_problems.clone();
         for &image_id in &opt_images {
             let res = resources
                 .image(image_id)
                 .ok_or(PdfError::UnknownImage { image_id })?;
-            let Some(raw) = self.image_bytes.get(&res.content_hash) else {
-                return Err(PdfError::MissingImageData {
-                    image_id,
-                    content_hash: res.content_hash,
-                });
-            };
             if let std::collections::btree_map::Entry::Vacant(e) =
                 decoded_images.entry(res.content_hash)
             {
-                let decoded = decode_image_for_pdf(res, raw)?;
-                e.insert(decoded);
+                e.insert(decode_or_placeholder(
+                    res,
+                    &self.image_bytes,
+                    &mut image_problems,
+                ));
             }
         }
 
@@ -399,6 +450,7 @@ impl IncrementalPdfSession {
         self.page_tree = Some(page_tree);
         self.font_registry = font_registry;
         self.image_registry = image_registry;
+        self.image_problems = image_problems;
         self.ext_gstates = ext_gstates;
         self.page_meta = page_meta;
         self.prev_xref_offset = Some(xref_res.xref_abs_offset);
@@ -462,7 +514,7 @@ impl IncrementalPdfSession {
         }
 
         // Check if any PDF-affecting change exists before allocating or touching buffers.
-        let pdf_modified_indices: BTreeSet<u32> = diff
+        let mut pdf_modified_indices: BTreeSet<u32> = diff
             .modified_pages
             .iter()
             .filter(|m| m.pdf_changed)
@@ -484,6 +536,32 @@ impl IncrementalPdfSession {
                         || self.image_registry.xobject_ref(iid).is_none())
             })
         });
+
+        // Placeholders for missing images whose bytes have arrived since.
+        let recovered: BTreeSet<ContentHash> = self
+            .image_problems
+            .iter()
+            .filter(|&(hash, problem)| {
+                *problem == ImageProblem::Missing && self.image_bytes.contains_key(hash)
+            })
+            .map(|(&hash, _)| hash)
+            .collect();
+        // Pages that show a recovered image refer to its new object. An image that no page shows
+        // is no reason for a revision; its placeholder is replaced once a page needs it.
+        if !recovered.is_empty() {
+            for (idx, page) in (0u32..).zip(&doc.pages) {
+                let (mut fonts, mut images) = (BTreeSet::new(), BTreeSet::new());
+                collect_scene_resources(&page.items, &mut fonts, &mut images, 0)?;
+                let shows_one = images.iter().any(|&id| {
+                    resources
+                        .image(id)
+                        .is_some_and(|res| recovered.contains(&res.content_hash))
+                });
+                if shows_one && !inserted_indices.contains(&idx) {
+                    pdf_modified_indices.insert(idx);
+                }
+            }
+        }
 
         let has_changes = !diff.inserted_pages.is_empty()
             || !diff.removed_pages.is_empty()
@@ -551,20 +629,15 @@ impl IncrementalPdfSession {
             }
         }
         let mut decoded_new_images: BTreeMap<ContentHash, DecodedImage> = BTreeMap::new();
+        let mut image_problems = self.image_problems.clone();
         for &image_id in &images_to_register {
             let res = resources
                 .image(image_id)
                 .ok_or(PdfError::UnknownImage { image_id })?;
-            let needs_hash = self.image_registry.get_by_hash(res.content_hash).is_none();
+            let needs_hash = self.image_registry.get_by_hash(res.content_hash).is_none()
+                || recovered.contains(&res.content_hash);
             if needs_hash && !decoded_new_images.contains_key(&res.content_hash) {
-                let raw =
-                    self.image_bytes
-                        .get(&res.content_hash)
-                        .ok_or(PdfError::MissingImageData {
-                            image_id,
-                            content_hash: res.content_hash,
-                        })?;
-                let decoded = decode_image_for_pdf(res, raw)?;
+                let decoded = decode_or_placeholder(res, &self.image_bytes, &mut image_problems);
                 decoded_new_images.insert(res.content_hash, decoded);
             }
         }
@@ -596,6 +669,13 @@ impl IncrementalPdfSession {
                 font_registry.register_font(res, &[], &mut alloc)?;
             }
         }
+        let replaced_images: Vec<Ref> = recovered
+            .iter()
+            .filter_map(|&hash| image_registry.forget(hash))
+            .collect();
+        // Recovered images that this revision does not need are decoded when a page shows them.
+        image_problems
+            .retain(|hash, problem| *problem != ImageProblem::Missing || !recovered.contains(hash));
         for &image_id in &images_to_register {
             let res = resources
                 .image(image_id)
@@ -644,7 +724,7 @@ impl IncrementalPdfSession {
             });
         }
 
-        let mut superseded_objs: Vec<i32> = Vec::new();
+        let mut superseded_objs: Vec<i32> = replaced_images.iter().map(|r| r.get()).collect();
         let mut newly_allocated_content_refs: BTreeMap<u32, Ref> = BTreeMap::new();
 
         // When all old pages are removed, temporarily insert the first new page so the tree never
@@ -856,6 +936,7 @@ impl IncrementalPdfSession {
         self.page_tree = Some(tree);
         self.font_registry = font_registry;
         self.image_registry = image_registry;
+        self.image_problems = image_problems;
         self.ext_gstates = ext_gstates;
         self.page_meta = page_meta;
         self.prev_xref_offset = Some(xref_res.xref_abs_offset);
@@ -903,6 +984,7 @@ impl IncrementalPdfSession {
         let mut fresh = Self::new(self.version, self.doc_seed);
         fresh.font_bytes = self.font_bytes.clone();
         fresh.image_bytes = self.image_bytes.clone();
+        fresh.image_problems = self.image_problems.clone();
         fresh.initialize(doc, resources)?;
         let bytes = fresh.buffer.clone();
         *self = fresh;
@@ -984,6 +1066,32 @@ impl IncrementalPdfSession {
     #[must_use]
     pub const fn allocator(&self) -> &ObjIdAllocator {
         &self.allocator
+    }
+}
+
+/// Decodes the image of `resource`, or returns a placeholder and records why in `problems`.
+fn decode_or_placeholder(
+    resource: &ImageResource,
+    image_bytes: &BTreeMap<ContentHash, Vec<u8>>,
+    problems: &mut BTreeMap<ContentHash, ImageProblem>,
+) -> DecodedImage {
+    let hash = resource.content_hash;
+    let Some(bytes) = image_bytes.get(&hash) else {
+        problems.insert(hash, ImageProblem::Missing);
+        return DecodedImage::placeholder();
+    };
+    if matches!(problems.get(&hash), Some(ImageProblem::Unreadable(_))) {
+        return DecodedImage::placeholder();
+    }
+    match decode_image_for_pdf(resource, bytes) {
+        Ok(decoded) => {
+            problems.remove(&hash);
+            decoded
+        }
+        Err(err) => {
+            problems.insert(hash, ImageProblem::Unreadable(image_error_reason(err)));
+            DecodedImage::placeholder()
+        }
     }
 }
 

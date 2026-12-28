@@ -32,7 +32,7 @@ documents it said nothing about the difference.
 | Paper | Reason |
 | --- | --- |
 | 1806.00674, 1906.00274, 2506.02360 | The paper comes with a `.bbl` file and without `.bib`, as arXiv asks. The web page runs BibTeX anyway and replaces the list with an empty one (`web/src/tex/texSession.ts`). |
-| 1806.00265 | One interlaced PNG image stops the whole document after the first page. |
+| 1806.00265 | One interlaced PNG image stopped the whole document after the first page. Fixed since; the comparison has not been run again. |
 | 2506.01282 | `microtype` cannot stretch fonts in XeTeX, so lines break elsewhere. |
 | math/9906005 | AMS-TeX, not LaTeX. |
 | 1906.01441 | `hyperref` with the option `dvipdfm` is an error in XeTeX. Whether this explains the missing page is not checked. |
@@ -89,7 +89,6 @@ documents it said nothing about the difference.
 ## Limits found in the code, not run
 
 - Group opacity replaces the opacity inside the group (`crates/hlx-pdf-inc/src/content.rs`).
-- PNG images with 16, 4, 2 or 1 bits, or interlaced, are rejected (`crates/hlx-pdf-inc/src/image_codec.rs`).
 - A named link without a target is written although the file has no table of names.
 - Variable fonts always use their default instance.
 - The TeX backend can wait forever for a worker that sends nothing.

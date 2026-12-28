@@ -31,6 +31,6 @@ pub use crate::page_tree::{
     BalancedPageTree, BranchingFactor, DEFAULT_MAX_CHILDREN, DEFAULT_MIN_CHILDREN, MAX_TREE_DEPTH,
     PageInsertResult, PageLeaf, PageRemoveResult, PageTreeNode, PagesBranch, TreeUpdate,
 };
-pub use crate::session::{IncrementalPdfSession, PdfVersion, RevisionPatch};
+pub use crate::session::{ImageFailure, IncrementalPdfSession, PdfVersion, RevisionPatch};
 pub use crate::xref::{MAX_REVISIONS, XrefChainReport, XrefRevisionInfo, verify_xref_chain};
 pub use pdf_writer::Ref;
