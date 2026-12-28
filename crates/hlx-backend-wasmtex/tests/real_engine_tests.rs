@@ -579,3 +579,60 @@ fn measure() {
         );
     }
 }
+
+/// Prints the number of pages of every document below `HLX_TEST_DOCS`, which has the layout of
+/// `tools/coverage/documents`: `.tex` files, and folders whose file `MAIN` names the main file.
+#[test]
+#[ignore = "needs HLX_TEX_DIR and HLX_TEST_DOCS"]
+fn count_pages() {
+    let Ok(directory) = std::env::var("HLX_TEST_DOCS") else {
+        return;
+    };
+    let all = read_tree(Path::new(&directory));
+    let folders = all
+        .iter()
+        .filter_map(|(path, _)| path.strip_suffix("/MAIN"));
+    let mut documents: Vec<(String, String, Vec<(String, Vec<u8>)>)> = Vec::new();
+    for folder in folders {
+        let files = all.iter().filter_map(|(path, bytes)| {
+            let name = path.strip_prefix(folder)?.strip_prefix('/')?;
+            Some((name.to_owned(), bytes.clone()))
+        });
+        let files: Vec<_> = files.collect();
+        let main = files.iter().find(|(name, _)| name == "MAIN").unwrap();
+        let main = String::from_utf8_lossy(&main.1).trim().to_owned();
+        documents.push((folder.to_owned(), main, files));
+    }
+    for (path, bytes) in all.iter().filter(|(path, _)| path.ends_with(".tex")) {
+        if !documents
+            .iter()
+            .any(|(folder, ..)| Path::new(path).starts_with(folder))
+        {
+            let part = ("part.tex".to_owned(), b"Included text.\n".to_vec());
+            let files = vec![("doc.tex".to_owned(), bytes.clone()), part];
+            documents.push((path.clone(), "doc.tex".to_owned(), files));
+        }
+    }
+    documents.sort();
+    for (name, main, files) in documents {
+        let mut vfs = Vfs::new();
+        for (path, bytes) in files.into_iter().filter(|(path, _)| path != "MAIN") {
+            vfs.mount_file(&path, bytes).unwrap();
+        }
+        let root = vfs.file_id(&main).unwrap().unwrap();
+        let mut backend = WasmTexBackend::new(config()).unwrap();
+        backend.open_root(root, &vfs).unwrap();
+        let start = Instant::now();
+        let result = backend.converge_background(&vfs, &CancelToken::new());
+        let (pages, errors) = match result {
+            Ok(output) => (output.pages.len(), errors(&output)),
+            Err(error) => (0, vec![error.to_string()]),
+        };
+        let seconds = start.elapsed().as_secs_f32();
+        let error = errors.first().map_or("", String::as_str).replace('\n', " ");
+        println!(
+            "PAGES\t{name}\t{pages}\t{seconds:.1}\t{}\t{error}",
+            errors.len()
+        );
+    }
+}
