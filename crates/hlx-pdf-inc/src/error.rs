@@ -279,3 +279,12 @@ pub enum PdfError {
     #[error(transparent)]
     Scene(#[from] SceneError),
 }
+
+/// The part of an image decoding error that describes the file, without the internal image handle.
+pub(crate) fn image_error_reason(err: PdfError) -> String {
+    match err {
+        PdfError::InvalidImage { reason, .. } => reason,
+        PdfError::StreamDecompressionFailed { reason } => reason,
+        other => other.to_string(),
+    }
+}
