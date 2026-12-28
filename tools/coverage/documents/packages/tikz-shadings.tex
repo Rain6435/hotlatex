@@ -1,0 +1,5 @@
+\documentclass{article}
+\usepackage{tikz}\usetikzlibrary{patterns}
+\begin{document}
+\begin{tikzpicture}\shade[left color=red,right color=blue](0,0)rectangle(3,1);\shade[ball color=green](5,.5)circle(.5);\fill[opacity=.5,yellow](1,-.5)rectangle(5,.7);\fill[pattern=north east lines](0,-2)rectangle(3,-1);\begin{scope}[blend mode=multiply]\fill[cyan](4,-2)circle(.6);\fill[magenta](4.6,-2)circle(.6);\end{scope}\begin{scope}[transparency group,opacity=.5]\fill[red](7,-1.5)circle(.6);\fill[red](7.6,-1.5)circle(.6);\end{scope}\end{tikzpicture}
+\end{document}

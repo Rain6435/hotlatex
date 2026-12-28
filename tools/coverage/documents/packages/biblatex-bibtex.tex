@@ -1,0 +1,8 @@
+\documentclass{article}
+\begin{filecontents}[overwrite]{r.bib}
+@book{knuth,author={Donald E. Knuth},title={The {\TeX}book},year=1984,publisher={Addison-Wesley}}
+\end{filecontents}
+\usepackage[backend=bibtex]{biblatex}\addbibresource{r.bib}
+\begin{document}
+\textcite{knuth} wrote.\printbibliography
+\end{document}

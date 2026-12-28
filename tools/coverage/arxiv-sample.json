@@ -1,0 +1,218 @@
+[
+ {
+  "id": "math/9906005v1",
+  "category": "math.AG",
+  "year": 1999,
+  "kind": "gz",
+  "sha256": "1e96d3f558ac751892cd91d9b88753611e893051bb59628afbfa00072f659cba",
+  "bytes": 21824
+ },
+ {
+  "id": "1306.0432v3",
+  "category": "math.AG",
+  "year": 2013,
+  "kind": "gz",
+  "sha256": "ff14fdaf04b37189ac68198e894174d0e850eac25053a808eca9bcd159194abe",
+  "bytes": 33174
+ },
+ {
+  "id": "2506.02360v1",
+  "category": "math.AG",
+  "year": 2025,
+  "kind": "gz",
+  "sha256": "cae8a6f1de69496514c5d5ddc7716c55385162444c09e5feeed548e74f8744fe",
+  "bytes": 15146
+ },
+ {
+  "id": "hep-th/0606007v3",
+  "category": "hep-th",
+  "year": 2006,
+  "kind": "gz",
+  "sha256": "2d791dc536ad5ed026c4689982970ce932a7885d6a32fc036d92ec5a5dbef003",
+  "bytes": 19889
+ },
+ {
+  "id": "1906.01441v2",
+  "category": "hep-th",
+  "year": 2019,
+  "kind": "gz",
+  "sha256": "955d100bbda924822ed82bad62a511df73aa80963ea5e9d39c825c69bea13e13",
+  "bytes": 3019289
+ },
+ {
+  "id": "hep-th/9906015v3",
+  "category": "hep-th",
+  "year": 1999,
+  "kind": "gz",
+  "sha256": "f3371928c64224b1f7ee38d03ce70aab0f19f2033d6c070e8c5f74468d66165d",
+  "bytes": 69565
+ },
+ {
+  "id": "1306.0085v1",
+  "category": "astro-ph.GA",
+  "year": 2013,
+  "kind": "gz",
+  "sha256": "0d005336f21d2c705244bda5f140b279c57d2f5afa6242a8c38365a7b7aa0411",
+  "bytes": 501522
+ },
+ {
+  "id": "2506.01282v3",
+  "category": "astro-ph.GA",
+  "year": 2025,
+  "kind": "gz",
+  "sha256": "5edb2601e7dd595bbebcf273661b1e2b9f7ef6fcfdc81ef1b1f8fa11a779911a",
+  "bytes": 511095
+ },
+ {
+  "id": "2506.00769v2",
+  "category": "cond-mat.mtrl-sci",
+  "year": 2025,
+  "kind": "gz",
+  "sha256": "d227eb0ffde9c447fdb75ee98060107f8b9a1abdcab8c9898cda0e42dc7cde2f",
+  "bytes": 848954
+ },
+ {
+  "id": "cond-mat/0606033v1",
+  "category": "cond-mat.mtrl-sci",
+  "year": 2006,
+  "kind": "gz",
+  "sha256": "1f8d089a2e2b61ccbea73c1172a238e4af17ded4e0f8f73b420fdfefa50771f5",
+  "bytes": 638699
+ },
+ {
+  "id": "1906.00487v1",
+  "category": "cond-mat.mtrl-sci",
+  "year": 2019,
+  "kind": "gz",
+  "sha256": "aa8102bd8dcadba0279de3f59e347dd46ac94e58ea6ae105f9f372cdde03d339",
+  "bytes": 365403
+ },
+ {
+  "id": "math/9906002v1",
+  "category": "math.PR",
+  "year": 1999,
+  "kind": "gz",
+  "sha256": "d5b60d79a37a89447a03e4c9e463423a7445a7836df6736a7adc50cb40a13711",
+  "bytes": 6577
+ },
+ {
+  "id": "1306.0216v2",
+  "category": "math.PR",
+  "year": 2013,
+  "kind": "gz",
+  "sha256": "1cec99cd100856f3aeaceba17323f0c2bca427b7bdb974b4a96dc4c010bc9040",
+  "bytes": 90719
+ },
+ {
+  "id": "2506.01359v2",
+  "category": "math.PR",
+  "year": 2025,
+  "kind": "gz",
+  "sha256": "21eb913a00ebb6bfdb78e634503e65a8f055578487614cae14419bfb3b293dfb",
+  "bytes": 119268
+ },
+ {
+  "id": "quant-ph/0606005v1",
+  "category": "quant-ph",
+  "year": 2006,
+  "kind": "gz",
+  "sha256": "34d45ceac0b92f5f576140ff6fc1dc5da88f3ca75d080a819a60874b1987a5a5",
+  "bytes": 375040
+ },
+ {
+  "id": "1906.00292v4",
+  "category": "quant-ph",
+  "year": 2019,
+  "kind": "gz",
+  "sha256": "141761f119a6e04af43f5e1d79e10d4e6ab168c65b6632f9ffbf9c4011b6d869",
+  "bytes": 2939923
+ },
+ {
+  "id": "gr-qc/9906008v1",
+  "category": "quant-ph",
+  "year": 1999,
+  "kind": "gz",
+  "sha256": "5296c376c24ee473cbde47e310e977ea991638098fab763d2c42436f7406ae9e",
+  "bytes": 60196
+ },
+ {
+  "id": "1306.0160v2",
+  "category": "stat.ML",
+  "year": 2013,
+  "kind": "gz",
+  "sha256": "c9de8298f652f66a172251c9a391ece0f7df78fd30f2de4283396c05eed6adfe",
+  "bytes": 411777
+ },
+ {
+  "id": "2506.01016v3",
+  "category": "stat.ML",
+  "year": 2025,
+  "kind": "gz",
+  "sha256": "f97e3ce96a1641c18939fb100bb3f66d551f3ada82e1e0cc985e595adefdc17b",
+  "bytes": 5332155
+ },
+ {
+  "id": "1806.00265v1",
+  "category": "stat.ML",
+  "year": 2018,
+  "kind": "gz",
+  "sha256": "720973150c491b543ce91d81c81d80f5c0e679b35776ebb1f4e280017d176224",
+  "bytes": 1521402
+ },
+ {
+  "id": "1906.00198v1",
+  "category": "econ.EM",
+  "year": 2019,
+  "kind": "gz",
+  "sha256": "c5ef23735769e46c4373acf180549f3eb647cf7e67c7cd7c886936227d87f8b7",
+  "bytes": 116922
+ },
+ {
+  "id": "2506.00906v1",
+  "category": "q-bio.PE",
+  "year": 2025,
+  "kind": "gz",
+  "sha256": "85c58bbdb2088a9d26a96a95e2a449a818630d59289a28ed2ae57c1f685fe7e8",
+  "bytes": 1208489
+ },
+ {
+  "id": "1706.01710v1",
+  "category": "q-bio.PE",
+  "year": 2017,
+  "kind": "gz",
+  "sha256": "1cd9b8a3ab063e386c3d7c342a3b5c4361e232d020f264cc618e784ce29a680b",
+  "bytes": 29503
+ },
+ {
+  "id": "2506.01154v1",
+  "category": "eess.SP",
+  "year": 2025,
+  "kind": "gz",
+  "sha256": "00910d71d2b6adff1c1eaff34ba26fde6587f837aff8994ecf547a41fe101a95",
+  "bytes": 78432
+ },
+ {
+  "id": "1606.00189v1",
+  "category": "cs.CL",
+  "year": 2016,
+  "kind": "gz",
+  "sha256": "af30aedac442b77b1bb5968a7daa464a76ac9d2c709eff17fd013d58c4a4a9e3",
+  "bytes": 45942
+ },
+ {
+  "id": "1906.00274v1",
+  "category": "cs.CL",
+  "year": 2019,
+  "kind": "gz",
+  "sha256": "71750c189edf023b0dbdfd98bd4868e58f0d5133f6c27fcd126c9a258c9f4c06",
+  "bytes": 544098
+ },
+ {
+  "id": "1806.00674v1",
+  "category": "cs.CL",
+  "year": 2018,
+  "kind": "gz",
+  "sha256": "46caad9bed891f7d392be0981193a34183d18648ff97762a571ae060bd5a2a1b",
+  "bytes": 35824
+ }
+]
