@@ -189,3 +189,39 @@ fn a_rewind_replaces_pages_that_were_never_taken() {
         assert!(edited.converged);
     }
 }
+
+#[test]
+fn a_cancelled_translation_continues_where_it_stopped() {
+    let mut host = Host::new();
+    host.ship(1, 10.0);
+    host.ship(2, 20.0);
+    host.stream
+        .finish("Output written on main.xdv (2 pages).".to_owned());
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let result = host.backend.converge_background(&host.vfs, &cancel);
+    assert!(matches!(result, Err(BackendError::Cancelled)));
+    assert!(host.backend.has_pending_work());
+    let output = host.converge();
+    assert_eq!((output.pages.len(), output.converged), (2, true));
+}
+
+#[test]
+fn a_page_with_too_many_items_is_cut_off() {
+    let mut host = Host::new();
+    let mut xdv = XdvBuilder::new();
+    xdv.preamble(7, "stream");
+    xdv.bop(1).down4(pt_to_sp(100.0));
+    for _ in 0..500_010 {
+        xdv.set_rule(1000, 1000);
+    }
+    xdv.eop();
+    host.stream.push_page(xdv.into_bytes(), Vec::new());
+    let output = host.converge();
+    assert_eq!(output.pages[0].items.len(), 500_000);
+    assert!(
+        output.diagnostics[0]
+            .message
+            .contains("more than 500000 items")
+    );
+}

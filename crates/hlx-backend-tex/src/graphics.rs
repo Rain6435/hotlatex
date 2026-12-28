@@ -46,6 +46,12 @@ const LINK_LINE_GAP_PT: f64 = 1.0;
 /// Maximum depth of `pdf:bxobj` inside another.
 const MAX_FORM_DEPTH: usize = 8;
 
+/// Items of a page. A few bytes of TeX source can ask for millions, which nobody could look at.
+const MAX_PAGE_ITEMS: usize = 500_000;
+
+/// Problems that are reported for a document.
+const MAX_WARNINGS: usize = 1000;
+
 /// Non-fatal problem found while lowering XDV specials.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct XdvWarning {
@@ -169,6 +175,8 @@ pub(crate) struct PageGraphics {
     coords_overflow: usize,
     groups: Vec<OpenGroup>,
     items: Vec<SceneItem>,
+    /// Items of the page so far, also in groups and forms.
+    item_count: usize,
     path: Vec<PathCmd>,
     subpath_start: Option<Point>,
     current_point: Option<Point>,
@@ -208,6 +216,7 @@ impl PageGraphics {
             coords_overflow: 0,
             groups: Vec::new(),
             items: Vec::new(),
+            item_count: 0,
             path: Vec::new(),
             subpath_start: None,
             current_point: None,
@@ -304,7 +313,7 @@ impl PageGraphics {
             page_index: self.page_index,
             message,
         };
-        if !self.warnings.contains(&warning) {
+        if self.warnings.len() < MAX_WARNINGS && !self.warnings.contains(&warning) {
             self.warnings.push(warning);
         }
     }
@@ -346,6 +355,19 @@ impl PageGraphics {
         id
     }
 
+    /// Counts another item, or returns `false` if the page is full.
+    fn has_space(&mut self) -> bool {
+        let has_space = self.item_count < MAX_PAGE_ITEMS;
+        if has_space {
+            self.item_count += 1;
+        } else {
+            self.warn(format!(
+                "left out the rest of a page with more than {MAX_PAGE_ITEMS} items"
+            ));
+        }
+        has_space
+    }
+
     /// Appends `kind` to the innermost open group, dropping (with a warning) invalid geometry.
     pub(crate) fn push(&mut self, bbox: Rect, kind: SceneKind) {
         self.push_with_opacity(bbox, kind, self.state.fill_opacity);
@@ -354,6 +376,9 @@ impl PageGraphics {
     fn push_with_opacity(&mut self, bbox: Rect, kind: SceneKind, opacity: f32) {
         if !in_range(&[bbox.x, bbox.y, bbox.width, bbox.height]) {
             self.warn("dropped an item with out-of-range geometry".to_owned());
+            return;
+        }
+        if !self.has_space() {
             return;
         }
         let id = self.alloc_item_id();
@@ -634,6 +659,9 @@ impl PageGraphics {
 
     /// Emits a link annotation for `rect`, given in page space.
     pub(crate) fn push_link(&mut self, rect: Rect, target: LinkTarget) {
+        if !self.has_space() {
+            return;
+        }
         let id = self.alloc_item_id();
         let kind = SceneKind::LinkAnnotation(LinkAnnotation { rect, target });
         match SceneItem::new(id, rect, SpanId::DETACHED, None, kind) {
