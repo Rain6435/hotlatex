@@ -247,6 +247,7 @@ impl HotLatexEngine {
         self.pdf_session = fresh_session;
         self.current_doc = Some(initial_doc);
         self.committed_pages = output.pages;
+        let diagnostics = self.with_image_diagnostics(diagnostics);
         self.last_diagnostics = diagnostics.clone();
         self.pending_edits.clear();
         self.pending_vfs_changes.clear();
@@ -760,6 +761,34 @@ impl HotLatexEngine {
         }
     }
 
+    /// Appends a warning for every image that the PDF shows as a placeholder. The warnings come
+    /// from the PDF session, so they stay until the image is readable or no longer used.
+    fn with_image_diagnostics(&self, mut diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
+        let Some(doc) = &self.current_doc else {
+            return diagnostics;
+        };
+        for failure in self.pdf_session.image_failures(&doc.resources) {
+            let path = self.tracked_files.iter().find_map(|&file_id| {
+                let file = self.vfs.read(file_id).ok()?;
+                (file.hash == failure.content_hash).then(|| self.vfs.path(file_id).ok())?
+            });
+            let name =
+                path.map_or_else(|| failure.image_id.to_string(), |path| format!("`{path}`"));
+            diagnostics.push(Diagnostic::new(
+                Severity::Warning,
+                DiagnosticCode::MissingImage,
+                SpanId::DETACHED,
+                None,
+                format!(
+                    "image {name} cannot be read and is shown as a placeholder: {}",
+                    failure.reason
+                ),
+                None,
+            ));
+        }
+        diagnostics
+    }
+
     fn refresh_live_line_index(&mut self, file_id: FileId) {
         if let Ok(resolved) = self.vfs.read(file_id)
             && let Ok(text) = std::str::from_utf8(&resolved.bytes)
@@ -893,10 +922,9 @@ impl HotLatexEngine {
                     format!("{failure} (previous revision preserved): {err}"),
                     None,
                 );
-                self.last_diagnostics = vec![diag.clone()];
-                self.emit(EngineEvent::DiagnosticsUpdated {
-                    diagnostics: vec![diag],
-                });
+                let diagnostics = self.with_image_diagnostics(vec![diag]);
+                self.last_diagnostics = diagnostics.clone();
+                self.emit(EngineEvent::DiagnosticsUpdated { diagnostics });
                 return Ok(None);
             }
         };
@@ -930,10 +958,9 @@ impl HotLatexEngine {
             }
             Err(err) => {
                 let diag = synthesize_error_diagnostic(&err);
-                self.last_diagnostics = vec![diag.clone()];
-                self.emit(EngineEvent::DiagnosticsUpdated {
-                    diagnostics: vec![diag],
-                });
+                let diagnostics = self.with_image_diagnostics(vec![diag]);
+                self.last_diagnostics = diagnostics.clone();
+                self.emit(EngineEvent::DiagnosticsUpdated { diagnostics });
                 return Ok(None);
             }
         };
@@ -951,6 +978,7 @@ impl HotLatexEngine {
             } else {
                 output.diagnostics
             };
+            let diagnostics = self.with_image_diagnostics(diagnostics);
             self.last_diagnostics = diagnostics.clone();
             self.emit(EngineEvent::DiagnosticsUpdated { diagnostics });
             return Ok(None);
@@ -967,7 +995,7 @@ impl HotLatexEngine {
         self.metrics.viewport_compiles = self.metrics.viewport_compiles.saturating_add(1);
         self.metrics.coalesced_edits = self.metrics.coalesced_edits.saturating_add(coalesced_count);
 
-        let diagnostics = output.diagnostics;
+        let diagnostics = self.with_image_diagnostics(output.diagnostics);
         let has_error = diagnostics.iter().any(|d| d.severity == Severity::Error);
         let diag_changed = diagnostics != self.last_diagnostics;
         self.last_diagnostics = diagnostics.clone();
@@ -1003,10 +1031,9 @@ impl HotLatexEngine {
             }
             Err(err) => {
                 let diag = synthesize_error_diagnostic(&err);
-                self.last_diagnostics = vec![diag.clone()];
-                self.emit(EngineEvent::DiagnosticsUpdated {
-                    diagnostics: vec![diag],
-                });
+                let diagnostics = self.with_image_diagnostics(vec![diag]);
+                self.last_diagnostics = diagnostics.clone();
+                self.emit(EngineEvent::DiagnosticsUpdated { diagnostics });
                 return Ok(None);
             }
         };
@@ -1024,6 +1051,7 @@ impl HotLatexEngine {
             } else {
                 output.diagnostics
             };
+            let diagnostics = self.with_image_diagnostics(diagnostics);
             self.last_diagnostics = diagnostics.clone();
             self.emit(EngineEvent::DiagnosticsUpdated { diagnostics });
             return Ok(None);
@@ -1039,7 +1067,7 @@ impl HotLatexEngine {
         self.metrics.background_compiles = self.metrics.background_compiles.saturating_add(1);
         self.metrics.coalesced_edits = self.metrics.coalesced_edits.saturating_add(coalesced_count);
 
-        let diagnostics = output.diagnostics;
+        let diagnostics = self.with_image_diagnostics(output.diagnostics);
         let has_error = diagnostics.iter().any(|d| d.severity == Severity::Error);
         let diag_changed = diagnostics != self.last_diagnostics;
         self.last_diagnostics = diagnostics.clone();
