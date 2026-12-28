@@ -1136,6 +1136,13 @@ fn images_without_readable_data_become_placeholders() {
 
     // The missing bytes arrive: the page that shows the image is written again.
     session.provide_image_bytes(late_hash, good);
+    // An update that fails keeps the placeholder and its failure.
+    let mut wrong = diff.clone();
+    wrong.removed_pages = vec![2, 2];
+    let mut fewer = doc0.clone();
+    fewer.pages.truncate(1);
+    assert!(session.apply_diff(&wrong, &fewer, &resources).is_err());
+    assert_eq!(session.image_failures(&resources).len(), 2);
     let patch = session
         .apply_diff(&diff, &doc0, &resources)
         .unwrap()
@@ -1150,4 +1157,65 @@ fn images_without_readable_data_become_placeholders() {
     let compacted = session.compact_in_place(&doc0, &resources).unwrap();
     assert_eq!(session.image_failures(&resources), failures);
     assert_qpdf_check(&compacted, "placeholder_compacted");
+}
+
+#[test]
+fn image_data_that_no_page_needs_adds_no_revision() {
+    let mut resources = ResourceRegistry::new();
+    let mut session = IncrementalPdfSession::new(PdfVersion::Pdf20, *b"hlx-t06-img-0002");
+    let font = register_font(&mut resources, &mut session, "HLXImg-Regular", 0);
+    let good = make_rgba_png(2, 2);
+    let late_hash = ContentHash::hash_bytes(&good);
+    let late = resources
+        .register_image(ImageDescriptor {
+            format: ImageFormat::Png,
+            intrinsic_size: Size {
+                width: 2.0,
+                height: 2.0,
+            },
+            content_hash: late_hash,
+        })
+        .unwrap();
+    let rect = Rect::new(72.0, 72.0, 100.0, 100.0).unwrap();
+    let image = SceneItem::new(
+        ItemId::from_raw(7),
+        rect,
+        SpanId::from_raw(1),
+        None,
+        SceneKind::Image(ImageItem {
+            image_id: late,
+            dest_rect: rect,
+            transform: Transform2D::IDENTITY,
+        }),
+    )
+    .unwrap();
+    let with_image = DocumentScene::new(
+        vec![PageScene::new(0, Size::US_LETTER, vec![image], &resources).unwrap()],
+        resources.clone(),
+    )
+    .unwrap();
+    let without = DocumentScene::new(
+        vec![make_text_page(0, font, "ABC", &resources)],
+        resources.clone(),
+    )
+    .unwrap();
+
+    session.initialize(&with_image, &resources).unwrap();
+    session
+        .apply_diff(&diff_documents(&with_image, &without), &without, &resources)
+        .unwrap()
+        .unwrap();
+    session.provide_image_bytes(late_hash, good);
+    for _ in 0..2 {
+        let same = diff_documents(&without, &without);
+        let patch = session.apply_diff(&same, &without, &resources).unwrap();
+        assert!(patch.is_none());
+    }
+
+    // When the figure comes back, it is the image and not the old placeholder.
+    let back = diff_documents(&without, &with_image);
+    let patch = session.apply_diff(&back, &with_image, &resources).unwrap();
+    assert!(patch.unwrap().appended_bytes.len() > 300);
+    assert!(session.image_failures(&resources).is_empty());
+    assert_qpdf_check(session.full_bytes(), "placeholder_returns");
 }

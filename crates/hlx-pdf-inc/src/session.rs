@@ -250,6 +250,7 @@ impl IncrementalPdfSession {
             }
         }
         let mut decoded_images: BTreeMap<ContentHash, DecodedImage> = BTreeMap::new();
+        let mut image_problems = self.image_problems.clone();
         for &image_id in &opt_images {
             let res = resources
                 .image(image_id)
@@ -260,7 +261,7 @@ impl IncrementalPdfSession {
                 e.insert(decode_or_placeholder(
                     res,
                     &self.image_bytes,
-                    &mut self.image_problems,
+                    &mut image_problems,
                 ));
             }
         }
@@ -449,6 +450,7 @@ impl IncrementalPdfSession {
         self.page_tree = Some(page_tree);
         self.font_registry = font_registry;
         self.image_registry = image_registry;
+        self.image_problems = image_problems;
         self.ext_gstates = ext_gstates;
         self.page_meta = page_meta;
         self.prev_xref_offset = Some(xref_res.xref_abs_offset);
@@ -544,20 +546,8 @@ impl IncrementalPdfSession {
             })
             .map(|(&hash, _)| hash)
             .collect();
-
-        let has_changes = !recovered.is_empty()
-            || !diff.inserted_pages.is_empty()
-            || !diff.removed_pages.is_empty()
-            || !pdf_modified_indices.is_empty()
-            || has_new_unregistered_font
-            || has_new_unregistered_image;
-        if !has_changes {
-            return Ok(None);
-        }
-
-        resources.validate()?;
-
-        // Pages that show a recovered image refer to its new object.
+        // Pages that show a recovered image refer to its new object. An image that no page shows
+        // is no reason for a revision; its placeholder is replaced once a page needs it.
         if !recovered.is_empty() {
             for (idx, page) in (0u32..).zip(&doc.pages) {
                 let (mut fonts, mut images) = (BTreeSet::new(), BTreeSet::new());
@@ -572,6 +562,17 @@ impl IncrementalPdfSession {
                 }
             }
         }
+
+        let has_changes = !diff.inserted_pages.is_empty()
+            || !diff.removed_pages.is_empty()
+            || !pdf_modified_indices.is_empty()
+            || has_new_unregistered_font
+            || has_new_unregistered_image;
+        if !has_changes {
+            return Ok(None);
+        }
+
+        resources.validate()?;
 
         // Determine dirty pages to re-lower.
         let mut dirty_page_indices: BTreeSet<u32> = BTreeSet::new();
@@ -628,6 +629,7 @@ impl IncrementalPdfSession {
             }
         }
         let mut decoded_new_images: BTreeMap<ContentHash, DecodedImage> = BTreeMap::new();
+        let mut image_problems = self.image_problems.clone();
         for &image_id in &images_to_register {
             let res = resources
                 .image(image_id)
@@ -635,8 +637,7 @@ impl IncrementalPdfSession {
             let needs_hash = self.image_registry.get_by_hash(res.content_hash).is_none()
                 || recovered.contains(&res.content_hash);
             if needs_hash && !decoded_new_images.contains_key(&res.content_hash) {
-                let decoded =
-                    decode_or_placeholder(res, &self.image_bytes, &mut self.image_problems);
+                let decoded = decode_or_placeholder(res, &self.image_bytes, &mut image_problems);
                 decoded_new_images.insert(res.content_hash, decoded);
             }
         }
@@ -672,6 +673,9 @@ impl IncrementalPdfSession {
             .iter()
             .filter_map(|&hash| image_registry.forget(hash))
             .collect();
+        // Recovered images that this revision does not need are decoded when a page shows them.
+        image_problems
+            .retain(|hash, problem| *problem != ImageProblem::Missing || !recovered.contains(hash));
         for &image_id in &images_to_register {
             let res = resources
                 .image(image_id)
@@ -932,6 +936,7 @@ impl IncrementalPdfSession {
         self.page_tree = Some(tree);
         self.font_registry = font_registry;
         self.image_registry = image_registry;
+        self.image_problems = image_problems;
         self.ext_gstates = ext_gstates;
         self.page_meta = page_meta;
         self.prev_xref_offset = Some(xref_res.xref_abs_offset);
