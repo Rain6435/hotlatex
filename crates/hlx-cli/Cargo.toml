@@ -3,7 +3,8 @@ name = "hlx-cli"
 description = "Command-line interface for the hotlatex incremental LaTeX-to-PDF engine."
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+# Wasmtime needs a newer one than the rest of the workspace.
+rust-version = "1.98"
 license.workspace = true
 repository.workspace = true
 

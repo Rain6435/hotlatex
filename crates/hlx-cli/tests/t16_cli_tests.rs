@@ -491,3 +491,34 @@ fn hlx_compile_with_the_tex_backend_embeds_the_real_fonts() {
         );
     }
 }
+
+/// Compiles with full LaTeX, whose files `HLX_TEX_DIR` names.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn full_latex_does_not_follow_links_out_of_the_project() {
+    let dir = TempDir::new("wasmtex_links");
+    let paper = dir.path().join("paper");
+    fs::create_dir(&paper).unwrap();
+    fs::write(dir.path().join("secret.tex"), "secret").unwrap();
+    fs::write(paper.join("real.tex"), "real").unwrap();
+    for (target, link) in [("../secret.tex", "link.tex"), ("real.tex", "inner.tex")] {
+        std::os::unix::fs::symlink(target, paper.join(link)).unwrap();
+    }
+    for (name, succeeds) in [("inner", true), ("link", false)] {
+        let source = "\\documentclass{article}\\begin{document}\\input{NAME}\\end{document}";
+        let main = paper.join("main.tex");
+        fs::write(&main, source.replace("NAME", name)).unwrap();
+        let output = Command::new(HLX_BIN)
+            .args(["compile", "--backend", "wasmtex"])
+            .arg(&main)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.success(), succeeds, "{name}: {stderr}");
+        assert!(
+            succeeds || stderr.contains("`link.tex' not found"),
+            "{stderr}"
+        );
+    }
+}

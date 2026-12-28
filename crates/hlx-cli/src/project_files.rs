@@ -2,10 +2,12 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
 
 use hlx_vfs::{FileProvider, VfsError};
 
 use crate::error::CliError;
+use crate::project::modified_time;
 
 /// Largest project file that is handed to TeX.
 const MAX_FILE_SIZE: u64 = 256 << 20;
@@ -15,13 +17,21 @@ const LEFTOVERS: [&str; 9] = [
     "log", "toc", "lof", "lot", "out", "nav", "snm", "vrb", "bcf",
 ];
 
+/// File that TeX has read.
+#[derive(Debug, Clone)]
+pub(crate) struct FileRead {
+    pub(crate) bytes: Arc<[u8]>,
+    /// Modification time from before that.
+    pub(crate) modified: Option<SystemTime>,
+}
+
 /// The directory of the root file. TeX itself knows best which packages and figures it needs.
 #[derive(Debug)]
 pub(crate) struct ProjectFiles {
     root: PathBuf,
     /// Name of the root file without `.tex`, which LaTeX uses for the files that it writes.
     job_name: String,
-    read: Mutex<BTreeMap<String, Arc<[u8]>>>,
+    read: Mutex<BTreeMap<String, FileRead>>,
 }
 
 impl ProjectFiles {
@@ -41,8 +51,13 @@ impl ProjectFiles {
     }
 
     /// Takes the files that were read since the last call.
-    pub(crate) fn read_so_far(&self) -> BTreeMap<String, Arc<[u8]>> {
+    pub(crate) fn read_so_far(&self) -> BTreeMap<String, FileRead> {
         std::mem::take(&mut *self.read.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Whether `path` is a file in the directory, also after following links.
+    pub(crate) fn contains(&self, path: &Path) -> bool {
+        fs::canonicalize(path).is_ok_and(|path| path.starts_with(&self.root) && path.is_file())
     }
 
     fn is_leftover(&self, path: &str) -> bool {
@@ -58,10 +73,8 @@ impl FileProvider for ProjectFiles {
             return Ok(None);
         }
         // Links must not lead out of the project, since a document can print what it reads.
-        let Ok(path) = fs::canonicalize(self.root.join(canonical_path)) else {
-            return Ok(None);
-        };
-        if !path.starts_with(&self.root) || !path.is_file() {
+        let path = self.root.join(canonical_path);
+        if !self.contains(&path) {
             return Ok(None);
         }
         let error = |message: String| VfsError::ProviderError {
@@ -72,10 +85,17 @@ impl FileProvider for ProjectFiles {
         if size.len() > MAX_FILE_SIZE {
             return Err(error("the file is too large".to_owned()));
         }
+        let modified = modified_time(&path);
         let bytes = fs::read(&path).map_err(|source| error(source.to_string()))?;
         let bytes: Arc<[u8]> = Arc::from(bytes);
         let mut read = self.read.lock().unwrap_or_else(PoisonError::into_inner);
-        read.insert(canonical_path.to_owned(), Arc::clone(&bytes));
+        // If TeX reads a file twice and it changed in between, the time of the first one counts, so
+        // that `watch` has another look at it.
+        read.entry(canonical_path.to_owned())
+            .or_insert_with(|| FileRead {
+                bytes: Arc::clone(&bytes),
+                modified,
+            });
         Ok(Some(bytes))
     }
 }

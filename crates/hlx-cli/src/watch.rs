@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use hlx_backend::Severity;
 use hlx_engine::{CompactionPolicy, EngineEvent, HotLatexEngine, Rect, RevisionPatch};
@@ -14,7 +14,7 @@ use crate::cli::{BackendArgs, default_output_path, new_engine};
 use crate::diagnostics::print_diagnostics;
 use crate::diff::compute_minimal_utf8_edit;
 use crate::error::CliError;
-use crate::project::{ProjectWorkspace, deterministic_doc_seed};
+use crate::project::{ProjectWorkspace, deterministic_doc_seed, modified_time};
 
 static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 const WATCH_POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -229,25 +229,13 @@ pub(crate) fn run_watch(
         reason: err.to_string(),
     })?;
 
-    let mut mtime_cache: Vec<(hlx_vfs::FileId, Option<SystemTime>)> = workspace
-        .tracked_file_ids()
-        .into_iter()
-        .map(|fid| {
-            let mtime = workspace
-                .file(fid)
-                .and_then(|f| fs::metadata(&f.disk_path).ok())
-                .and_then(|m| m.modified().ok());
-            (fid, mtime)
-        })
-        .collect();
-
     while running.load(Ordering::SeqCst) {
         thread::sleep(WATCH_POLL_INTERVAL);
         if !running.load(Ordering::SeqCst) {
             break;
         }
 
-        let changed = poll_and_apply_changes(&mut workspace, &mut engine, &mut mtime_cache)?;
+        let changed = poll_and_apply_changes(&mut workspace, &mut engine)?;
         if !changed {
             continue;
         }
@@ -304,13 +292,7 @@ pub(crate) fn run_watch(
         }
 
         let _ = engine.drive_background_convergence()?;
-        for file_id in workspace.track_read_files(&mut engine)? {
-            let mtime = workspace
-                .file(file_id)
-                .and_then(|f| fs::metadata(&f.disk_path).ok())
-                .and_then(|m| m.modified().ok());
-            update_mtime_cache(&mut mtime_cache, file_id, mtime);
-        }
+        workspace.track_read_files(&mut engine)?;
         let bg_events = engine.poll_events();
         let compacted = bg_events
             .iter()
@@ -376,42 +358,33 @@ pub(crate) fn run_watch(
 fn poll_and_apply_changes(
     workspace: &mut ProjectWorkspace,
     engine: &mut HotLatexEngine,
-    mtime_cache: &mut Vec<(hlx_vfs::FileId, Option<SystemTime>)>,
 ) -> Result<bool, CliError> {
     let tracked = workspace.tracked_file_ids();
     let mut any_changed = false;
 
     for file_id in tracked {
-        let Some((disk_path, is_text, vpath)) = workspace
+        let Some((disk_path, is_text, vpath, last_modified)) = workspace
             .file(file_id)
-            .map(|f| (f.disk_path.clone(), f.is_text, f.vpath.clone()))
+            .map(|f| (f.disk_path.clone(), f.is_text, f.vpath.clone(), f.modified))
         else {
             continue;
         };
 
-        let cur_mtime = fs::metadata(&disk_path)
-            .ok()
-            .and_then(|m| m.modified().ok());
-        let cached_mtime = mtime_cache
-            .iter()
-            .find(|(fid, _)| *fid == file_id)
-            .and_then(|(_, m)| *m);
-
+        let modified = modified_time(&disk_path);
         // Read the file whenever mtime changed (or is unavailable on this filesystem).
-        let should_read = cur_mtime.is_none() || cur_mtime != cached_mtime;
+        let should_read = modified.is_none() || modified != last_modified;
         if !should_read {
             continue;
         }
 
         // Wait briefly for editors doing non-atomic truncate+write saves to finish flushing.
         thread::sleep(WATCH_SETTLE_DELAY);
-        let Ok(new_bytes) = fs::read(&disk_path) else {
+        let Some((new_bytes, modified)) = workspace.read(&disk_path) else {
             continue;
         };
-        let settled_mtime = fs::metadata(&disk_path)
-            .ok()
-            .and_then(|m| m.modified().ok());
-        update_mtime_cache(mtime_cache, file_id, settled_mtime);
+        if let Some(entry) = workspace.file_mut(file_id) {
+            entry.modified = modified;
+        }
 
         if is_text {
             let Ok(new_text) = std::str::from_utf8(&new_bytes) else {
@@ -434,14 +407,7 @@ fn poll_and_apply_changes(
                 entry.last_text = Some(new_text.to_owned());
                 entry.last_bytes = new_bytes;
             }
-            let newly_added = workspace.discover_new_references(file_id, engine)?;
-            for new_id in newly_added {
-                let new_mtime = workspace
-                    .file(new_id)
-                    .and_then(|f| fs::metadata(&f.disk_path).ok())
-                    .and_then(|m| m.modified().ok());
-                update_mtime_cache(mtime_cache, new_id, new_mtime);
-            }
+            workspace.discover_new_references(file_id, engine)?;
             any_changed = true;
         } else {
             let unchanged = workspace
@@ -461,23 +427,102 @@ fn poll_and_apply_changes(
     Ok(any_changed)
 }
 
-fn update_mtime_cache(
-    cache: &mut Vec<(hlx_vfs::FileId, Option<SystemTime>)>,
-    file_id: hlx_vfs::FileId,
-    mtime: Option<SystemTime>,
-) {
-    if let Some((_, slot)) = cache.iter_mut().find(|(fid, _)| *fid == file_id) {
-        *slot = mtime;
-    } else {
-        cache.push((file_id, mtime));
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use hlx_engine::Rect;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, SystemTime};
 
-    use super::format_watch_telemetry;
+    use hlx_engine::{EngineConfig, HotLatexEngine, Rect};
+    use hlx_vfs::FileProvider;
+
+    use super::{format_watch_telemetry, poll_and_apply_changes};
+    use crate::cli::BackendArg;
+    use crate::project::ProjectWorkspace;
+
+    fn directory(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("hlx-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(path.join("paper")).unwrap();
+        path
+    }
+
+    /// Writes a file with a modification time that differs from all others.
+    fn write(path: &Path, text: &str, seconds: u64) {
+        fs::write(path, text).unwrap();
+        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + seconds);
+        let file = fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(time).unwrap();
+    }
+
+    fn text<'a>(workspace: &'a ProjectWorkspace, name: &str) -> Option<&'a str> {
+        let files = workspace.tracked_file_ids().into_iter();
+        let mut files = files.filter_map(|id| workspace.file(id));
+        files.find(|file| file.vpath == name)?.last_text.as_deref()
+    }
+
+    #[test]
+    fn edits_during_the_first_compilation_are_noticed() {
+        let base = directory("early-edits");
+        let main = base.join("paper/main.tex");
+        write(&main, "\\input{part}", 1);
+        let part = base.join("paper/part.tex");
+        write(&part, "one", 1);
+        let style = base.join("paper/local.sty");
+        write(&style, "one", 1);
+
+        let mut engine = HotLatexEngine::new(EngineConfig::default()).unwrap();
+        let mut workspace =
+            ProjectWorkspace::load_into(&main, &mut engine, BackendArg::WasmTex).unwrap();
+        // Read by TeX itself, while the document is typeset.
+        let directory = workspace.directory.clone().unwrap();
+        directory.read_file("local.sty").unwrap().unwrap();
+        write(&part, "two", 2);
+        write(&style, "two", 2);
+        workspace.track_read_files(&mut engine).unwrap();
+
+        assert!(poll_and_apply_changes(&mut workspace, &mut engine).unwrap());
+        for name in ["part.tex", "local.sty"] {
+            assert_eq!(text(&workspace, name), Some("two"));
+        }
+        assert!(!poll_and_apply_changes(&mut workspace, &mut engine).unwrap());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_out_of_the_project_are_not_followed() {
+        use std::os::unix::fs::symlink;
+
+        let base = directory("links");
+        write(&base.join("secret.tex"), "secret", 1);
+        let main = base.join("paper/main.tex");
+        write(&main, "\\input{link}\\input{inner}\\input{later}", 1);
+        write(&base.join("paper/real.tex"), "real", 1);
+        write(&base.join("paper/later.tex"), "real", 1);
+        for (target, link) in [
+            ("../secret.tex", "link.tex"),
+            ("../secret.tex", "main.bbl"),
+            ("real.tex", "inner.tex"),
+        ] {
+            symlink(target, base.join("paper").join(link)).unwrap();
+        }
+
+        let mut engine = HotLatexEngine::new(EngineConfig::default()).unwrap();
+        let mut workspace =
+            ProjectWorkspace::load_into(&main, &mut engine, BackendArg::WasmTex).unwrap();
+        for name in ["link.tex", "main.bbl"] {
+            assert_eq!(text(&workspace, name), None);
+        }
+        assert_eq!(text(&workspace, "inner.tex"), Some("real"));
+
+        // A file may also become such a link later.
+        fs::remove_file(base.join("paper/later.tex")).unwrap();
+        symlink("../secret.tex", base.join("paper/later.tex")).unwrap();
+        assert!(!poll_and_apply_changes(&mut workspace, &mut engine).unwrap());
+        assert_eq!(text(&workspace, "later.tex"), Some("real"));
+        fs::remove_dir_all(base).unwrap();
+    }
 
     #[test]
     fn formats_watch_telemetry_variants() {
