@@ -308,6 +308,20 @@ fn files_that_the_document_writes_can_be_read_back() {
 
 #[test]
 #[ignore = "needs HLX_TEX_DIR"]
+fn files_that_an_included_file_contains_are_written_again() {
+    let mut document = Document::text(
+        "\\documentclass{article}\n\\begin{document}\n\\input{outer}\\input{inner}\n\
+         \\end{document}\n",
+    );
+    let outer = "\\begin{filecontents}{inner.tex}\nOne.\n\\end{filecontents}\n";
+    document.mount("outer.tex", outer);
+    assert_eq!(document.converge().pages.len(), 1);
+    document.replace("outer.tex", "One.", "One.\\newpage Two.");
+    assert_eq!(document.assert_like_new("contained file").pages.len(), 2);
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
 fn opentype_fonts_get_xelatex() {
     for loads in [
         "\\usepackage{fontspec}\\setmainfont{TeX Gyre Pagella}",
@@ -403,11 +417,80 @@ fn deep_recursion_is_an_error() {
     nested.push_str(&"\\ifnum0=0".repeat(20_000));
     nested.push_str("\\relax\n\\end{document}\n");
     let mut document = Document::text(&nested);
-    // Whatever comes out, the process survives.
+    let vfs = document.vfs.clone();
     let result = document
         .backend
-        .converge_background(&document.vfs, &CancelToken::new());
-    println!("{:?}", result.map(|output| errors(&output)));
+        .converge_background(&vfs, &CancelToken::new());
+    let message = result.unwrap_err().to_string();
+    assert!(message.contains("TeX capacity exceeded"), "{message}");
+    // The backend is as good as new.
+    document.replace("main.tex", &"\\ifnum0=0".repeat(20_000), "1 Text.");
+    let output = document.assert_like_new("shorter document");
+    assert_eq!((output.pages.len(), errors(&output)), (1, vec![]));
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn a_document_recovers_after_it_broke_off() {
+    let body = "\\section{One}\\label{one}\\newpage\n\\section{Two} See \\ref{one}.";
+    let source = |body: &str| {
+        format!("\\documentclass{{article}}\n\\begin{{document}}\n{body}\n\\end{{document}}\n")
+    };
+    let mut document = Document::text(&source(body));
+    let original = hashes(&document.converge());
+    for broken in [
+        // The file ends in the middle of an argument, on the second page and before the first.
+        ("Two}", "Two"),
+        ("\\section{One}", "\\csname "),
+        ("\\documentclass", "\\documentclas"),
+    ] {
+        document.replace("main.tex", broken.0, broken.1);
+        let vfs = document.vfs.clone();
+        let result = document
+            .backend
+            .converge_background(&vfs, &CancelToken::new());
+        assert!(result.map_or(true, |output| !errors(&output).is_empty()));
+        document.replace("main.tex", broken.1, broken.0);
+        assert_eq!(hashes(&document.converge()), original, "{broken:?}");
+    }
+
+    // The first run ever breaks off.
+    let mut document = Document::text(&source("\\section{A}\\textbf{"));
+    let vfs = document.vfs.clone();
+    let _ = document
+        .backend
+        .converge_background(&vfs, &CancelToken::new());
+    document.replace("main.tex", "\\textbf{", "\\textbf{B}");
+    document.assert_like_new("after a first run that broke off");
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn millions_of_items_on_a_page_take_seconds() {
+    let mut document = Document::text(
+        "\\documentclass{article}\n\\begin{document}\n\\shipout\\hbox{\\xleaders\\hbox to 1000sp\
+         {\\vrule width 1sp height 1pt\\hss}\\hskip 5000pt}\n\\end{document}\n",
+    );
+    let start = Instant::now();
+    let output = document.converge();
+    let elapsed = start.elapsed();
+    println!("{} items in {elapsed:.1?}", output.pages[0].items.len());
+    assert!(output.pages[0].items.len() > 300_000);
+    assert!(elapsed < Duration::from_secs(30), "{elapsed:?}");
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn sizes_of_files_are_current() {
+    let mut document = Document::text(
+        "\\documentclass{article}\n\\begin{document}\nSize: \\filesize{part.tex}\n\
+         \\end{document}\n",
+    );
+    document.mount("part.tex", "short");
+    let original = hashes(&document.converge());
+    document.replace("part.tex", "short", "much longer");
+    let output = document.assert_like_new("another size");
+    assert_ne!(hashes(&output), original);
 }
 
 #[test]
