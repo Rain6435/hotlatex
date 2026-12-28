@@ -1,7 +1,18 @@
 use std::path::{Path, PathBuf};
 
-use clap::{Parser, Subcommand, ValueEnum};
-use hlx_engine::{BackendKind, CompactionPolicy, EngineConfig, ExportProfile, TexWorkerConfig};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use hlx_backend::BackendError;
+use hlx_backend_wasmtex::{ENGINE_DATE, ModuleCache, WasmTexBackend, WasmTexConfig};
+use hlx_engine::{
+    BackendKind, CompactionPolicy, EngineConfig, ExportProfile, HotLatexEngine, TexWorkerConfig,
+};
+
+use crate::error::CliError;
+
+/// Directory with the files for `--backend wasmtex`.
+const TEX_DIR_ENV: &str = "HLX_TEX_DIR";
+/// Seconds since 1970, as used by other tools for reproducible builds.
+const DATE_ENV: &str = "SOURCE_DATE_EPOCH";
 
 /// Command-line interface for the `hotlatex` (`hlx`) incremental LaTeX-to-PDF engine.
 #[derive(Debug, Parser)]
@@ -23,6 +34,24 @@ pub enum BackendArg {
     Rust,
     /// Checkpointed XeTeX/Tectonic worker backend (`hlx-backend-tex`).
     Tex,
+    /// Full LaTeX with XeTeX in WebAssembly, without an installed TeX (`hlx-backend-wasmtex`).
+    #[value(name = "wasmtex")]
+    WasmTex,
+}
+
+/// Compiler backend and where it finds its files.
+#[derive(Debug, Clone, Args)]
+pub struct BackendArgs {
+    /// Compiler backend to use.
+    #[arg(long, value_enum, default_value_t = BackendArg::Rust)]
+    pub backend: BackendArg,
+    /// Path to the checkpointable XeTeX/Tectonic worker binary (used with `--backend tex`).
+    #[arg(long = "xetex-bin")]
+    pub xetex_bin: Option<PathBuf>,
+    /// Directory with the TeX files built by `tools/xetex-wasm` (used with `--backend wasmtex`).
+    /// The default is the environment variable HLX_TEX_DIR.
+    #[arg(long = "tex-dir")]
+    pub tex_dir: Option<PathBuf>,
 }
 
 /// Target PDF export compliance profile.
@@ -77,11 +106,8 @@ pub enum Command {
         #[arg(short = 'o', long = "output")]
         output: Option<PathBuf>,
         /// Compiler backend to use.
-        #[arg(long, value_enum, default_value_t = BackendArg::Rust)]
-        backend: BackendArg,
-        /// Path to the checkpointable XeTeX/Tectonic worker binary (used with `--backend tex`).
-        #[arg(long = "xetex-bin")]
-        xetex_bin: Option<PathBuf>,
+        #[command(flatten)]
+        backend: BackendArgs,
     },
     /// Watch a LaTeX project and stream append-only incremental PDF revisions to disk.
     Watch {
@@ -91,11 +117,8 @@ pub enum Command {
         #[arg(short = 'o', long = "output")]
         output: Option<PathBuf>,
         /// Compiler backend to use.
-        #[arg(long, value_enum, default_value_t = BackendArg::Rust)]
-        backend: BackendArg,
-        /// Path to the checkpointable XeTeX/Tectonic worker binary (used with `--backend tex`).
-        #[arg(long = "xetex-bin")]
-        xetex_bin: Option<PathBuf>,
+        #[command(flatten)]
+        backend: BackendArgs,
         /// 1-based page number prioritized for fast-path viewport updates.
         #[arg(long = "viewport-page", default_value_t = 1)]
         viewport_page: u32,
@@ -123,11 +146,8 @@ pub enum Command {
         #[arg(long, default_value = "en-US")]
         lang: String,
         /// Compiler backend to use.
-        #[arg(long, value_enum, default_value_t = BackendArg::Rust)]
-        backend: BackendArg,
-        /// Path to the checkpointable XeTeX/Tectonic worker binary (used with `--backend tex`).
-        #[arg(long = "xetex-bin")]
-        xetex_bin: Option<PathBuf>,
+        #[command(flatten)]
+        backend: BackendArgs,
     },
     /// Benchmark cold compile, warm single-word edit, patch size, and spatial sync latency.
     Bench {
@@ -137,11 +157,8 @@ pub enum Command {
         #[arg(long, default_value_t = 20, value_parser = parse_positive_usize)]
         iterations: usize,
         /// Compiler backend to use.
-        #[arg(long, value_enum, default_value_t = BackendArg::Rust)]
-        backend: BackendArg,
-        /// Path to the checkpointable XeTeX/Tectonic worker binary (used with `--backend tex`).
-        #[arg(long = "xetex-bin")]
-        xetex_bin: Option<PathBuf>,
+        #[command(flatten)]
+        backend: BackendArgs,
     },
 }
 
@@ -155,29 +172,56 @@ fn parse_positive_usize(raw: &str) -> Result<usize, String> {
     Ok(val)
 }
 
-pub(crate) fn build_engine_config(
-    backend: BackendArg,
-    xetex_bin: Option<&Path>,
+/// Creates an engine with the backend that was asked for.
+pub(crate) fn new_engine(
+    args: &BackendArgs,
     compaction_policy: CompactionPolicy,
     doc_seed: Option<[u8; 16]>,
-) -> EngineConfig {
-    let backend_kind = match backend {
-        BackendArg::Rust => BackendKind::RustIncremental,
-        BackendArg::Tex => {
-            let cfg = match xetex_bin {
-                Some(bin) => TexWorkerConfig::new(bin),
-                None => TexWorkerConfig::default(),
-            };
-            BackendKind::CheckpointedTex(cfg)
-        }
-    };
-    EngineConfig {
-        backend_kind,
+) -> Result<HotLatexEngine, CliError> {
+    let mut config = EngineConfig {
         compaction_policy,
         doc_seed,
         enable_background_worker: false,
         ..EngineConfig::default()
+    };
+    match args.backend {
+        BackendArg::Rust => {}
+        BackendArg::Tex => {
+            let worker = match &args.xetex_bin {
+                Some(bin) => TexWorkerConfig::new(bin),
+                None => TexWorkerConfig::default(),
+            };
+            config.backend_kind = BackendKind::CheckpointedTex(worker);
+        }
+        BackendArg::WasmTex => {
+            let backend = WasmTexBackend::new(wasm_tex_config(args.tex_dir.as_deref())?);
+            let backend = backend.map_err(BackendError::from);
+            let backend = backend.map_err(hlx_engine::EngineError::from)?;
+            return Ok(HotLatexEngine::with_backend(config, Box::new(backend))?);
+        }
     }
+    Ok(HotLatexEngine::new(config)?)
+}
+
+fn wasm_tex_config(directory: Option<&Path>) -> Result<WasmTexConfig, CliError> {
+    let directory = directory
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::var_os(TEX_DIR_ENV).map(PathBuf::from))
+        .ok_or_else(|| CliError::InvalidArgument {
+            reason: format!(
+                "`--backend wasmtex` needs the TeX files built by tools/xetex-wasm; pass their \
+                 directory with `--tex-dir` or in {TEX_DIR_ENV}"
+            ),
+        })?;
+    let mut config = WasmTexConfig::new(directory);
+    config.module_cache = ModuleCache::User;
+    config.date = match std::env::var(DATE_ENV) {
+        Ok(date) => date.parse().map_err(|_| CliError::InvalidArgument {
+            reason: format!("{DATE_ENV} is not a number of seconds: `{date}`"),
+        })?,
+        Err(_) => ENGINE_DATE,
+    };
+    Ok(config)
 }
 
 pub(crate) fn default_output_path(input: &Path) -> PathBuf {

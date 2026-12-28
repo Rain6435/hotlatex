@@ -1,0 +1,28 @@
+[package]
+name = "hlx-backend-wasmtex"
+description = "Full LaTeX for hotlatex without an installed TeX: XeTeX compiled to WebAssembly, run in Wasmtime."
+version.workspace = true
+edition.workspace = true
+# Wasmtime needs a newer compiler than the rest of the workspace.
+rust-version = "1.98"
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+flate2.workspace = true
+hlx-backend = { workspace = true, default-features = false }
+hlx-backend-tex.workspace = true
+hlx-span.workspace = true
+hlx-vfs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+wasmtime.workspace = true
+
+[dev-dependencies]
+hlx-scene.workspace = true
+wasmtime = { workspace = true, features = ["wat"] }
+
+[lints]
+workspace = true

@@ -8,6 +8,7 @@ members = [
     "crates/hlx-pdf-inc",
     "crates/hlx-backend",
     "crates/hlx-backend-tex",
+    "crates/hlx-backend-wasmtex",
     "crates/hlx-render",
     "crates/hlx-engine",
     "crates/hlx-ffi",
@@ -46,6 +47,7 @@ hlx-spatial = { path = "crates/hlx-spatial" }
 hlx-pdf-inc = { path = "crates/hlx-pdf-inc" }
 hlx-backend = { path = "crates/hlx-backend" }
 hlx-backend-tex = { path = "crates/hlx-backend-tex" }
+hlx-backend-wasmtex = { path = "crates/hlx-backend-wasmtex" }
 hlx-render = { path = "crates/hlx-render" }
 hlx-engine = { path = "crates/hlx-engine" }
 
@@ -58,6 +60,7 @@ xxhash-rust = { version = "0.8.21", features = ["xxh3", "xxh64"] }
 
 # Serialization & diagnostics
 serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 tracing = "0.1.45"
 
 # Spatial indexing & incremental memoization
@@ -84,6 +87,19 @@ tree-sitter-latex = { package = "codebook-tree-sitter-latex", version = "0.6.1" 
 # Benchmarking & FFI header generation
 criterion = "0.8.2"
 cbindgen = "0.29.4"
+
+# TeX engines in WebAssembly
+flate2 = "1.1.11"
+sha2 = "0.10.9"
+wasmtime = { version = "52.0.1", default-features = false, features = [
+    "cache",
+    "cranelift",
+    "gc",
+    "gc-drc",
+    "parallel-compilation",
+    "runtime",
+    "std",
+] }
 
 # WebAssembly bindings
 wasm-bindgen = "0.2"

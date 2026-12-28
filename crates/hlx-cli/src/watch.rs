@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use hlx_backend::Severity;
 use hlx_engine::{CompactionPolicy, EngineEvent, HotLatexEngine, Rect, RevisionPatch};
 
-use crate::cli::{BackendArg, build_engine_config, default_output_path};
+use crate::cli::{BackendArgs, default_output_path, new_engine};
 use crate::diagnostics::print_diagnostics;
 use crate::diff::compute_minimal_utf8_edit;
 use crate::error::CliError;
@@ -190,18 +190,16 @@ pub fn format_watch_telemetry(
 pub(crate) fn run_watch(
     input: &Path,
     output: Option<&Path>,
-    backend: BackendArg,
-    xetex_bin: Option<&Path>,
+    backend: &BackendArgs,
     viewport_page: u32,
 ) -> Result<(), CliError> {
     let output_path = output.map_or_else(|| default_output_path(input), Path::to_path_buf);
     let seed = deterministic_doc_seed(input);
-    let config = build_engine_config(backend, xetex_bin, CompactionPolicy::default(), Some(seed));
-
-    let mut engine = HotLatexEngine::new(config)?;
-    let mut workspace = ProjectWorkspace::load_into(input, &mut engine)?;
+    let mut engine = new_engine(backend, CompactionPolicy::default(), Some(seed))?;
+    let mut workspace = ProjectWorkspace::load_into(input, &mut engine, backend.backend)?;
     let root_vpath = workspace.root_vpath().to_owned();
     let init = engine.open_root(&root_vpath)?;
+    workspace.track_read_files(&mut engine)?;
 
     let vp_idx = viewport_page
         .saturating_sub(1)
@@ -306,6 +304,13 @@ pub(crate) fn run_watch(
         }
 
         let _ = engine.drive_background_convergence()?;
+        for file_id in workspace.track_read_files(&mut engine)? {
+            let mtime = workspace
+                .file(file_id)
+                .and_then(|f| fs::metadata(&f.disk_path).ok())
+                .and_then(|m| m.modified().ok());
+            update_mtime_cache(&mut mtime_cache, file_id, mtime);
+        }
         let bg_events = engine.poll_events();
         let compacted = bg_events
             .iter()

@@ -17,6 +17,7 @@ use hlx_vfs::{BundleProvider, FileId, Vfs};
 use crate::asset_resolver::TexAssetResolver;
 use crate::backend::TexBridgeConfig;
 use crate::error::TexBridgeError;
+use crate::graphics::warning_diagnostics;
 use crate::log_parser::parse_tex_log;
 use crate::specials::{DestinationTable, has_named_links, links_are_current, resolve_named_links};
 use crate::synctex::{SourceSpanStore, SyncTexStream, correlate_page_with_synctex};
@@ -329,8 +330,9 @@ impl StreamedTexBackend {
             self.last_pages[..pages.len()].clone_from_slice(&pages);
         }
 
-        let has_error = self
-            .diagnostics
+        let mut diagnostics = self.diagnostics.clone();
+        diagnostics.extend(warning_diagnostics(self.readers.xdv.warnings()));
+        let has_error = diagnostics
             .iter()
             .any(|diagnostic| diagnostic.severity == Severity::Error);
         let built = pages.len() as u64;
@@ -348,7 +350,7 @@ impl StreamedTexBackend {
             resources: Arc::new(self.resources.clone()),
             font_data: self.embeddable_fonts(),
             image_data: self.asset_resolver.image_data().clone(),
-            diagnostics: self.diagnostics.clone(),
+            diagnostics,
             converged: self.finished && !has_error,
             metrics,
             pages,

@@ -19,6 +19,7 @@ use crate::backend::{TexBridgeConfig, TexCompileStats};
 use crate::bibliography::{Bibliography, BibliographyRunner};
 use crate::channel::{WorkerChannel, WorkerRequest};
 use crate::error::TexBridgeError;
+use crate::graphics::warning_diagnostics;
 use crate::launcher::WorkerLauncher;
 use crate::log_parser::{parse_tex_log, resolve_diag_location, resolve_path};
 use crate::media::PicBoundsCache;
@@ -788,16 +789,7 @@ impl SnapshotCoordinator {
         }
 
         if let Some(worker) = self.active_worker.take() {
-            diagnostics.extend(worker.xdv_translator.warnings().iter().map(|warning| {
-                Diagnostic::new(
-                    Severity::Warning,
-                    DiagnosticCode::LayoutWarning,
-                    SpanId::DETACHED,
-                    None,
-                    format!("page {}: {}", warning.page_index + 1, warning.message),
-                    None,
-                )
-            }));
+            diagnostics.extend(warning_diagnostics(worker.xdv_translator.warnings()));
             Ok(SinglePassOutcome {
                 final_pages: worker.pages_in_run,
                 pages_executed: worker.pages_executed_this_run,

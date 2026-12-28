@@ -17,6 +17,7 @@
 
 #![forbid(unsafe_code)]
 
+use hlx_backend::{Diagnostic, DiagnosticCode, Severity};
 use hlx_scene::{
     Color, FillRule, FillStyle, GroupItem, ImageItem, ItemId, LineCap, LineJoin, LinkAnnotation,
     LinkTarget, MAX_GROUP_DEPTH, PathCmd, PathItem, Point, Rect, SceneError, SceneItem, SceneKind,
@@ -52,6 +53,20 @@ pub struct XdvWarning {
     pub page_index: u32,
     /// Human-readable description.
     pub message: String,
+}
+
+/// Reports problems of the translation like those that TeX found.
+pub(crate) fn warning_diagnostics(warnings: &[XdvWarning]) -> impl Iterator<Item = Diagnostic> {
+    warnings.iter().map(|warning| {
+        Diagnostic::new(
+            Severity::Warning,
+            DiagnosticCode::LayoutWarning,
+            SpanId::DETACHED,
+            None,
+            format!("page {}: {}", warning.page_index + 1, warning.message),
+            None,
+        )
+    })
 }
 
 /// Snaps `value` to the canonical grid and normalizes `-0.0`.

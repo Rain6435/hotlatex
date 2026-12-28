@@ -1,11 +1,14 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use hlx_engine::HotLatexEngine;
 use hlx_vfs::{FileId, normalize_virtual_path};
 
+use crate::cli::BackendArg;
 use crate::error::CliError;
+use crate::project_files::ProjectFiles;
 
 const MAX_PROJECT_FILES: usize = 128;
 const MAX_INCLUDE_DEPTH: usize = 32;
@@ -29,6 +32,8 @@ pub(crate) struct ProjectWorkspace {
     root_file_id: FileId,
     files: BTreeMap<FileId, TrackedFile>,
     vpath_to_id: BTreeMap<String, FileId>,
+    /// Gives access to the whole directory, for backends that find out themselves what they need.
+    directory: Option<Arc<ProjectFiles>>,
 }
 
 impl ProjectWorkspace {
@@ -36,6 +41,7 @@ impl ProjectWorkspace {
     pub(crate) fn load_into(
         input_path: &Path,
         engine: &mut HotLatexEngine,
+        backend: BackendArg,
     ) -> Result<Self, CliError> {
         let root_name = input_path
             .file_name()
@@ -55,6 +61,15 @@ impl ProjectWorkspace {
             _ => PathBuf::from("."),
         };
 
+        let directory = match backend {
+            BackendArg::WasmTex => {
+                let files = Arc::new(ProjectFiles::new(&root_dir, &root_vpath)?);
+                engine.set_file_provider(Arc::<ProjectFiles>::clone(&files));
+                Some(files)
+            }
+            BackendArg::Rust | BackendArg::Tex => None,
+        };
+
         let bytes = read_file_bytes(input_path)?;
         let text = decode_utf8(input_path, &bytes)?.to_owned();
         let file_id = engine.mount_file(&root_vpath, bytes.clone())?;
@@ -65,6 +80,7 @@ impl ProjectWorkspace {
             root_file_id: file_id,
             files: BTreeMap::new(),
             vpath_to_id: BTreeMap::new(),
+            directory,
         };
         workspace.vpath_to_id.insert(root_vpath.clone(), file_id);
         workspace.files.insert(
@@ -97,6 +113,36 @@ impl ProjectWorkspace {
             return Ok(Vec::new());
         };
         self.scan_references_recursive(from_file_id, &text, 0, engine)
+    }
+
+    /// Mounts files that the backend read from the project's directory, so that they are watched.
+    pub(crate) fn track_read_files(
+        &mut self,
+        engine: &mut HotLatexEngine,
+    ) -> Result<Vec<FileId>, CliError> {
+        let mut added = Vec::new();
+        let read = self.directory.as_ref().map(|files| files.read_so_far());
+        for (vpath, bytes) in read.unwrap_or_default() {
+            if self.vpath_to_id.contains_key(&vpath) {
+                continue;
+            }
+            let last_bytes = bytes.to_vec();
+            let last_text = String::from_utf8(last_bytes.clone()).ok();
+            let file_id = engine.mount_file(&vpath, bytes)?;
+            self.vpath_to_id.insert(vpath.clone(), file_id);
+            self.files.insert(
+                file_id,
+                TrackedFile {
+                    disk_path: self.root_dir.join(&vpath),
+                    vpath,
+                    is_text: last_text.is_some(),
+                    last_text,
+                    last_bytes,
+                },
+            );
+            added.push(file_id);
+        }
+        Ok(added)
     }
 
     /// Returns the virtual path of the root `.tex` file.
