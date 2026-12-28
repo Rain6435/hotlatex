@@ -9,6 +9,7 @@
 - Shows one pane at a time on phones, with a switch between the source and the PDF.
 - Fits pages to the width of the viewer with the zoom level "Fit".
 - Tries again when a download of the full LaTeX engine fails or stalls.
+- Keeps the finished bibliography (`.bbl`) of a project whose `.bib` file is missing, as in most papers from arXiv.
 - Opens your own `.tex` files and zipped projects, such as those from Overleaf.
 
 - Shows edits sooner with full LaTeX: in a 130-page document, a change shows after about 60 ms instead of 190, because typing no longer waits for work on later pages.

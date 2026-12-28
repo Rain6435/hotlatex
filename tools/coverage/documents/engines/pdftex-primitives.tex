@@ -1,0 +1,5 @@
+\documentclass{article}
+\usepackage{ifpdf}\pdfcompresslevel=9\pdfinfo{/Title (X)}
+\begin{document}
+\pdfliteral{q 1 0 0 RG 0 0 m 50 20 l S Q}Drawn. \ifpdf PDF\else DVI\fi\ \pdfstrcmp{a}{a} \the\pdftexversion
+\end{document}
