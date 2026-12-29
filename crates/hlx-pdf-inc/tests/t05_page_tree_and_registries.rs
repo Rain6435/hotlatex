@@ -826,6 +826,7 @@ fn per_page_glyph_and_image_usage_updates_on_replace_and_remove() {
                 clip: None,
                 clip_rule: hlx_scene::FillRule::NonZero,
                 opacity: 1.0,
+                compositing: Default::default(),
                 children,
             },
         )

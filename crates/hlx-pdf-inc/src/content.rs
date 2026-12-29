@@ -2,14 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU16;
 
 use hlx_scene::{
-    Color, FillRule, FontId, GlyphRun, GroupItem, ImageId, ImageItem, LineCap, LineJoin,
+    BlendMode, Color, FillRule, FontId, GlyphRun, GroupItem, ImageId, ImageItem, LineCap, LineJoin,
     LinkAnnotation, LinkBorder, LinkTarget, MAX_GROUP_DEPTH, PageScene, PathCmd, PathItem, Point,
     SceneItem, SceneKind, StrokeStyle, StructTag, Transform2D,
 };
 use miniz_oxide::deflate::compress_to_vec_zlib;
 use pdf_writer::types::{BorderType, LineCapStyle, LineJoinStyle, StructRole2};
-use pdf_writer::writers::Annotation;
-use pdf_writer::{Content, Name, Settings, Str};
+use pdf_writer::writers::{Annotation, ExtGraphicsState, Resources};
+use pdf_writer::{Chunk, Content, Filter, Finish, Name, Rect as PdfRect, Ref, Settings, Str};
 use subsetter::GlyphRemapper;
 
 use crate::error::PdfError;
@@ -22,41 +22,58 @@ const ZLIB_LEVEL: u8 = 6;
 /// Threshold (in thousandths of an em) below which glyph positioning adjustments are omitted.
 const KERNING_EPSILON: f32 = 0.01;
 
-/// Deduplicated opacity graphics state key quantized in thousandths (`0..=1000`).
+/// Space around the items of a layer, as glyphs may reach beyond their boxes.
+const LAYER_MARGIN: f64 = 36.0;
+
+/// Deduplicated graphics state key with a blend mode, and opacities quantized in thousandths (`0..=1000`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct AlphaStateKey {
     /// Non-stroking alpha (`/ca`) in `0..=1000`.
     pub(crate) fill_milli: u16,
     /// Stroking alpha (`/CA`) in `0..=1000`.
     pub(crate) stroke_milli: u16,
+    pub(crate) blend_mode: BlendMode,
 }
 
 impl AlphaStateKey {
-    /// Constructs a uniform opacity state key where `/ca == /CA`.
-    pub(crate) fn uniform(opacity: f32) -> Self {
+    /// State in which a layer is put onto the page, where `/ca == /CA`.
+    pub(crate) fn uniform(opacity: f32, blend_mode: BlendMode) -> Self {
         let milli = alpha_f32_to_milli(opacity);
         Self {
             fill_milli: milli,
             stroke_milli: milli,
+            blend_mode,
         }
     }
 
     /// Deterministic PDF `/Resources /ExtGState` resource name (e.g., `GS500` or `GS500_800`).
     pub(crate) fn pdf_resource_name(self) -> String {
-        if self.fill_milli == self.stroke_milli {
-            format!("GS{}", self.fill_milli)
-        } else {
-            format!("GS{}_{}", self.fill_milli, self.stroke_milli)
+        let mut name = format!("GS{}", self.fill_milli);
+        if self.fill_milli != self.stroke_milli {
+            name.push_str(&format!("_{}", self.stroke_milli));
+        }
+        if self.blend_mode != BlendMode::Normal {
+            name.push_str(self.blend_mode.pdf_name());
+        }
+        name
+    }
+
+    /// Writes the entries of the `/ExtGState` dictionary.
+    pub(crate) fn write_into(self, gs: &mut ExtGraphicsState<'_>) {
+        gs.non_stroking_alpha(self.fill_alpha());
+        gs.stroking_alpha(self.stroke_alpha());
+        if self.blend_mode != BlendMode::Normal {
+            gs.pair(Name(b"BM"), Name(self.blend_mode.pdf_name().as_bytes()));
         }
     }
 
     /// Non-stroking opacity `/ca` as an `f32` in `[0.0, 1.0]`.
-    pub(crate) fn fill_alpha(self) -> f32 {
+    fn fill_alpha(self) -> f32 {
         f32::from(self.fill_milli) / 1000.0
     }
 
     /// Stroking opacity `/CA` as an `f32` in `[0.0, 1.0]`.
-    pub(crate) fn stroke_alpha(self) -> f32 {
+    fn stroke_alpha(self) -> f32 {
         f32::from(self.stroke_milli) / 1000.0
     }
 }
@@ -97,17 +114,116 @@ pub(crate) fn write_link_border(annot: &mut Annotation<'_>, border: Option<&Link
     }
 }
 
+/// Resources that a content stream names, in deterministic order.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct UsedResources {
+    pub(crate) fonts: BTreeSet<FontId>,
+    pub(crate) images: BTreeSet<ImageId>,
+    pub(crate) font_names: BTreeSet<String>,
+    pub(crate) image_names: BTreeSet<String>,
+    /// Extended graphics states (opacity and blend mode).
+    pub(crate) ext_gstates: BTreeSet<AlphaStateKey>,
+    /// Indices of [`LoweredLayer`]s of the same page.
+    pub(crate) layers: BTreeSet<usize>,
+}
+
+/// Layer of a page that has to be a form XObject with a transparency group.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LoweredLayer {
+    compressed_stream: Vec<u8>,
+    /// PDF user-space box `[llx, lly, urx, ury]`.
+    bbox: [f32; 4],
+    isolated: bool,
+    knockout: bool,
+    pub(crate) used: UsedResources,
+}
+
+impl LoweredLayer {
+    /// Resource name of the layer at `index`.
+    pub(crate) fn pdf_resource_name(index: usize) -> String {
+        format!("Gr{index}")
+    }
+
+    /// Writes the layer as the object `id`.
+    pub(crate) fn write(&self, chunk: &mut Chunk, id: Ref, resources: &ResourceRefs) {
+        let mut form = chunk.form_xobject(id, &self.compressed_stream);
+        form.filter(Filter::FlateDecode);
+        let [x1, y1, x2, y2] = self.bbox;
+        form.bbox(PdfRect::new(x1, y1, x2, y2));
+        let mut group = form.group();
+        let transparency = group.transparency();
+        transparency.isolated(self.isolated);
+        transparency.knockout(self.knockout);
+        transparency.finish();
+        group.finish();
+        resources.write_into(&mut form.resources());
+        form.finish();
+    }
+}
+
+/// All graphics states on a page, also those in its layers.
+pub(crate) fn all_ext_gstates<'a>(
+    used: &'a UsedResources,
+    layers: &'a [LoweredLayer],
+) -> impl Iterator<Item = AlphaStateKey> + 'a {
+    let inner = layers.iter().flat_map(|layer| &layer.used.ext_gstates);
+    used.ext_gstates.iter().chain(inner).copied()
+}
+
+/// Names and objects for the `/Resources` of a page or layer.
+#[derive(Debug, Default)]
+pub(crate) struct ResourceRefs {
+    pub(crate) fonts: Vec<(String, Ref)>,
+    pub(crate) x_objects: Vec<(String, Ref)>,
+    pub(crate) ext_gstates: Vec<(String, Ref)>,
+}
+
+impl ResourceRefs {
+    /// Adds the graphics states and layers of `used`. `layer_refs` are those of all layers of the
+    /// page.
+    pub(crate) fn add_common(
+        &mut self,
+        used: &UsedResources,
+        ext_gstates: &BTreeMap<AlphaStateKey, Ref>,
+        layer_refs: &[Ref],
+    ) {
+        for key in &used.ext_gstates {
+            if let Some(&id) = ext_gstates.get(key) {
+                self.ext_gstates.push((key.pdf_resource_name(), id));
+            }
+        }
+        for &index in &used.layers {
+            if let Some(&id) = layer_refs.get(index) {
+                let name = LoweredLayer::pdf_resource_name(index);
+                self.x_objects.push((name, id));
+            }
+        }
+    }
+
+    pub(crate) fn write_into(&self, resources: &mut Resources<'_>) {
+        for (key, entries) in [
+            (&b"Font"[..], &self.fonts),
+            (b"XObject", &self.x_objects),
+            (b"ExtGState", &self.ext_gstates),
+        ] {
+            if !entries.is_empty() {
+                let mut table = resources.insert(Name(key)).dict();
+                for (name, id) in entries {
+                    table.pair(Name(name.as_bytes()), *id);
+                }
+            }
+        }
+    }
+}
+
 /// Output of lowering a single [`PageScene`] into a Flate-compressed PDF content stream.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct LoweredPageContent {
     /// Flate-compressed PDF content stream bytes.
     pub(crate) compressed_stream: Vec<u8>,
-    /// Fonts referenced by this page (sorted deterministically).
-    pub(crate) used_fonts: BTreeSet<FontId>,
-    /// Images referenced by this page (sorted deterministically).
-    pub(crate) used_images: BTreeSet<ImageId>,
-    /// Extended graphics states (opacity) referenced by this page (sorted deterministically).
-    pub(crate) used_ext_gstates: BTreeSet<AlphaStateKey>,
+    pub(crate) used: UsedResources,
+    /// Layers of the page, with inner ones before those around them.
+    pub(crate) layers: Vec<LoweredLayer>,
     /// Interactive link annotations extracted from this page in document order.
     pub(crate) links: Vec<CollectedLink>,
 }
@@ -157,9 +273,9 @@ pub(crate) struct PageStructCapture {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CompactedPageContent {
     pub(crate) compressed_stream: Vec<u8>,
-    pub(crate) used_font_names: BTreeSet<String>,
-    pub(crate) used_image_names: BTreeSet<String>,
-    pub(crate) used_ext_gstates: BTreeSet<AlphaStateKey>,
+    pub(crate) used: UsedResources,
+    /// Layers of the page, with inner ones before those around them.
+    pub(crate) layers: Vec<LoweredLayer>,
     pub(crate) links: Vec<CollectedLink>,
     pub(crate) struct_capture: Option<PageStructCapture>,
 }
@@ -176,11 +292,8 @@ pub(crate) fn lower_page_scene(
         page_height: page.size.height,
         fonts: FontResolver::Live(font_registry),
         images: ImageResolver::Live(image_registry),
-        used_fonts: BTreeSet::new(),
-        used_images: BTreeSet::new(),
-        used_font_names: BTreeSet::new(),
-        used_image_names: BTreeSet::new(),
-        used_ext_gstates: BTreeSet::new(),
+        used: UsedResources::default(),
+        layers: Vec::new(),
         links: Vec::new(),
         tagging: None,
     };
@@ -192,9 +305,8 @@ pub(crate) fn lower_page_scene(
 
     Ok(LoweredPageContent {
         compressed_stream,
-        used_fonts: ctx.used_fonts,
-        used_images: ctx.used_images,
-        used_ext_gstates: ctx.used_ext_gstates,
+        used: ctx.used,
+        layers: ctx.layers,
         links: ctx.links,
     })
 }
@@ -218,11 +330,8 @@ pub(crate) fn lower_page_scene_compacted(
         page_height: page.size.height,
         fonts: FontResolver::Compact(font_lookup),
         images: ImageResolver::Compact(image_lookup),
-        used_fonts: BTreeSet::new(),
-        used_images: BTreeSet::new(),
-        used_font_names: BTreeSet::new(),
-        used_image_names: BTreeSet::new(),
-        used_ext_gstates: BTreeSet::new(),
+        used: UsedResources::default(),
+        layers: Vec::new(),
         links: Vec::new(),
         tagging,
     };
@@ -235,9 +344,8 @@ pub(crate) fn lower_page_scene_compacted(
 
     Ok(CompactedPageContent {
         compressed_stream,
-        used_font_names: ctx.used_font_names,
-        used_image_names: ctx.used_image_names,
-        used_ext_gstates: ctx.used_ext_gstates,
+        used: ctx.used,
+        layers: ctx.layers,
         links: ctx.links,
         struct_capture,
     })
@@ -347,11 +455,8 @@ struct LowerContext<'a> {
     page_height: f64,
     fonts: FontResolver<'a>,
     images: ImageResolver<'a>,
-    used_fonts: BTreeSet<FontId>,
-    used_images: BTreeSet<ImageId>,
-    used_font_names: BTreeSet<String>,
-    used_image_names: BTreeSet<String>,
-    used_ext_gstates: BTreeSet<AlphaStateKey>,
+    used: UsedResources,
+    layers: Vec<LoweredLayer>,
     links: Vec<CollectedLink>,
     tagging: Option<TaggingState>,
 }
@@ -487,8 +592,8 @@ impl LowerContext<'_> {
                     )
                 }
             };
-        self.used_fonts.insert(run.font);
-        self.used_font_names.insert(font_name.clone());
+        self.used.fonts.insert(run.font);
+        self.used.font_names.insert(font_name.clone());
 
         let font_size = canon_f32_raw(run.font_size_pt);
         let origin_pdf = run.origin.to_pdf_coords(self.page_height)?;
@@ -611,6 +716,7 @@ impl LowerContext<'_> {
             let key = AlphaStateKey {
                 fill_milli: fill_alpha.map_or(1000, alpha_u8_to_milli),
                 stroke_milli: stroke_alpha.map_or(1000, alpha_u8_to_milli),
+                blend_mode: BlendMode::Normal,
             };
             self.emit_ext_gstate(key);
         }
@@ -671,8 +777,8 @@ impl LowerContext<'_> {
                     })?
             }
         };
-        self.used_images.insert(image.image_id);
-        self.used_image_names.insert(image_name.clone());
+        self.used.images.insert(image.image_id);
+        self.used.image_names.insert(image_name.clone());
 
         if image.dest_rect.width <= 0.0 || image.dest_rect.height <= 0.0 {
             return Ok(());
@@ -762,13 +868,17 @@ impl LowerContext<'_> {
             self.content.end_path();
         }
 
-        if group.opacity < 1.0 {
-            let key = AlphaStateKey::uniform(group.opacity);
+        let key = AlphaStateKey::uniform(group.opacity, group.compositing.blend_mode);
+        if key != AlphaStateKey::uniform(1.0, BlendMode::Normal) {
             self.emit_ext_gstate(key);
         }
 
         let child_transform = acc_transform.multiply(&group.transform);
-        let res = self.lower_items(&group.children, child_transform, depth + 1);
+        let res = if !group.is_layer() || is_single_mark(group) {
+            self.lower_items(&group.children, child_transform, depth + 1)
+        } else {
+            self.lower_layer(group, child_transform, depth)
+        };
 
         self.content.restore_state();
 
@@ -782,6 +892,52 @@ impl LowerContext<'_> {
             }
         }
         res
+    }
+
+    /// Draws the children of `group` in a form with a transparency group.
+    fn lower_layer(
+        &mut self,
+        group: &GroupItem,
+        child_transform: Transform2D,
+        depth: usize,
+    ) -> Result<(), PdfError> {
+        let has_mark = self.begin_leaf_marking(None);
+        let inside_artifact = self
+            .tagging
+            .as_mut()
+            // Marks inside the form would need a structure tree of their own.
+            .map(|tagging| std::mem::replace(&mut tagging.inside_artifact, true));
+
+        let content = Content::with_settings(Settings { pretty: false });
+        let outer_content = std::mem::replace(&mut self.content, content);
+        let outer_used = std::mem::take(&mut self.used);
+        let result = self.lower_items(&group.children, child_transform, depth + 1);
+        let content = std::mem::replace(&mut self.content, outer_content);
+        let used = std::mem::replace(&mut self.used, outer_used);
+        if let (Some(tagging), Some(was_inside)) = (self.tagging.as_mut(), inside_artifact) {
+            tagging.inside_artifact = was_inside;
+        }
+        result?;
+
+        let boxes = group.children.iter().map(|child| child.bbox);
+        if let Some(area) = boxes.reduce(|all, next| all.union(&next)) {
+            let area = area.inflate(LAYER_MARGIN)?;
+            let index = self.layers.len();
+            self.layers.push(LoweredLayer {
+                compressed_stream: compress_to_vec_zlib(content.finish().as_slice(), ZLIB_LEVEL),
+                bbox: area.to_pdf_bbox(self.page_height)?.map(canon_f32),
+                isolated: group.compositing.isolated,
+                knockout: group.compositing.knockout,
+                used,
+            });
+            self.used.layers.insert(index);
+            let name = LoweredLayer::pdf_resource_name(index);
+            self.content.x_object(Name(name.as_bytes()));
+        }
+        if has_mark {
+            self.content.end_marked_content();
+        }
+        Ok(())
     }
 
     fn collect_link(
@@ -810,10 +966,34 @@ impl LowerContext<'_> {
     }
 
     fn emit_ext_gstate(&mut self, key: AlphaStateKey) {
-        self.used_ext_gstates.insert(key);
+        self.used.ext_gstates.insert(key);
         let name = key.pdf_resource_name();
         self.content.set_parameters(Name(name.as_bytes()));
     }
+}
+
+/// Whether the opacity and blend mode of the layer `group` can be set in the page itself, as there
+/// is nothing in it that could overlap.
+fn is_single_mark(group: &GroupItem) -> bool {
+    let mut marks = group
+        .children
+        .iter()
+        .filter(|child| !matches!(child.kind, SceneKind::LinkAnnotation(_)));
+    let mark = marks.next();
+    let is_opaque = |color: Color| alpha_u8_opt(color).is_none();
+    marks.next().is_none()
+        && mark.is_none_or(|mark| match &mark.kind {
+            SceneKind::GlyphRun(run) => is_opaque(run.color),
+            // Viewers put a path that is both filled and stroked onto the page as one object.
+            SceneKind::Path(path) => {
+                path.fill.is_none_or(|fill| is_opaque(fill.color))
+                    && path.stroke.as_ref().is_none_or(|s| is_opaque(s.color))
+            }
+            // It may be a PDF figure with many parts.
+            SceneKind::Image(_) => !group.compositing.grouped,
+            SceneKind::LinkAnnotation(_) => true,
+            SceneKind::Group(_) => false,
+        })
 }
 
 enum TjToken {
@@ -950,6 +1130,7 @@ fn color_fill_alpha_key(color: Color) -> Option<AlphaStateKey> {
     alpha_u8_opt(color).map(|a| AlphaStateKey {
         fill_milli: alpha_u8_to_milli(a),
         stroke_milli: 1000,
+        blend_mode: BlendMode::Normal,
     })
 }
 

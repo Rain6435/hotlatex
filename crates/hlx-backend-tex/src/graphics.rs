@@ -21,9 +21,9 @@ use std::collections::BTreeSet;
 
 use hlx_backend::{Diagnostic, DiagnosticCode, Severity};
 use hlx_scene::{
-    Color, FillRule, FillStyle, GroupItem, ImageItem, ItemId, LineCap, LineJoin, LinkAnnotation,
-    LinkBorder, LinkTarget, MAX_GROUP_DEPTH, PathCmd, PathItem, Point, Rect, SceneError, SceneItem,
-    SceneKind, Size, SpanId, StrokeStyle, Transform2D,
+    BlendMode, Color, Compositing, FillRule, FillStyle, GroupItem, ImageItem, ItemId, LineCap,
+    LineJoin, LinkAnnotation, LinkBorder, LinkTarget, MAX_GROUP_DEPTH, PathCmd, PathItem, Point,
+    Rect, SceneError, SceneItem, SceneKind, Size, SpanId, StrokeStyle, Transform2D,
 };
 
 use crate::pdf_literal::{Operand, Token, parse_number, tokenize};
@@ -31,7 +31,7 @@ use crate::pdf_objects::{
     Entries, Form, FormBox, PdfObjects, Pictures, find_entry, merge_entries, number, parse_entries,
     split_reference, write_entries,
 };
-use crate::specials::{dim_option, parse_transform_options, rgb_floats_to_color};
+use crate::specials::{dim_option, parse_transform_options, rgb_floats_to_color, split_command};
 
 /// Maximum depth of the graphics-state, colour and coordinate stacks.
 pub(crate) const MAX_STACK_DEPTH: usize = 128;
@@ -47,6 +47,9 @@ const LINK_LINE_GAP_PT: f64 = 1.0;
 
 /// Maximum depth of `pdf:bxobj` inside another.
 const MAX_FORM_DEPTH: usize = 8;
+
+/// How far something reaches out of a form (pt) before the form is clipped.
+const BOX_TOLERANCE: f64 = 0.01;
 
 /// Items of a page. A few bytes of TeX source can ask for millions, which nobody could look at.
 const MAX_PAGE_ITEMS: usize = 500_000;
@@ -107,6 +110,7 @@ struct GraphicsState {
     dash_phase: f64,
     fill_opacity: f32,
     stroke_opacity: f32,
+    blend_mode: BlendMode,
     /// Operators that select a pattern in place of `fill`.
     fill_pattern: Option<String>,
     mask: Option<SoftMask>,
@@ -135,6 +139,7 @@ impl GraphicsState {
             dash_phase: 0.0,
             fill_opacity: 1.0,
             stroke_opacity: 1.0,
+            blend_mode: BlendMode::Normal,
             fill_pattern: None,
             mask: None,
             origin,
@@ -153,6 +158,8 @@ struct SavedState {
 struct OpenGroup {
     transform: Transform2D,
     clip: Option<(Vec<PathCmd>, FillRule)>,
+    opacity: f32,
+    compositing: Compositing,
     children: Vec<SceneItem>,
 }
 
@@ -189,6 +196,8 @@ pub(crate) struct PageGraphics {
     /// Messages of [`Self::warn_once`] so far.
     reported: BTreeSet<String>,
     pub(crate) objects: PdfObjects,
+    /// Dictionaries that the rest of the page defines, once it has a form.
+    outlook: Option<PdfObjects>,
     /// Resources of the page or form.
     pub(crate) pdf_resources: Entries,
     form: Option<Box<OpenForm>>,
@@ -230,6 +239,7 @@ impl PageGraphics {
             warnings: Vec::new(),
             reported: BTreeSet::new(),
             objects: PdfObjects::default(),
+            outlook: None,
             pdf_resources: Entries::new(),
             form: None,
         }
@@ -404,16 +414,21 @@ impl PageGraphics {
         match SceneItem::new(id, bbox, SpanId::DETACHED, None, kind) {
             Ok(item) => {
                 self.track_link(bbox);
-                if opacity < 1.0 {
-                    self.push_group(GroupItem {
-                        transform: Transform2D::IDENTITY,
-                        clip: None,
-                        clip_rule: FillRule::NonZero,
-                        opacity,
-                        children: vec![item],
-                    });
+                let group = GroupItem {
+                    transform: Transform2D::IDENTITY,
+                    clip: None,
+                    clip_rule: FillRule::NonZero,
+                    opacity,
+                    compositing: Compositing {
+                        blend_mode: self.state.blend_mode,
+                        ..Compositing::default()
+                    },
+                    children: vec![item],
+                };
+                if group.is_layer() {
+                    self.push_group(group);
                 } else {
-                    self.push_item(item);
+                    self.items_mut().extend(group.children);
                 }
             }
             Err(err) => self.warn(format!("dropped an invalid item: {err}")),
@@ -421,9 +436,14 @@ impl PageGraphics {
     }
 
     fn push_item(&mut self, item: SceneItem) {
+        self.items_mut().push(item);
+    }
+
+    /// Items of the innermost open group, or else of the page.
+    fn items_mut(&mut self) -> &mut Vec<SceneItem> {
         match self.groups.last_mut() {
-            Some(group) => group.children.push(item),
-            None => self.items.push(item),
+            Some(group) => &mut group.children,
+            None => &mut self.items,
         }
     }
 
@@ -454,8 +474,38 @@ impl PageGraphics {
         self.groups.push(OpenGroup {
             transform,
             clip,
+            opacity: 1.0,
+            compositing: Compositing::default(),
             children: Vec::new(),
         });
+    }
+
+    /// Starts a form whose dictionary has the entry `/Group`, until the graphics state is restored.
+    /// The opacity and blend mode then apply to the form as a whole.
+    pub(crate) fn begin_layer(&mut self, group: &str) {
+        let compositing = self.layer_compositing(group);
+        let opacity = self.state.fill_opacity;
+        let depth = self.groups.len();
+        self.open_group(Transform2D::IDENTITY, None);
+        if let Some(layer) = self.groups.get_mut(depth) {
+            layer.opacity = opacity;
+            layer.compositing = compositing;
+            self.state.fill_opacity = 1.0;
+            self.state.stroke_opacity = 1.0;
+            self.state.blend_mode = BlendMode::Normal;
+        }
+    }
+
+    /// Reads the `/Group` of a form that is drawn in the current state.
+    fn layer_compositing(&self, group: &str) -> Compositing {
+        let entries = self.objects.entries(group).unwrap_or_default();
+        let is_set = |key| find_entry(&entries, key) == Some("true");
+        Compositing {
+            blend_mode: self.state.blend_mode,
+            isolated: is_set("I"),
+            knockout: is_set("K"),
+            grouped: true,
+        }
     }
 
     fn close_group(&mut self) {
@@ -473,7 +523,8 @@ impl PageGraphics {
             transform: group.transform,
             clip,
             clip_rule,
-            opacity: 1.0,
+            opacity: group.opacity,
+            compositing: group.compositing,
             children: group.children,
         });
     }
@@ -607,7 +658,8 @@ impl PageGraphics {
             self.coords_overflow -= 1;
         } else if self.coords.len() > 1 {
             self.coords.pop();
-        } else {
+        } else if self.form.is_none() {
+            // PGF leaves the content of its picture in a form that has none, and that is fine.
             self.warn("ignored pdf:econtent without a matching pdf:bcontent".to_owned());
             return;
         }
@@ -723,6 +775,28 @@ impl PageGraphics {
 
     // ----- Forms and other PDF objects --------------------------------------------------------
 
+    /// Whether `special` starts the first form of the page.
+    pub(crate) fn needs_outlook(&self, special: &str) -> bool {
+        let command = special.trim().strip_prefix("pdf:").map(split_command);
+        self.outlook.is_none() && matches!(command, Some(("bxobj" | "beginxobj", _)))
+    }
+
+    /// Reads the dictionaries that `specials`, the rest of the page, define.
+    pub(crate) fn set_outlook(&mut self, specials: &[Vec<u8>]) {
+        let mut outlook = PdfObjects::default();
+        for special in specials {
+            let special = String::from_utf8_lossy(special);
+            let command = special.trim().strip_prefix("pdf:").map(split_command);
+            if let Some(("put", args)) = command
+                && let Some((name, entries)) = outlook.put(args)
+                && name != "resources"
+            {
+                outlook.define(&format!("@{name} <<{}>>", write_entries(&entries)));
+            }
+        }
+        self.outlook = Some(outlook);
+    }
+
     /// Handles `pdf:` specials about named objects, and returns `false` for others.
     pub(crate) fn run_object_special(
         &mut self,
@@ -737,11 +811,23 @@ impl PageGraphics {
             "bxobj" | "beginxobj" => {
                 if let Some((name, options)) = split_reference(args) {
                     let length = |key| dim_option(options, key).unwrap_or(0.0);
-                    let bounds = FormBox {
-                        left: 0.0,
-                        bottom: -length("depth"),
-                        right: length("width"),
-                        top: length("height"),
+                    let corners = options.split_once("bbox").map(|(_, corners)| {
+                        let corners = corners.split_ascii_whitespace();
+                        corners.map_while(parse_number).collect::<Vec<f64>>()
+                    });
+                    let bounds = match corners.as_deref() {
+                        Some(&[left, bottom, right, top, ..]) => FormBox {
+                            left,
+                            bottom,
+                            right,
+                            top,
+                        },
+                        _ => FormBox {
+                            left: 0.0,
+                            bottom: -length("depth"),
+                            right: length("width"),
+                            top: length("height"),
+                        },
                     };
                     self.begin_form(name.to_owned(), bounds, cursor);
                 }
@@ -792,6 +878,7 @@ impl PageGraphics {
             colors: self.colors.last().copied().into_iter().collect(),
             next_item_seq: self.next_item_seq,
             objects: std::mem::take(&mut self.objects),
+            outlook: self.outlook.take(),
             reported: std::mem::take(&mut self.reported),
             ..Self::new()
         };
@@ -814,6 +901,7 @@ impl PageGraphics {
         let items = self.close_all();
         let inner = std::mem::replace(self, form.outer);
         self.objects = inner.objects;
+        self.outlook = inner.outlook;
         self.reported = inner.reported;
         self.next_item_seq = inner.next_item_seq;
         for warning in inner.warnings {
@@ -825,9 +913,7 @@ impl PageGraphics {
                 bounds: form.bounds,
                 content: form.content,
                 resources: inner.pdf_resources,
-                attributes: parse_entries(attributes)
-                    .map(|entries| write_entries(&entries))
-                    .unwrap_or_default(),
+                attributes: parse_entries(attributes).unwrap_or_default(),
                 items,
                 has_shading: form.has_shading,
             },
@@ -862,10 +948,11 @@ impl PageGraphics {
         if let Some(matrix) = matrix {
             transform = transform.multiply(&scene_matrix(matrix, Point::ZERO));
         }
-        let children = if form.has_shading {
+        let group = find_entry(&form.attributes, "Group");
+        let mut children = if form.has_shading {
             let picture = self
                 .objects
-                .picture(&form.content, &form.resources, form.bounds);
+                .picture(&form.content, &form.resources, form.bounds, group);
             let Some(item) = self.picture_item(picture, form.bounds, Point::ZERO, pictures)? else {
                 return Ok(());
             };
@@ -876,14 +963,94 @@ impl PageGraphics {
         if children.is_empty() {
             return Ok(());
         }
+        // Most forms contain nothing outside of their box, and need no clip.
+        let FormBox {
+            left,
+            bottom,
+            right,
+            top,
+        } = form.bounds;
+        let is_outside = |area: Rect| {
+            area.min_x() < left - BOX_TOLERANCE
+                || area.max_x() > right + BOX_TOLERANCE
+                || area.min_y() < -top - BOX_TOLERANCE
+                || area.max_y() > -bottom + BOX_TOLERANCE
+        };
+        let has_box = right > left && top > bottom;
+        let clip = (has_box && children.iter().any(|child| is_outside(child.bbox))).then(|| {
+            vec![
+                PathCmd::MoveTo(canon_point(left, -bottom)),
+                PathCmd::LineTo(canon_point(right, -bottom)),
+                PathCmd::LineTo(canon_point(right, -top)),
+                PathCmd::LineTo(canon_point(left, -top)),
+                PathCmd::Close,
+            ]
+        });
+        let (opacity, compositing) = match group {
+            Some(group) => (self.state.fill_opacity, self.layer_compositing(group)),
+            None => {
+                self.pass_on_state(&mut children);
+                (1.0, Compositing::default())
+            }
+        };
         self.push_group(GroupItem {
             transform,
-            clip: None,
+            clip,
             clip_rule: FillRule::NonZero,
-            opacity: self.state.fill_opacity,
+            opacity,
+            compositing,
             children,
         });
         Ok(())
+    }
+
+    /// Applies the current opacity and blend mode to each item of a form without `/Group`, unless
+    /// the form sets its own.
+    fn pass_on_state(&mut self, items: &mut [SceneItem]) {
+        let blend_mode = self.state.blend_mode;
+        for item in items {
+            match &mut item.kind {
+                SceneKind::LinkAnnotation(_) => continue,
+                SceneKind::Group(group) if !group.is_layer() => {
+                    self.pass_on_state(&mut group.children);
+                    continue;
+                }
+                _ => {}
+            }
+            let opacity = if is_stroke(item) {
+                self.state.stroke_opacity
+            } else {
+                self.state.fill_opacity
+            };
+            if opacity == 1.0 && blend_mode == BlendMode::Normal {
+                continue;
+            }
+            if let SceneKind::Group(group) = &mut item.kind {
+                if group.opacity == 1.0 {
+                    group.opacity = opacity;
+                }
+                if group.compositing.blend_mode == BlendMode::Normal {
+                    group.compositing.blend_mode = blend_mode;
+                }
+                continue;
+            }
+            let layer = GroupItem {
+                transform: Transform2D::IDENTITY,
+                clip: None,
+                clip_rule: FillRule::NonZero,
+                opacity,
+                compositing: Compositing {
+                    blend_mode,
+                    ..Compositing::default()
+                },
+                children: vec![item.clone()],
+            };
+            let id = self.alloc_item_id();
+            match SceneItem::group(id, SpanId::DETACHED, None, layer) {
+                Ok(layer) => *item = layer,
+                Err(err) => self.warn(format!("ignored the opacity of an item: {err}")),
+            }
+        }
     }
 
     /// Makes an image of `picture`, whose `bounds` are relative to `origin`.
@@ -983,7 +1150,7 @@ impl PageGraphics {
         }
         content.push_str(&path_operators(commands, origin));
         content.push_str(if rule == FillRule::EvenOdd { "f*" } else { "f" });
-        let picture = self.objects.picture(&content, &resources, bounds);
+        let picture = self.objects.picture(&content, &resources, bounds, None);
         if let Some(item) = self.picture_item(picture, bounds, origin, pictures)? {
             self.push_with_opacity(area, item.kind, self.state.fill_opacity);
         }
@@ -991,18 +1158,12 @@ impl PageGraphics {
     }
 
     fn set_graphics_state(&mut self, name: &str) {
-        let Some(value) = self
-            .objects
-            .resource(&self.pdf_resources, "ExtGState", name)
-        else {
-            // Forms may leave their resources to the page.
+        let Some(value) = self.use_resource("ExtGState", name) else {
             self.warn(format!("ignored the unknown graphics state /{name}"));
             return;
         };
-        if self.form.is_some() {
-            self.add_form_resource("ExtGState", (name.to_owned(), value.clone()));
-        }
-        let Some(entries) = self.objects.entries(&value) else {
+        let later = || self.outlook.as_ref()?.entries(&value);
+        let Some(entries) = self.objects.entries(&value).or_else(later) else {
             // TeX may write the object on a later page.
             self.warn(format!(
                 "ignored the graphics state /{name}, which is not defined yet"
@@ -1026,9 +1187,44 @@ impl PageGraphics {
                 open_groups: self.groups.len(),
             });
         }
-        if find_entry(&entries, "BM").is_some_and(|mode| mode != "/Normal") {
-            self.warn("ignored a blend mode".to_owned());
+        if let Some(modes) = find_entry(&entries, "BM") {
+            // The first known one of a list counts.
+            let names = || {
+                modes
+                    .split(|c: char| !c.is_ascii_alphanumeric())
+                    .filter(|name| !name.is_empty())
+            };
+            let known = names().find_map(|name| {
+                let mut all = BlendMode::ALL.into_iter();
+                // `Compatible` is an old name of `Normal`.
+                all.find(|mode| mode.pdf_name() == name)
+                    .or((name == "Compatible").then_some(BlendMode::Normal))
+            });
+            if known.is_none() {
+                self.warn(format!("ignored the unknown blend mode {modes}"));
+            }
+            self.state.blend_mode = known.unwrap_or_default();
         }
+    }
+
+    /// Finds an entry of the current resources. Those of a page also hold for its forms, whose own
+    /// ones then get the entry.
+    fn use_resource(&mut self, category: &str, name: &str) -> Option<String> {
+        let mut resources = Some(&self.pdf_resources);
+        let mut form = self.form.as_ref();
+        while let Some(own) = resources {
+            let later = || self.outlook.as_ref()?.resource(own, category, name);
+            let value = self.objects.resource(own, category, name);
+            if let Some(value) = value.or_else(later) {
+                if self.form.is_some() {
+                    self.add_form_resource(category, (name.to_owned(), value.clone()));
+                }
+                return Some(value);
+            }
+            resources = form.map(|open| &open.outer.pdf_resources);
+            form = form.and_then(|open| open.outer.form.as_ref());
+        }
+        None
     }
 
     /// Adds `entry` to a table of the open form's resources, unless the table is shared.
@@ -1259,6 +1455,7 @@ impl PageGraphics {
                 if is_stroke {
                     self.state.stroke = Color::BLACK;
                 } else {
+                    self.use_resource("ColorSpace", space);
                     self.state.fill = Color::BLACK;
                     self.state.fill_pattern = Some(format!("/{space} cs "));
                 }
@@ -1268,6 +1465,7 @@ impl PageGraphics {
                     self.warn("ignored a pattern for strokes".to_owned());
                     return;
                 }
+                self.use_resource("Pattern", pattern);
                 let mut operators = self.state.fill_pattern.take().unwrap_or_default();
                 // Later colours in the same space replace earlier ones.
                 operators.truncate(operators.find("cs ").map_or(0, |at| at + 3));
@@ -1433,6 +1631,17 @@ impl PageGraphics {
             }
         }
         Ok(())
+    }
+}
+
+/// Whether `item`, or the only item of the layer `item`, is a path that is only stroked.
+fn is_stroke(item: &SceneItem) -> bool {
+    match &item.kind {
+        SceneKind::Path(path) => path.fill.is_none(),
+        SceneKind::Group(group) => {
+            matches!(group.children.as_slice(), [child] if matches!(&child.kind, SceneKind::Path(path) if path.fill.is_none()))
+        }
+        _ => false,
     }
 }
 

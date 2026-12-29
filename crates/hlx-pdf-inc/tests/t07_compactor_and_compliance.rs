@@ -12,11 +12,11 @@ use hlx_pdf_inc::{
     PdfDate, PdfError, PdfVersion, compact_export, verify_xref_chain,
 };
 use hlx_scene::{
-    Color, ContentHash, DocumentScene, FillRule, FillStyle, FontDescriptor, FontId, FontStyle,
-    GlyphRun, GroupItem, ImageDescriptor, ImageFormat, ImageId, ImageItem, ItemId, LinkAnnotation,
-    LinkBorder, LinkTarget, PageScene, PathCmd, PathItem, Point, PositionedGlyph, Rect,
-    ResourceRegistry, SceneItem, SceneKind, Size, SpanId, StrokeStyle, StructTag, Transform2D,
-    diff_documents,
+    BlendMode, Color, Compositing, ContentHash, DocumentScene, FillRule, FillStyle, FontDescriptor,
+    FontId, FontStyle, GlyphRun, GroupItem, ImageDescriptor, ImageFormat, ImageId, ImageItem,
+    ItemId, LinkAnnotation, LinkBorder, LinkTarget, PageScene, PathCmd, PathItem, Point,
+    PositionedGlyph, Rect, ResourceRegistry, SceneItem, SceneKind, Size, SpanId, StrokeStyle,
+    StructTag, Transform2D, diff_documents,
 };
 use miniz_oxide::deflate::compress_to_vec_zlib;
 use miniz_oxide::inflate::decompress_to_vec_zlib;
@@ -1458,6 +1458,7 @@ fn pdf_ua2_and_dual_conformance_tagged_pdf_and_qpdf_check() {
             clip: None,
             clip_rule: hlx_scene::FillRule::NonZero,
             opacity: 1.0,
+            compositing: Default::default(),
             children: vec![fig_img],
         },
     )
@@ -1496,6 +1497,7 @@ fn pdf_ua2_and_dual_conformance_tagged_pdf_and_qpdf_check() {
             clip: None,
             clip_rule: hlx_scene::FillRule::NonZero,
             opacity: 1.0,
+            compositing: Default::default(),
             children: vec![list_item],
         },
     )
@@ -1871,4 +1873,149 @@ fn link_frames_are_written_for_the_screen_only() {
     // PDF/A-4 prints annotations, so it has no frames.
     let archival = expand_qdf(&export(ExportProfile::PdfA4), "a4");
     assert_eq!(count_subslice(&archival, b"/C ["), 0);
+}
+
+/// Two overlapping red squares in a layer over a yellow page, the second one in a
+/// layer of its own if `inner` is set.
+fn layered_page(opacity: f32, compositing: Compositing, inner: Option<Compositing>) -> PageScene {
+    let mut second = square(3, Color::rgb8(200, 0, 0));
+    if let Some(inner) = inner {
+        second = layer(
+            5,
+            0.5,
+            inner,
+            vec![second, square(6, Color::rgb8(0, 0, 200))],
+        );
+    }
+    let children = vec![square(2, Color::rgb8(200, 0, 0)), second];
+    let background = make_rect_path_item(
+        1,
+        0.0,
+        0.0,
+        100.0,
+        100.0,
+        Some(Color::rgb8(255, 255, 0)),
+        None,
+        None,
+    );
+    let items = vec![background, layer(4, opacity, compositing, children)];
+    let size = Size::new(100.0, 100.0).unwrap();
+    PageScene::new(0, size, items, &ResourceRegistry::new()).unwrap()
+}
+
+fn square(id: u64, color: Color) -> SceneItem {
+    make_rect_path_item(id, 20.0, 20.0, 40.0, 40.0, Some(color), None, None)
+}
+
+fn layer(id: u64, opacity: f32, compositing: Compositing, children: Vec<SceneItem>) -> SceneItem {
+    let group = GroupItem {
+        transform: Transform2D::IDENTITY,
+        clip: None,
+        clip_rule: hlx_scene::FillRule::NonZero,
+        opacity,
+        compositing,
+        children,
+    };
+    SceneItem::group(ItemId::from_raw(id), SpanId::from_raw(id), None, group).unwrap()
+}
+
+#[test]
+fn a_figure_in_a_group_gets_a_group() {
+    let png = make_rgb_png(8, 8, 9);
+    let content_hash = ContentHash::hash_bytes(&png);
+    let mut resources = ResourceRegistry::new();
+    let image = ImageDescriptor {
+        format: ImageFormat::Png,
+        intrinsic_size: Size::new(8.0, 8.0).unwrap(),
+        content_hash,
+    };
+    let image_id = resources.register_image(image).unwrap();
+    for grouped in [false, true] {
+        let area = Rect::new(10.0, 10.0, 50.0, 50.0).unwrap();
+        let kind = SceneKind::Image(ImageItem {
+            image_id,
+            dest_rect: area,
+            transform: Transform2D::IDENTITY,
+        });
+        let id = ItemId::from_raw(1);
+        let figure = SceneItem::new(id, area, SpanId::DETACHED, None, kind).unwrap();
+        let compositing = Compositing {
+            grouped,
+            ..Compositing::default()
+        };
+        let items = vec![layer(2, 0.5, compositing, vec![figure])];
+        let size = Size::new(100.0, 100.0).unwrap();
+        let page = PageScene::new(0, size, items, &resources).unwrap();
+        let document = DocumentScene::new(vec![page], resources.clone()).unwrap();
+        let images = BTreeMap::from([(content_hash, png.clone())]);
+        let config = ExportConfig::default();
+        let pdf =
+            compact_export(&document, &resources, &BTreeMap::new(), &images, &config).unwrap();
+        assert_qpdf_check(&pdf, "figure");
+        let text = String::from_utf8_lossy(&expand_qdf(&pdf, "figure")).into_owned();
+        assert_eq!(text.contains("/S /Transparency"), grouped);
+    }
+}
+
+#[test]
+fn layers_become_transparency_groups() {
+    let document = |page: PageScene| DocumentScene {
+        pages: vec![page],
+        ..DocumentScene::default()
+    };
+    let multiply = Compositing {
+        blend_mode: BlendMode::Multiply,
+        isolated: true,
+        knockout: true,
+        grouped: true,
+    };
+    let mut session = IncrementalPdfSession::new(PdfVersion::Pdf20, [3; 16]);
+    let first = document(layered_page(0.5, Compositing::default(), None));
+    session
+        .initialize(&first, &ResourceRegistry::new())
+        .unwrap();
+    let text = String::from_utf8_lossy(&expand_qdf(session.full_bytes(), "layer")).into_owned();
+    assert_eq!(text.matches("/S /Transparency").count(), 1, "{text}");
+    assert!(text.contains("/I false") && text.contains("/K false"));
+    assert!(text.contains("/Gr0 Do") && !text.contains("/BM"));
+    assert_qpdf_check(session.full_bytes(), "layer");
+
+    // The edit writes new forms, one inside the other.
+    let nested = Compositing {
+        blend_mode: BlendMode::Screen,
+        ..Compositing::default()
+    };
+    let second = document(layered_page(1.0, multiply, Some(nested)));
+    let empty = ResourceRegistry::new();
+    let patch = diff_documents(&first, &second);
+    session.apply_diff(&patch, &second, &empty).unwrap();
+    let full = session.full_bytes().to_vec();
+    assert_qpdf_check(&full, "layer_edit");
+    let export = |profile| {
+        let config = ExportConfig {
+            profile,
+            metadata: sample_metadata("Layers"),
+            doc_seed: [0x24; 16],
+        };
+        let none = BTreeMap::new();
+        compact_export(&second, &empty, &none, &BTreeMap::new(), &config).unwrap()
+    };
+    let tagged = export(ExportProfile::PdfA4AndUA2);
+    for pdf in [&full, &export(ExportProfile::default()), &tagged] {
+        assert_qpdf_check(pdf, "layers");
+        let text = String::from_utf8_lossy(&expand_qdf(pdf, "layers")).into_owned();
+        for expected in [
+            "/BM /Multiply",
+            "/BM /Screen",
+            "/I true",
+            "/K true",
+            "/Gr0 Do",
+            "/Gr1 Do",
+        ] {
+            assert!(text.contains(expected), "{expected}");
+        }
+    }
+    // One mark for the background and one for the whole layer.
+    let text = String::from_utf8_lossy(&expand_qdf(&tagged, "layers")).into_owned();
+    assert_eq!(text.matches("/Artifact BMC").count(), 2, "{text}");
 }

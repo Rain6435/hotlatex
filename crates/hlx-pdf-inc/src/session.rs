@@ -9,7 +9,10 @@ use pdf_writer::types::{AnnotationType, CidFontType, FontFlags, SystemInfo};
 use pdf_writer::{Chunk, Filter, Finish, Name, Null, Rect as PdfRect, Ref, Settings, Str};
 
 use crate::allocator::ObjIdAllocator;
-use crate::content::{AlphaStateKey, CollectedLink, lower_page_scene, write_link_border};
+use crate::content::{
+    AlphaStateKey, CollectedLink, LoweredPageContent, ResourceRefs, UsedResources, all_ext_gstates,
+    lower_page_scene, write_link_border,
+};
 use crate::error::{PdfError, image_error_reason};
 use crate::export::ExportConfig;
 use crate::font_registry::{CidWidthEntry, FontProgramFormat, LiveFontEntry, LiveFontRegistry};
@@ -81,10 +84,51 @@ enum ImageProblem {
 #[derive(Debug, Clone, PartialEq)]
 struct PageEmitMeta {
     media_box: Size,
-    used_fonts: BTreeSet<FontId>,
-    used_images: BTreeSet<ImageId>,
-    used_ext_gstates: BTreeSet<AlphaStateKey>,
+    /// Images of the page and its layers.
+    images: BTreeSet<ImageId>,
+    used: UsedResources,
     annot_refs: Vec<Ref>,
+    layer_refs: Vec<Ref>,
+}
+
+impl PageEmitMeta {
+    /// Objects that are replaced together with the content of the page.
+    fn extra_objects(&self) -> impl Iterator<Item = i32> + '_ {
+        let refs = self.annot_refs.iter().chain(&self.layer_refs);
+        refs.map(|id| id.get())
+    }
+}
+
+fn all_images(lowered: &LoweredPageContent) -> BTreeSet<ImageId> {
+    let inner = lowered.layers.iter().flat_map(|layer| &layer.used.images);
+    lowered.used.images.iter().chain(inner).copied().collect()
+}
+
+/// Looks up the objects behind the names of a page or layer.
+fn resource_refs(
+    used: &UsedResources,
+    font_registry: &LiveFontRegistry,
+    image_registry: &LiveImageRegistry,
+    ext_gstates: &BTreeMap<AlphaStateKey, Ref>,
+    layer_refs: &[Ref],
+) -> Result<ResourceRefs, PdfError> {
+    let mut resources = ResourceRefs::default();
+    for &font_id in &used.fonts {
+        let refs = font_registry
+            .refs(font_id)
+            .ok_or(PdfError::UnknownFont { font_id })?;
+        let name = LiveFontRegistry::pdf_resource_name(font_id);
+        resources.fonts.push((name, refs.font_ref));
+    }
+    for &image_id in &used.images {
+        let id = image_registry
+            .xobject_ref(image_id)
+            .ok_or(PdfError::UnknownImage { image_id })?;
+        let name = LiveImageRegistry::pdf_resource_name(image_id);
+        resources.x_objects.push((name, id));
+    }
+    resources.add_common(used, ext_gstates, layer_refs);
+    Ok(resources)
 }
 
 /// Bookmarks and other properties of the document as the file has them.
@@ -194,7 +238,7 @@ impl IncrementalPdfSession {
         let used: BTreeSet<ImageId> = self
             .page_meta
             .values()
-            .flat_map(|meta| meta.used_images.iter().copied())
+            .flat_map(|meta| meta.images.iter().copied())
             .collect();
         let mut seen = BTreeSet::new();
         used.into_iter()
@@ -326,7 +370,7 @@ impl IncrementalPdfSession {
         let mut ext_gstates = BTreeMap::new();
         for page in &doc.pages {
             let lowered = lower_page_scene(page, &font_registry, &image_registry)?;
-            for &key in &lowered.used_ext_gstates {
+            for key in all_ext_gstates(&lowered.used, &lowered.layers) {
                 if let std::collections::btree_map::Entry::Vacant(e) = ext_gstates.entry(key) {
                     let gs_ref = alloc.alloc()?;
                     e.insert(gs_ref);
@@ -420,6 +464,13 @@ impl IncrementalPdfSession {
             leaves.iter().zip(lowered_pages.iter()).enumerate()
         {
             writer.write_compressed_stream(*content_ref, &lowered.compressed_stream);
+            let layer_refs = writer.write_layers(
+                lowered,
+                &mut alloc,
+                &font_registry,
+                &image_registry,
+                &ext_gstates,
+            )?;
             let annot_refs = &page_annot_refs[idx];
             for (&annot_ref, link) in annot_refs.iter().zip(lowered.links.iter()) {
                 writer.write_link_annot(annot_ref, *page_ref, link, &page_tree, doc)?;
@@ -430,10 +481,10 @@ impl IncrementalPdfSession {
                 *page_ref,
                 PageEmitMeta {
                     media_box: doc.pages[idx].size,
-                    used_fonts: lowered.used_fonts.clone(),
-                    used_images: lowered.used_images.clone(),
-                    used_ext_gstates: lowered.used_ext_gstates.clone(),
+                    images: all_images(lowered),
+                    used: lowered.used.clone(),
                     annot_refs: annot_refs.clone(),
+                    layer_refs,
                 },
             );
         }
@@ -741,12 +792,12 @@ impl IncrementalPdfSession {
         }
 
         // Lower all dirty pages first (before mutating tree structure).
-        let mut lowered_by_idx: BTreeMap<u32, crate::content::LoweredPageContent> = BTreeMap::new();
+        let mut lowered_by_idx: BTreeMap<u32, LoweredPageContent> = BTreeMap::new();
         let mut new_ext_gstates: BTreeMap<AlphaStateKey, Ref> = BTreeMap::new();
         for &idx in &dirty_page_indices {
             let lowered =
                 lower_page_scene(&doc.pages[idx as usize], &font_registry, &image_registry)?;
-            for &key in &lowered.used_ext_gstates {
+            for key in all_ext_gstates(&lowered.used, &lowered.layers) {
                 if let std::collections::btree_map::Entry::Vacant(e) = ext_gstates.entry(key) {
                     let gs_ref = alloc.alloc()?;
                     e.insert(gs_ref);
@@ -793,9 +844,7 @@ impl IncrementalPdfSession {
             superseded_objs.push(dead_leaf.obj_ref.get());
             superseded_objs.push(dead_leaf.content_ref.get());
             if let Some(meta) = page_meta.remove(&dead_leaf.obj_ref) {
-                for annot_ref in meta.annot_refs {
-                    superseded_objs.push(annot_ref.get());
-                }
+                superseded_objs.extend(meta.extra_objects());
             }
             font_registry.remove_page_usage(dead_leaf.obj_ref);
             image_registry.remove_page_usage(dead_leaf.obj_ref);
@@ -810,9 +859,7 @@ impl IncrementalPdfSession {
             if let Some(old_leaf) = tree.page(mod_idx as usize) {
                 superseded_objs.push(old_leaf.content_ref.get());
                 if let Some(meta) = page_meta.get(&old_leaf.obj_ref) {
-                    for &annot_ref in &meta.annot_refs {
-                        superseded_objs.push(annot_ref.get());
-                    }
+                    superseded_objs.extend(meta.extra_objects());
                 }
             }
             let new_content_ref = alloc.alloc()?;
@@ -915,6 +962,13 @@ impl IncrementalPdfSession {
                 .copied()
                 .unwrap_or(leaf.content_ref);
             writer.write_compressed_stream(content_ref, &lowered.compressed_stream);
+            let layer_refs = writer.write_layers(
+                lowered,
+                &mut alloc,
+                &font_registry,
+                &image_registry,
+                &ext_gstates,
+            )?;
 
             let annot_refs = new_annot_refs_by_idx
                 .get(&idx)
@@ -930,10 +984,10 @@ impl IncrementalPdfSession {
                 page_ref,
                 PageEmitMeta {
                     media_box: doc.pages[idx as usize].size,
-                    used_fonts: lowered.used_fonts.clone(),
-                    used_images: lowered.used_images.clone(),
-                    used_ext_gstates: lowered.used_ext_gstates.clone(),
+                    images: all_images(lowered),
+                    used: lowered.used.clone(),
                     annot_refs: annot_refs.to_vec(),
+                    layer_refs,
                 },
             );
         }
@@ -1202,9 +1256,32 @@ impl RevisionWriter {
     fn write_ext_gstate(&mut self, gs_ref: Ref, key: AlphaStateKey) {
         self.mark(gs_ref);
         let mut gs = self.chunk.ext_graphics(gs_ref);
-        gs.non_stroking_alpha(key.fill_alpha());
-        gs.stroking_alpha(key.stroke_alpha());
+        key.write_into(&mut gs);
         gs.finish();
+    }
+
+    /// Writes the layers of a page as new objects.
+    fn write_layers(
+        &mut self,
+        lowered: &LoweredPageContent,
+        alloc: &mut ObjIdAllocator,
+        font_registry: &LiveFontRegistry,
+        image_registry: &LiveImageRegistry,
+        ext_gstates: &BTreeMap<AlphaStateKey, Ref>,
+    ) -> Result<Vec<Ref>, PdfError> {
+        let layer_refs = alloc.alloc_n(lowered.layers.len())?;
+        for (layer, &id) in lowered.layers.iter().zip(&layer_refs) {
+            let resources = resource_refs(
+                &layer.used,
+                font_registry,
+                image_registry,
+                ext_gstates,
+                &layer_refs,
+            )?;
+            self.mark(id);
+            layer.write(&mut self.chunk, id, &resources);
+        }
+        Ok(layer_refs)
     }
 
     fn write_compressed_stream(&mut self, stream_ref: Ref, compressed: &[u8]) {
@@ -1488,36 +1565,15 @@ impl RevisionWriter {
         ));
         page.contents(leaf.content_ref);
 
+        let refs = resource_refs(
+            &meta.used,
+            font_registry,
+            image_registry,
+            ext_gstates,
+            &meta.layer_refs,
+        )?;
         let mut resources = page.resources();
-        if !meta.used_fonts.is_empty() {
-            let mut fonts = resources.fonts();
-            for &font_id in &meta.used_fonts {
-                let refs = font_registry
-                    .refs(font_id)
-                    .ok_or(PdfError::UnknownFont { font_id })?;
-                let name = LiveFontRegistry::pdf_resource_name(font_id);
-                fonts.pair(Name(name.as_bytes()), refs.font_ref);
-            }
-        }
-        if !meta.used_images.is_empty() {
-            let mut xobjs = resources.x_objects();
-            for &image_id in &meta.used_images {
-                let xobj_ref = image_registry
-                    .xobject_ref(image_id)
-                    .ok_or(PdfError::UnknownImage { image_id })?;
-                let name = LiveImageRegistry::pdf_resource_name(image_id);
-                xobjs.pair(Name(name.as_bytes()), xobj_ref);
-            }
-        }
-        if !meta.used_ext_gstates.is_empty() {
-            let mut gs_dict = resources.ext_g_states();
-            for &key in &meta.used_ext_gstates {
-                if let Some(&gs_ref) = ext_gstates.get(&key) {
-                    let name = key.pdf_resource_name();
-                    gs_dict.pair(Name(name.as_bytes()), gs_ref);
-                }
-            }
-        }
+        refs.write_into(&mut resources);
         resources.finish();
 
         if !meta.annot_refs.is_empty() {

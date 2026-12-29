@@ -15,7 +15,8 @@ use pdf_writer::{Chunk, Filter, Finish, Name, Null, Rect as PdfRect, Ref, Settin
 use crate::allocator::ObjIdAllocator;
 use crate::content::{
     AlphaStateKey, CollectedLink, CompactFontInfo, CompactFontLookup, CompactImageLookup,
-    CompactedPageContent, StructChildNode, lower_page_scene_compacted, write_link_border,
+    CompactedPageContent, ResourceRefs, StructChildNode, UsedResources, all_ext_gstates,
+    lower_page_scene_compacted, write_link_border,
 };
 use crate::error::{ComplianceIssue, ComplianceIssueKind, PdfError};
 use crate::export::{ExportConfig, SRGB_ICC_PROFILE, build_xmp_metadata};
@@ -271,12 +272,36 @@ pub fn compact_export(
     let mut ext_gstates: BTreeMap<AlphaStateKey, Ref> = BTreeMap::new();
     for page in &doc.pages {
         let lowered = lower_page_scene_compacted(page, &font_lookup, &image_lookup, tagged)?;
-        for &key in &lowered.used_ext_gstates {
+        for key in all_ext_gstates(&lowered.used, &lowered.layers) {
             if let std::collections::btree_map::Entry::Vacant(e) = ext_gstates.entry(key) {
                 e.insert(alloc.alloc()?);
             }
         }
         lowered_pages.push(lowered);
+    }
+
+    // Where the names in the pages lead to.
+    let mut page_resources: Vec<ResourceRefs> = Vec::with_capacity(lowered_pages.len());
+    let mut layers = Vec::new();
+    for lowered in &lowered_pages {
+        let layer_refs = alloc.alloc_n(lowered.layers.len())?;
+        let resources = |used: &UsedResources| {
+            let find = |names: &BTreeSet<String>, refs: &BTreeMap<String, Ref>| {
+                let known = names.iter().filter_map(|name| refs.get_key_value(name));
+                known.map(|(name, &id)| (name.clone(), id)).collect()
+            };
+            let mut resources = ResourceRefs {
+                fonts: find(&used.font_names, &font_refs_by_name),
+                x_objects: find(&used.image_names, &image_refs_by_name),
+                ext_gstates: Vec::new(),
+            };
+            resources.add_common(used, &ext_gstates, &layer_refs);
+            resources
+        };
+        for (layer, &id) in lowered.layers.iter().zip(&layer_refs) {
+            layers.push((layer, id, resources(&layer.used)));
+        }
+        page_resources.push(resources(&lowered.used));
     }
 
     // Allocate link annotation refs per page.
@@ -370,6 +395,11 @@ pub fn compact_export(
     for ((_, content_ref, _), lowered) in leaves.iter().zip(lowered_pages.iter()) {
         direct.write_compressed_stream(*content_ref, &lowered.compressed_stream);
     }
+    for (layer, id, resources) in &layers {
+        let mut chunk = Chunk::with_settings(Settings { pretty: false });
+        layer.write(&mut chunk, *id, resources);
+        direct.emit_chunk(*id, &chunk);
+    }
 
     let mut xref_entries = direct.into_entries();
 
@@ -385,8 +415,7 @@ pub fn compact_export(
     for (&key, &gs_ref) in &ext_gstates {
         packer.push(gs_ref, |obj| {
             let mut gs = obj.start::<pdf_writer::writers::ExtGraphicsState<'_>>();
-            gs.non_stroking_alpha(key.fill_alpha());
-            gs.stroking_alpha(key.stroke_alpha());
+            key.write_into(&mut gs);
             gs.finish();
         });
     }
@@ -434,11 +463,8 @@ pub fn compact_export(
         &mut packer,
         page_tree.root(),
         doc,
-        &lowered_pages,
         &page_annot_refs,
-        &font_refs_by_name,
-        &image_refs_by_name,
-        &ext_gstates,
+        &page_resources,
         tagged,
     )?;
 
@@ -1260,11 +1286,8 @@ fn pack_page_tree(
     packer: &mut ObjStmPacker,
     branch: &PagesBranch,
     doc: &DocumentScene,
-    lowered_pages: &[CompactedPageContent],
     page_annot_refs: &[Vec<Ref>],
-    font_refs_by_name: &BTreeMap<String, Ref>,
-    image_refs_by_name: &BTreeMap<String, Ref>,
-    ext_gstates: &BTreeMap<AlphaStateKey, Ref>,
+    page_resources: &[ResourceRefs],
     tagged: bool,
 ) -> Result<(), PdfError> {
     let parent = branch.parent;
@@ -1283,30 +1306,10 @@ fn pack_page_tree(
     for child in &branch.children {
         match child {
             PageTreeNode::Branch(sub) => {
-                pack_page_tree(
-                    packer,
-                    sub,
-                    doc,
-                    lowered_pages,
-                    page_annot_refs,
-                    font_refs_by_name,
-                    image_refs_by_name,
-                    ext_gstates,
-                    tagged,
-                )?;
+                pack_page_tree(packer, sub, doc, page_annot_refs, page_resources, tagged)?;
             }
             PageTreeNode::Leaf(leaf) => {
-                pack_page_leaf(
-                    packer,
-                    leaf,
-                    doc,
-                    lowered_pages,
-                    page_annot_refs,
-                    font_refs_by_name,
-                    image_refs_by_name,
-                    ext_gstates,
-                    tagged,
-                )?;
+                pack_page_leaf(packer, leaf, doc, page_annot_refs, page_resources, tagged)?;
             }
         }
     }
@@ -1318,11 +1321,8 @@ fn pack_page_leaf(
     packer: &mut ObjStmPacker,
     leaf: &PageLeaf,
     doc: &DocumentScene,
-    lowered_pages: &[CompactedPageContent],
     page_annot_refs: &[Vec<Ref>],
-    font_refs_by_name: &BTreeMap<String, Ref>,
-    image_refs_by_name: &BTreeMap<String, Ref>,
-    ext_gstates: &BTreeMap<AlphaStateKey, Ref>,
+    page_resources: &[ResourceRefs],
     tagged: bool,
 ) -> Result<(), PdfError> {
     let idx = leaf.page_index as usize;
@@ -1330,11 +1330,11 @@ fn pack_page_leaf(
         page_index: idx,
         page_count: doc.pages.len(),
     })?;
-    let lowered = lowered_pages
+    let refs = page_resources
         .get(idx)
         .ok_or(PdfError::PageIndexOutOfBounds {
             page_index: idx,
-            page_count: lowered_pages.len(),
+            page_count: page_resources.len(),
         })?;
     let annot_refs = page_annot_refs.get(idx).map(Vec::as_slice).unwrap_or(&[]);
     let media_box: Size = page_scene.size;
@@ -1351,31 +1351,7 @@ fn pack_page_leaf(
         page.contents(leaf.content_ref);
 
         let mut resources = page.resources();
-        if !lowered.used_font_names.is_empty() {
-            let mut fonts = resources.fonts();
-            for name in &lowered.used_font_names {
-                if let Some(&font_ref) = font_refs_by_name.get(name) {
-                    fonts.pair(Name(name.as_bytes()), font_ref);
-                }
-            }
-        }
-        if !lowered.used_image_names.is_empty() {
-            let mut xobjs = resources.x_objects();
-            for name in &lowered.used_image_names {
-                if let Some(&img_ref) = image_refs_by_name.get(name) {
-                    xobjs.pair(Name(name.as_bytes()), img_ref);
-                }
-            }
-        }
-        if !lowered.used_ext_gstates.is_empty() {
-            let mut gs_dict = resources.ext_g_states();
-            for &key in &lowered.used_ext_gstates {
-                if let Some(&gs_ref) = ext_gstates.get(&key) {
-                    let name = key.pdf_resource_name();
-                    gs_dict.pair(Name(name.as_bytes()), gs_ref);
-                }
-            }
-        }
+        refs.write_into(&mut resources);
         resources.finish();
 
         if !annot_refs.is_empty() {

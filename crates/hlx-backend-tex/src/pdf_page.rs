@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use hlx_scene::{
-    FillRule, GlyphRun, GroupItem, ImageItem, PageScene, Point, PositionedGlyph, Rect,
+    Compositing, FillRule, GlyphRun, GroupItem, ImageItem, PageScene, Point, PositionedGlyph, Rect,
     ResourceRegistry, SceneItem, SceneKind, Size, Transform2D,
 };
 use hlx_vfs::Vfs;
@@ -756,6 +756,9 @@ impl PdfPageTranslator {
             && depth < MAX_FORM_DEPTH;
         if is_readable {
             self.run("q", &[], to)?;
+            if let Some(group) = find_entry(&dictionary, "Group") {
+                self.gfx.begin_layer(group);
+            }
             if matrix != IDENTITY {
                 self.run_numbers("cm", &matrix, to)?;
             }
@@ -825,7 +828,7 @@ impl PdfPageTranslator {
             resources.retain(|(category, _)| category != "ExtGState");
             resources.push(entry);
         }
-        let picture = self.gfx.objects.picture(&content, &resources, area);
+        let picture = self.gfx.objects.picture(&content, &resources, area, None);
         let mut pictures = Pictures {
             resources: to.resources,
             resolver: Some(to.resolver),
@@ -956,7 +959,7 @@ fn canon(value: f64) -> f64 {
 fn without_magnification(mut items: Vec<SceneItem>) -> Vec<SceneItem> {
     let is_scale = |group: &GroupItem| {
         let [a, b, c, d, ..] = group.transform.as_array();
-        a == d && a > 0.0 && b == 0.0 && c == 0.0 && group.clip.is_none() && group.opacity == 1.0
+        a == d && a > 0.0 && b == 0.0 && c == 0.0 && group.clip.is_none() && !group.is_layer()
     };
     let position = items
         .iter()
@@ -1013,6 +1016,7 @@ fn magnify(mut item: SceneItem, transform: Transform2D) -> SceneItem {
         clip: None,
         clip_rule: FillRule::NonZero,
         opacity: 1.0,
+        compositing: Compositing::default(),
         children: vec![item.clone()],
     };
     SceneItem {

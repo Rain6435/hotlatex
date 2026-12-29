@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use hlx_scene::{Color, LinkTarget, SceneItem};
+use hlx_scene::{BlendMode, Color, LinkTarget, SceneItem};
 
 use super::*;
 use crate::backend::TexBridgeConfig;
@@ -337,4 +337,64 @@ fn a_graphics_state_that_comes_later_is_reported() {
     let mut reader = Reader::new();
     reader.page(&page_with_state("/G gs 1 1 5 5 re f", ""), "P\t3\n");
     assert!(reader.warnings().contains("not defined yet"));
+}
+
+/// A form that fills two squares, with `entries` in its dictionary.
+fn squares(entries: &str) -> String {
+    let content = "1 1 5 5 re f 2 2 5 5 re f";
+    format!(
+        "8 0 obj\n<< /Subtype /Form /BBox [0 0 50 50] {entries} /Length {} >>\nstream\n{content}\n\
+         endstream\nendobj\n",
+        content.len()
+    )
+}
+
+#[test]
+fn transparency_groups_become_layers() {
+    let state = "1 0 obj\n<< /XObject << /Fm1 8 0 R >> /ExtGState << /a << /ca .5 /CA .5 /BM \
+                 [/Unknown /Multiply] >> >> >>\nendobj\n";
+    let draw = |form: String| {
+        let mut reader = Reader::new();
+        let pdf = page_file("q /a gs /Fm1 Do Q 0 0 9 9 re f", "", &form);
+        // The last object with a number counts.
+        let end = find(&pdf, b"3 0 obj").unwrap();
+        let pdf = [&pdf[..end], state.as_bytes(), &pdf[end..]].concat();
+        let page = reader.page(&pdf, "P\t3\n");
+        assert_eq!(reader.warnings(), "");
+        let [SceneItem { kind, .. }, rest] = page.items.as_slice() else {
+            panic!("{:?}", page.items);
+        };
+        assert!(matches!(rest.kind, SceneKind::Path(_)), "Q ends the state");
+        let SceneKind::Group(group) = kind else {
+            panic!("{kind:?}");
+        };
+        group.clone()
+    };
+    let is_plain = |items: &[SceneItem]| {
+        let mut kinds = items.iter().map(|item| &item.kind);
+        kinds.all(|kind| matches!(kind, SceneKind::Path(_)))
+    };
+
+    let group = draw(squares("/Group << /S /Transparency /I true >>"));
+    assert_eq!(group.opacity, 0.5);
+    let expected = Compositing {
+        blend_mode: BlendMode::Multiply,
+        isolated: true,
+        knockout: false,
+        grouped: true,
+    };
+    assert_eq!(group.compositing, expected);
+    assert!(group.clip.is_some() && group.children.len() == 2);
+    assert!(is_plain(&group.children), "the state begins anew");
+
+    // Without a group, each square has the opacity.
+    let form = draw(squares(""));
+    assert!(!form.is_layer() && form.children.len() == 2);
+    for child in &form.children {
+        let SceneKind::Group(square) = &child.kind else {
+            panic!("{child:?}");
+        };
+        assert_eq!((square.opacity, square.children.len()), (0.5, 1));
+        assert_eq!(square.compositing.blend_mode, BlendMode::Multiply);
+    }
 }

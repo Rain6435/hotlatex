@@ -2,9 +2,10 @@ use std::collections::BTreeMap;
 
 use blake3::Hasher;
 use hlx_scene::{
-    COORD_QUANT_SCALE, Color, FillRule, FillStyle, GlyphRun, GroupItem, ImageItem, ItemId, LineCap,
-    LineJoin, MAX_GROUP_DEPTH, PageScene, PathCmd, PathItem, PositionedGlyph, Rect, SceneItem,
-    SceneKind, StrokeStyle, Transform2D, UNIT_QUANT_SCALE, canonicalize_f64, path_bounds,
+    COORD_QUANT_SCALE, Color, Compositing, FillRule, FillStyle, GlyphRun, GroupItem, ImageItem,
+    ItemId, LineCap, LineJoin, MAX_GROUP_DEPTH, PageScene, PathCmd, PathItem, PositionedGlyph,
+    Rect, SceneItem, SceneKind, StrokeStyle, Transform2D, UNIT_QUANT_SCALE, canonicalize_f64,
+    path_bounds,
 };
 
 use crate::error::SpatialError;
@@ -143,7 +144,7 @@ fn collect_leaf_snapshots(
             Transform2D::IDENTITY,
             None,
             None,
-            1.0,
+            [0; 32],
             0,
             &mut counts,
             &mut z_cursor,
@@ -159,7 +160,7 @@ fn flatten_item_snapshots(
     cum_transform: Transform2D,
     parent_local_clip: Option<Rect>,
     active_page_clip: Option<Rect>,
-    cum_opacity: f64,
+    layers: LayerHash,
     depth: usize,
     counts: &mut BTreeMap<ItemId, u32>,
     z_cursor: &mut usize,
@@ -211,14 +212,18 @@ fn flatten_item_snapshots(
                 None => active_page_clip,
             };
 
-            let child_opacity = cum_opacity * f64::from(group.opacity);
+            let child_layers = if group.is_layer() {
+                hash_layer(layers, item, group)?
+            } else {
+                layers
+            };
             for child in &group.children {
                 flatten_item_snapshots(
                     child,
                     child_transform,
                     group_local_clip,
                     child_page_clip,
-                    child_opacity,
+                    child_layers,
                     depth + 1,
                     counts,
                     z_cursor,
@@ -248,7 +253,7 @@ fn flatten_item_snapshots(
                 expand_degenerate_rect(clipped_page_bbox, 0.0)?
             };
 
-            let visual_hash = hash_leaf_visual(item, cum_transform, active_page_clip, cum_opacity)?;
+            let visual_hash = hash_leaf_visual(item, cum_transform, active_page_clip, layers)?;
 
             let occ = counts.entry(item.id).or_insert(0);
             let key = (item.id, *occ);
@@ -316,11 +321,41 @@ fn quant_eq(a: f64, b: f64) -> bool {
     }
 }
 
+/// Identifies the layers around an item, from the outermost one to the innermost.
+type LayerHash = [u8; 32];
+
+/// Adds the layer `item`. A change of one affects all items in it.
+fn hash_layer(
+    outer: LayerHash,
+    item: &SceneItem,
+    group: &GroupItem,
+) -> Result<LayerHash, SpatialError> {
+    let Compositing {
+        blend_mode,
+        isolated,
+        knockout,
+        grouped,
+    } = group.compositing;
+    let mut hasher = Hasher::new();
+    hasher.update(&outer);
+    hasher.update(&[
+        blend_mode as u8,
+        u8::from(isolated),
+        u8::from(knockout),
+        u8::from(grouped),
+    ]);
+    hash_quantized(&mut hasher, f64::from(group.opacity), UNIT_QUANT_SCALE)?;
+    // Tells layers apart, and one with many items from many with one.
+    hash_rect(&mut hasher, item.bbox)?;
+    hasher.update(&(group.children.len() as u64).to_le_bytes());
+    Ok(*hasher.finalize().as_bytes())
+}
+
 fn hash_leaf_visual(
     item: &SceneItem,
     cum_transform: Transform2D,
     active_page_clip: Option<Rect>,
-    cum_opacity: f64,
+    layers: LayerHash,
 ) -> Result<[u8; 32], SpatialError> {
     let mut hasher = Hasher::new();
     hasher.update(b"hlx-spatial:leaf-visual:v1");
@@ -334,7 +369,7 @@ fn hash_leaf_visual(
             hash_rect(&mut hasher, clip)?;
         }
     }
-    hash_quantized(&mut hasher, cum_opacity, UNIT_QUANT_SCALE)?;
+    hasher.update(&layers);
 
     match &item.kind {
         SceneKind::GlyphRun(run) => {

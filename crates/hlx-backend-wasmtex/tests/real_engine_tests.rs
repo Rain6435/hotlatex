@@ -12,7 +12,7 @@ use hlx_backend::{BackendError, CancelToken, CompileOutput, CompilerBackend, Sev
 use hlx_backend_wasmtex::{
     BundleSource, DirectoryBundle, ModuleCache, WasmTexBackend, WasmTexConfig, WasmTexError,
 };
-use hlx_scene::{FontResource, SceneHash, SceneKind};
+use hlx_scene::{BlendMode, FontResource, GroupItem, SceneHash, SceneItem, SceneKind};
 use hlx_span::SpanId;
 use hlx_vfs::Vfs;
 
@@ -730,6 +730,48 @@ fn pdftex_expands_fonts() {
     let items = output.pages[0].items.iter();
     let groups = items.filter(|item| matches!(item.kind, SceneKind::Group(_)));
     assert!(groups.count() > 2);
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn transparency_groups_and_blend_modes_are_kept() {
+    let body = "\\begin{document}\n\\begin{tikzpicture}\n\
+        \\begin{scope}[transparency group=knockout,opacity=.5]\\fill[red](0,0) rectangle(2,2);\
+        \\fill[blue,opacity=.8](1,1) circle(1);\\end{scope}\n\
+        \\begin{scope}[blend group=multiply]\\fill[red!50](4,0) circle(1);\
+        \\fill[blue!50](5,0) circle(1);\\end{scope}\n\
+        \\end{tikzpicture}\n\\end{document}\n";
+    for package in ["", "\\usepackage{fontspec}\n"] {
+        let source = format!("\\documentclass{{article}}\n{package}\\usepackage{{tikz}}\n{body}");
+        let output = Document::text(&source).converge();
+        assert_eq!(messages(&output), "", "{package}");
+        let mut layers = Vec::new();
+        find_layers(&output.pages[0].items, &mut layers);
+        let has = |opacity, blend_mode, knockout| {
+            layers.iter().any(|layer: &GroupItem| {
+                let compositing = layer.compositing;
+                (layer.opacity, compositing.blend_mode) == (opacity, blend_mode)
+                    && compositing.knockout == knockout
+            })
+        };
+        assert!(has(0.5, BlendMode::Normal, true), "{package}: {layers:?}");
+        assert!(has(0.8, BlendMode::Normal, false), "{package}: {layers:?}");
+        assert!(
+            has(1.0, BlendMode::Multiply, false),
+            "{package}: {layers:?}"
+        );
+    }
+}
+
+fn find_layers(items: &[SceneItem], layers: &mut Vec<GroupItem>) {
+    for item in items {
+        if let SceneKind::Group(group) = &item.kind {
+            if group.is_layer() {
+                layers.push(group.clone());
+            }
+            find_layers(&group.children, layers);
+        }
+    }
 }
 
 #[test]
