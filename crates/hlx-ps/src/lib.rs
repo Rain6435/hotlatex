@@ -13,6 +13,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::sync::Arc;
+
 mod budget;
 mod charstring;
 mod color;
@@ -24,16 +26,35 @@ mod matrix;
 mod object;
 mod operators;
 mod output;
+mod page;
 mod scan;
 mod sfnt;
 mod stream;
 #[cfg(test)]
 mod tests;
 
+pub use page::{Layer, Note, PART_END, Page, run_page};
+
 /// Fonts that figures use without bringing them along.
 pub trait FontSource {
     /// Returns the Type 1 font with the file name `name`, such as `uhvr8a.pfb`.
     fn load(&self, name: &str) -> Option<Vec<u8>>;
+
+    /// Returns what a font shows that the program of a page got with `number hlx@font`.
+    fn page_glyph(&self, _font: usize, _code: u8) -> Option<PageGlyph> {
+        None
+    }
+}
+
+/// A glyph of an OpenType or TrueType font.
+#[derive(Debug, Clone)]
+pub struct PageGlyph {
+    /// The font file.
+    pub font: Arc<[u8]>,
+    /// The number of the glyph in it.
+    pub glyph: u16,
+    /// The text that it stands for.
+    pub text: String,
 }
 
 /// No fonts. Text in fonts that are not part of the figure is missing.
@@ -97,7 +118,8 @@ pub fn convert(source: &[u8], fonts: &dyn FontSource) -> Result<Figure, PsError>
 }
 
 /// Returns the program without the preview pictures that some files from Windows have.
-fn program_part(source: &[u8]) -> &[u8] {
+#[must_use]
+pub fn program_part(source: &[u8]) -> &[u8] {
     if !source.starts_with(b"\xc5\xd0\xd3\xc6") {
         return source;
     }

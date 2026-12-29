@@ -13,6 +13,9 @@ use crate::object::{
 use crate::output::Glyph;
 use crate::stream::{File, decrypt};
 
+/// Type of the fonts from [`crate::FontSource::page_glyph`], which no other font has.
+const PAGE_FONT: f64 = 200.0;
+
 const INVALID_FONT: Signal = Signal::Error("invalidfont");
 
 /// Fonts in composite fonts that are followed.
@@ -601,6 +604,7 @@ impl Interpreter<'_> {
         let glyph = match kind {
             1.0 => self.type1_glyph(font, name)?,
             42.0 => self.truetype_glyph(font, name)?,
+            PAGE_FONT => self.page_glyph(font, name)?,
             _ => {
                 self.warn(format!("text in a font of type {kind} is missing"));
                 return Ok(Point { x: 0.0, y: 0.0 });
@@ -623,7 +627,7 @@ impl Interpreter<'_> {
             })
         };
         match mode {
-            Mode::Show if self.is_muted == 0 && !glyph.path.is_empty() => {
+            Mode::Show if self.can_draw() && !glyph.path.is_empty() => {
                 if self.number_entry(font, "PaintType") == Some(2.0) {
                     let width = self.number_entry(font, "StrokeWidth").unwrap_or(0.0);
                     let scale = matrix.uniform_scale().unwrap_or(0.0);
@@ -798,11 +802,20 @@ impl Interpreter<'_> {
             let first = u16::try_from(number).unwrap_or(0);
             bytes = crate::sfnt::with_glyphs(&bytes, first, &find).unwrap_or(bytes);
         }
+        let number = u16::try_from(number).unwrap_or(0);
+        let text = text_of(&self.glyph_name(name));
+        let glyph = self.sfnt_glyph(&bytes, number, text)?;
+        let owner = Object::new(Value::Array(tables));
+        self.glyphs.insert(id, (owner, Rc::clone(&glyph)));
+        Ok(glyph)
+    }
+
+    fn sfnt_glyph(&mut self, bytes: &[u8], number: u16, text: String) -> Res<Rc<Glyph>> {
         let mut width = 0.0;
         let mut path = Vec::new();
-        match ttf_parser::Face::parse(&bytes, 0) {
+        match ttf_parser::Face::parse(bytes, 0) {
             Ok(face) => {
-                let glyph = ttf_parser::GlyphId(u16::try_from(number).unwrap_or(0));
+                let glyph = ttf_parser::GlyphId(number);
                 let scale = 1000.0 / f64::from(face.units_per_em());
                 let mut collector = Collector {
                     path: Vec::new(),
@@ -820,11 +833,47 @@ impl Interpreter<'_> {
         let glyph = Rc::new(Glyph {
             path,
             width: Point { x: width, y: 0.0 },
-            text: text_of(&self.glyph_name(name)),
+            text,
             _charge: charge,
         });
-        let owner = Object::new(Value::Array(tables));
-        self.glyphs.insert(id, (owner, Rc::clone(&glyph)));
+        Ok(glyph)
+    }
+
+    /// `number hlx@font font`
+    pub(crate) fn push_page_font(&mut self) -> Res {
+        let number = self.pop_int()?;
+        let font = self.new_dict()?;
+        let encoding = (0..256).map(Object::int).collect();
+        for (name, value) in [
+            ("FontType", Object::int(PAGE_FONT as i64)),
+            (
+                "FontMatrix",
+                Object::numbers(&[0.001, 0.0, 0.0, 0.001, 0.0, 0.0]),
+            ),
+            ("FontBBox", Object::numbers(&[0.0; 4])),
+            ("Encoding", Object::array(encoding)),
+            ("FontNumber", Object::int(number)),
+        ] {
+            let name = self.name(name);
+            font.put(Key::Name(name), value);
+        }
+        self.push(Object::new(Value::Dict(font)))
+    }
+
+    fn page_glyph(&mut self, font: &Dict, code: &Object) -> Res<Rc<Glyph>> {
+        let number = self.number_entry(font, "FontNumber").unwrap_or(0.0) as usize;
+        let code = code.as_int().and_then(|code| u8::try_from(code).ok());
+        let code = code.unwrap_or(0);
+        // No value has such an address, since they count from zero.
+        let id = (usize::MAX - number, Key::Int(code.into()));
+        if let Some((_, glyph)) = self.glyphs.get(&id) {
+            return Ok(Rc::clone(glyph));
+        }
+        let found = self.font_files.page_glyph(number, code);
+        let found = found.ok_or(INVALID_FONT)?;
+        let glyph = self.sfnt_glyph(&found.font, found.glyph, found.text)?;
+        self.glyphs
+            .insert(id, (Object::new(Value::Null), Rc::clone(&glyph)));
         Ok(glyph)
     }
 

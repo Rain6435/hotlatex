@@ -1170,7 +1170,7 @@ pub(crate) static OPERATORS: &[(&str, Operator)] = &[
     ("fill", |ps| fill(ps, false)),
     ("eofill", |ps| fill(ps, true)),
     ("stroke", |ps| {
-        if ps.is_muted == 0 {
+        if ps.can_draw() {
             ps.output.stroke(&ps.state)?;
         }
         ps.state.new_path();
@@ -1190,7 +1190,7 @@ pub(crate) static OPERATORS: &[(&str, Operator)] = &[
             if let Some(matrix) = matrix {
                 ps.state.ctm = matrix.then(ps.state.ctm);
             }
-            if ps.is_muted == 0 {
+            if ps.can_draw() {
                 ps.output.stroke(&ps.state)?;
             }
             Ok(())
@@ -1201,7 +1201,7 @@ pub(crate) static OPERATORS: &[(&str, Operator)] = &[
     ("rectfill", |ps| {
         let path = pop_rectangles(ps)?;
         let outer = std::mem::replace(&mut ps.state.path, path);
-        let result = if ps.is_muted == 0 {
+        let result = if ps.can_draw() {
             ps.output.fill(&ps.state, false)
         } else {
             Ok(())
@@ -1223,7 +1223,7 @@ pub(crate) static OPERATORS: &[(&str, Operator)] = &[
         let path = pop_rectangles(ps)?;
         let outer = std::mem::replace(&mut ps.state.path, path);
         ps.state.ctm = pen.then(ctm);
-        let result = if ps.is_muted == 0 {
+        let result = if ps.can_draw() {
             ps.output.stroke(&ps.state)
         } else {
             Ok(())
@@ -1235,7 +1235,7 @@ pub(crate) static OPERATORS: &[(&str, Operator)] = &[
     ("erasepage", |_| Ok(())),
     ("shfill", |ps| {
         let shading = ps.pop_dict()?;
-        if ps.is_muted == 0
+        if ps.can_draw()
             && let Some(shading) = ps.write_shading(&shading)?
         {
             ps.output.shade(&ps.state, shading)?;
@@ -1248,13 +1248,17 @@ pub(crate) static OPERATORS: &[(&str, Operator)] = &[
     // The page.
     ("showpage", |ps| {
         // Files may begin a page and only then draw.
-        if ps.output.has_marks {
+        if ps.output.has_marks && ps.page.is_none() {
             Err(Signal::Quit)
         } else {
             Ok(())
         }
     }),
     ("copypage", |_| Ok(())),
+    ("hlx@content", |ps| ps.place_content()),
+    ("hlx@text", |ps| ps.place_text()),
+    ("hlx@font", |ps| ps.push_page_font()),
+    ("pdfmark", |ps| ps.pdf_mark()),
     ("setpagedevice", ignore!(1)),
     ("currentpagedevice", |ps| {
         let dict = ps.new_dict()?;
@@ -1264,7 +1268,7 @@ pub(crate) static OPERATORS: &[(&str, Operator)] = &[
         ps.push(Object::new(Value::Dict(dict)))
     }),
     ("nulldevice", |ps| {
-        ps.warn("a part that has no output device is drawn".to_owned());
+        ps.state.has_no_device = true;
         Ok(())
     }),
     ("letter", |_| Ok(())),
@@ -2075,6 +2079,9 @@ fn clip(ps: &mut Interpreter<'_>, even_odd: bool) -> Res {
         area = [l, b, r.min(other[2]).max(l), t.min(other[3]).max(b)];
     }
     let outer = ps.state.clip.take();
+    let has_lines = |segment: &Segment| matches!(segment, Segment::Line(_) | Segment::Curve(..));
+    let is_empty =
+        outer.as_ref().is_some_and(|clip| clip.is_empty) || !ps.state.path.iter().any(has_lines);
     let depth = outer.as_ref().map_or(0, |clip| clip.depth) + 1;
     if depth > 10_000 {
         return Err(Signal::Limit);
@@ -2084,6 +2091,7 @@ fn clip(ps: &mut Interpreter<'_>, even_odd: bool) -> Res {
         even_odd,
         outer,
         depth,
+        is_empty,
         area,
         _charge: Charge::new(bytes),
     }));
@@ -2091,7 +2099,7 @@ fn clip(ps: &mut Interpreter<'_>, even_odd: bool) -> Res {
 }
 
 fn fill(ps: &mut Interpreter<'_>, even_odd: bool) -> Res {
-    if ps.is_muted == 0 {
+    if ps.can_draw() {
         if ps.state.is_outline {
             ps.output.stroke(&ps.state)?;
         } else {

@@ -11,6 +11,7 @@ use crate::object::{
 };
 use crate::operators::{OPERATORS, Operator};
 use crate::output::{Glyph, Output};
+use crate::page::Record;
 use crate::scan::scan;
 use crate::stream::File;
 
@@ -103,6 +104,8 @@ pub(crate) struct Interpreter<'a> {
     pub(crate) font_files: &'a dyn FontSource,
     pub(crate) random: i64,
     pub(crate) area: [f64; 4],
+    /// What a page has so far, unless this is a figure.
+    pub(crate) page: Option<Record>,
     warnings: BTreeSet<String>,
 }
 
@@ -138,6 +141,7 @@ impl<'a> Interpreter<'a> {
             font_files,
             random: 1,
             area,
+            page: None,
             warnings: BTreeSet::new(),
         };
         interpreter.define_system();
@@ -172,7 +176,8 @@ impl<'a> Interpreter<'a> {
             system.put(Key::Name(name), value);
         };
         let dict = |dict: &Dict| Object::new(Value::Dict(dict.clone()));
-        let [user, global, status] = std::array::from_fn(|_| Dict::new());
+        let [user, status] = std::array::from_fn(|_| Dict::new());
+        let global = Dict::global();
         let error = self.errors.clone();
         define("systemdict", dict(&system));
         define("userdict", dict(&user));
@@ -188,8 +193,9 @@ impl<'a> Interpreter<'a> {
         define("null", Object::new(Value::Null));
         define("languagelevel", Object::int(3));
         define("version", Object::text(b"3010".to_vec()));
-        define("product", Object::text(b"hotlatex".to_vec()));
-        define("revision", Object::int(1));
+        // Packages ask for this one to leave out what works around Distiller.
+        define("product", Object::text(b"GPL Ghostscript".to_vec()));
+        define("revision", Object::int(10_000));
         define("serialnumber", Object::int(0));
         // Photoshop writes gray pictures for printers without colour.
         let inks = Key::Name(self.names.intern(b"processcolors"));
@@ -213,11 +219,27 @@ impl<'a> Interpreter<'a> {
     }
 
     pub(crate) fn run_figure(mut self, program: &[u8]) -> (Vec<u8>, Vec<String>) {
-        self.frames.push(Frame::File(File::new(program.to_vec())));
+        self.run_file(&File::new(program.to_vec()));
+        let output = std::mem::replace(&mut self.output, Output::new());
+        let pdf = output.finish(self.area);
+        (pdf, self.clean_up())
+    }
+
+    /// Runs a program. Returns whether it stopped because of an error, with a warning about that.
+    pub(crate) fn run_file(&mut self, file: &File) -> bool {
+        let what = if self.page.is_some() {
+            "PostScript of the page"
+        } else {
+            "figure"
+        };
+        self.frames.push(Frame::File(file.clone()));
         match self.run(0) {
-            Ok(()) | Err(Signal::Quit) => {}
+            Ok(()) | Err(Signal::Quit) => return false,
             Err(Signal::Limit) => {
-                self.warn("the figure is too complex; the rest of it is missing".to_owned());
+                self.warn(format!(
+                    "the {what} is too complex; the rest of it is missing"
+                ));
+                return false;
             }
             Err(Signal::Error(name)) => {
                 let command = self.names.intern(b"command");
@@ -226,14 +248,24 @@ impl<'a> Interpreter<'a> {
                 if let Some(Value::Name(name)) = self.stack.last().map(|object| &object.value) {
                     command = format!("/{} {command}", self.names.text(*name));
                 }
+                let missing = if self.page.is_some() {
+                    "part of the page"
+                } else {
+                    "the rest of the figure"
+                };
                 self.warn(format!(
-                    "PostScript error {name} in `{command}`; the rest of the figure is missing"
+                    "PostScript error {name} in `{command}`; {missing} is missing"
                 ));
             }
             Err(Signal::Stop | Signal::Exit) => {
                 self.warn("the program stopped early".to_owned());
             }
         }
+        true
+    }
+
+    /// Lets go of all values and returns the warnings.
+    pub(crate) fn clean_up(&mut self) -> Vec<String> {
         for dict in std::mem::take(&mut self.made_dicts) {
             if let Some(dict) = dict.upgrade() {
                 // The entries may own the last reference to other dictionaries.
@@ -247,9 +279,7 @@ impl<'a> Interpreter<'a> {
                 drop(items);
             }
         }
-        let output = std::mem::replace(&mut self.output, Output::new());
-        let warnings = std::mem::take(&mut self.warnings);
-        (output.finish(self.area), warnings.into_iter().collect())
+        std::mem::take(&mut self.warnings).into_iter().collect()
     }
 
     pub(crate) fn warn(&mut self, mut warning: String) {
@@ -342,7 +372,8 @@ impl<'a> Interpreter<'a> {
     pub(crate) fn set_items(&mut self, array: &Array, at: usize, items: &[Object]) -> Res {
         work(items.len() / 8);
         let part = array.part(at, items.len())?;
-        if self.is_logging {
+        // Programs that fill a global array still have global memory on.
+        if self.is_logging && !self.is_global {
             let before = part.items();
             self.push_undo(Undo::Items(part.clone(), 0, before), items.len());
         }
@@ -377,6 +408,12 @@ impl<'a> Interpreter<'a> {
 
     pub(crate) fn start_logging(&mut self, logging: (bool, bool)) {
         (self.is_logging, self.is_global) = logging;
+    }
+
+    /// Whether what is drawn now goes to the page.
+    pub(crate) fn can_draw(&self) -> bool {
+        let is_clipped = self.state.clip.as_ref().is_some_and(|clip| clip.is_empty);
+        self.is_muted == 0 && !self.state.has_no_device && !is_clipped
     }
 
     pub(crate) fn save(&mut self) -> Save {
