@@ -1,4 +1,4 @@
-/* Connects XeTeX and BibTeX, compiled to WebAssembly, to a JavaScript host.
+/* Connects XeTeX, pdfTeX and BibTeX, compiled to WebAssembly, to a JavaScript host.
  *
  * Files: every libc file operation ends up in one of the `hlx` imports below. The host decides
  * where a file comes from and may fetch it on first use.
@@ -104,10 +104,16 @@ void *_sbrk64(int64_t increment) {
 
 void *sbrk(intptr_t increment) { return _sbrk64(increment); }
 
-#ifdef HLX_XETEX
+#if defined HLX_XETEX || defined HLX_PDFTEX
 
 #define EXTERN extern
+#ifdef HLX_XETEX
 #include "xetexd.h"
+#define FILE_OF(input) ((input)->f)
+#else
+#include "pdftexd.h"
+#define FILE_OF(input) (input)
+#endif
 
 /* Something that the host wants to know about happened since the last safe point. */
 enum { EVENT_LINE = 1, EVENT_PAGE = 2 };
@@ -150,10 +156,10 @@ void hlx_safe_point(void) {
 static void each_input(void (*visit)(FILE *)) {
     for (int i = 1; i <= inopen; i++)
         if (inputfile[i] != NULL)
-            visit(inputfile[i]->f);
+            visit(FILE_OF(inputfile[i]));
     for (int i = 0; i < 16; i++)
         if (readopen[i] != 2 && readfile[i] != NULL)
-            visit(readfile[i]->f);
+            visit(FILE_OF(readfile[i]));
 }
 
 static void report_position(FILE *file) { host_position(fileno(file), (int)ftello(file)); }
@@ -161,8 +167,10 @@ static void report_position(FILE *file) { host_position(fileno(file), (int)ftell
 /* Tells the host how far each open input was read. */
 EMSCRIPTEN_KEEPALIVE void hlx_positions(void) { each_input(report_position); }
 
-/* Hands buffered output to the host, except the DVI bytes that TeX may still change. */
+/* Hands buffered output to the host, except the DVI or PDF bytes that TeX still holds. */
 EMSCRIPTEN_KEEPALIVE void hlx_flush(void) { fflush(NULL); }
+
+#ifdef HLX_XETEX
 
 /* Describes the DVI bytes that are not written yet, as two (address, length) pairs. */
 EMSCRIPTEN_KEEPALIVE void hlx_pending_dvi(int *out) {
@@ -172,6 +180,17 @@ EMSCRIPTEN_KEEPALIVE void hlx_pending_dvi(int *out) {
     out[2] = (int)(intptr_t)dvibuf;
     out[3] = dviptr;
 }
+
+#else
+
+/* The same for the bytes of the PDF file. */
+EMSCRIPTEN_KEEPALIVE void hlx_pending_dvi(int *out) {
+    out[0] = (int)(intptr_t)pdfopbuf;
+    out[1] = pdfosmode ? pdfopptr : pdfptr;
+    out[2] = out[3] = 0;
+}
+
+#endif
 
 /* Leaving by throwing skips the code that gives stack space back, so the host does it. */
 EMSCRIPTEN_KEEPALIVE uintptr_t hlx_stack(void) { return emscripten_stack_get_current(); }
@@ -204,6 +223,18 @@ EMSCRIPTEN_KEEPALIVE void hlx_resume(void) {
 
 EMSCRIPTEN_KEEPALIVE uint32_t hlx_heap_end(void) { return (uint32_t)heap_end; }
 
+static uintptr_t saved_copy;
+
+#ifdef HLX_PDFTEX
+
+/* pdfTeX has no table that is large enough for the list of written pages. */
+#define TABLE_COUNT 0
+#define EQTB_SIZE 30190
+#define UNDEFINED_COMMAND 26627
+static unsigned char written[1];
+
+#else
+
 /* First entry and end of the large tables in `eqtb`. `hooks.py` checks that only assignments that
    call `hlx_eqtb_write` change them. */
 static const int tables[][2] = {
@@ -218,13 +249,16 @@ static const int tables[][2] = {
 #define FONT_ID_BASE 2245338
 #define UNDEFINED_COMMAND 2254339
 
-static uintptr_t saved_copy;
 static unsigned char written[EQTB_SIZE / (PAGE / sizeof(memoryword)) + 2];
+
+#endif
 
 static uintptr_t page_up(const void *address) {
     return ((uintptr_t)address + PAGE - 1) & ~(uintptr_t)(PAGE - 1);
 }
 static uintptr_t page_down(const void *address) { return (uintptr_t)address & ~(uintptr_t)(PAGE - 1); }
+
+#ifdef HLX_XETEX
 
 /* Called before `eqtb[p]` changes. The first change of a page in the tables saves it. */
 void hlx_eqtb_write(int p) {
@@ -242,6 +276,8 @@ void hlx_eqtb_write(int p) {
         }
     }
 }
+
+#endif
 
 /* Called for the `n`th command in `hash_extra`. What is behind the last one is not put back with
    older memory, so it may hold a later command. */
@@ -272,11 +308,13 @@ static int by_start(const void *a, const void *b) {
 /* Lists the [from, to) pairs of memory below `end` that may matter, without the large tables. */
 EMSCRIPTEN_KEEPALIVE int hlx_used_ranges(uint32_t end, uint32_t *list) {
     uint32_t gaps[2 * (TABLE_COUNT + 8)], *next = gaps;
+#ifdef HLX_XETEX
     for (int i = 0; i < TABLE_COUNT; i++)
         next = unused(next, &zeqtb[tables[i][0]], &zeqtb[tables[i][1]]);
     next = unused(next, &zeqtb[EQTB_SIZE + hashhigh + 1], &zeqtb[eqtbtop]);
     next = unused(next, &hash[hashoffset], &hash[HASH_BASE]);
     next = unused(next, &hash[FONT_ID_BASE + fontmax + 1], &hash[EQTB_SIZE]);
+#endif
     next = unused(next, &hash[EQTB_SIZE + hashhigh + 1], &hash[hashtop]);
     next = unused(next, &zmem[lomemmax + 1], &zmem[himemmin]);
     next = unused(next, &fontinfo[fmemptr], &fontinfo[fontmemsize]);
