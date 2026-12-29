@@ -69,7 +69,7 @@ let engine: WasmHotLatexEngine | null = null;
 let currentConfig: WasmEngineConfig = { ...DEFAULT_CONFIG };
 const livePdf = new LivePdfBuffer();
 let texReady: Promise<TexInstallation> | null = null;
-/** The open document, if XeTeX typesets it. */
+/** The open document, if pdfTeX or XeTeX typesets it. */
 let texDocument: TexDocument | null = null;
 let visiblePages = { first: 0, last: 0 };
 

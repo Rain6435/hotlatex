@@ -2,8 +2,8 @@
 
 These scripts compile pdfTeX to WebAssembly, for documents that XeTeX only imitates: `microtype` with
 stretched fonts, pdfTeX's own commands, and packages that choose their driver by the engine. The
-engine makes its own PDF file, from which `hlx compile --backend wasmtex` reads the pages. The web app does
-not use it yet; see [T26](../../docs/tasks/T26-pdftex.md).
+engine makes its own PDF file, from which `hlx compile --backend wasmtex` and the web app read the pages.
+See [T26](../../docs/tasks/T26-pdftex.md) and [T29](../../docs/tasks/T29-pdftex-in-the-web-page.md).
 
 ## Build
 
@@ -20,6 +20,7 @@ OUT=$site ./build-engine.sh                  # pdftex.wasm and pdftex-exnref.was
 (cd ../../web && npm ci)                     # run.ts uses modules of the web app
 node run.ts format $site                     # pdftex-pdflatex.fmt.gz and pdftex-plain.fmt.gz
 node run.ts compile $site main.tex output/   # all passes, with BibTeX
+../xetex-wasm/pack-source.sh $site           # source/, needed if you host the engines
 ```
 
 Emscripten packages with a read-only cache, such as the one from Nix, need `EM_CACHE` set to a
@@ -29,7 +30,7 @@ Make the format again after each change of the engine or of TeX Live. With `SOUR
 `run.ts` sets a document at that time, which helps to compare its PDF with one from TeX Live.
 
 `hlx --tex-dir $site` uses pdfTeX once `pdftex-exnref.wasm` and `pdftex-pdflatex.fmt.gz` are in the
-directory, and XeTeX for documents that need it. Plain TeX and AMS-TeX need `pdftex-plain.fmt.gz`. Remove them to go back to XeTeX for all.
+directory, and XeTeX for documents that need it. The web app does so with `pdftex.wasm`. Plain TeX and AMS-TeX need `pdftex-plain.fmt.gz`. Remove them to go back to XeTeX for all.
 
 ## How it works
 
@@ -57,5 +58,5 @@ pdfTeX is under the GNU General Public License, version 2 or later, and it conta
 under version 2 or 3. The engine is never part of hotlatex's repository, its releases or its libraries.
 It stays a separate file that a program loads at run time. Whoever passes on `pdftex.wasm` has to offer
 its source code: the Ubuntu source packages `texlive-bin`, `libpng1.6` and `zlib` that were compiled,
-this folder, and `../xetex-wasm/src`. `../xetex-wasm/pack-source.sh` does not collect them yet, so
-do not host the engine before that is done.
+this folder, and `../xetex-wasm/src`. `../xetex-wasm/pack-source.sh` collects them. Its variable
+`PDFTEX_WORK` names the folder of the build if that is not `/tmp/pdftex-wasm`.

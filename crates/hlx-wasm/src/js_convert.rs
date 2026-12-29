@@ -6,7 +6,7 @@ use serde::de::DeserializeOwned;
 use wasm_bindgen::JsValue;
 
 use crate::error::WasmError;
-use crate::types::{OpenRootResult, PatchResult, RenderedBitmap, WasmSourceHit};
+use crate::types::{ConvertedFigure, OpenRootResult, PatchResult, RenderedBitmap, WasmSourceHit};
 
 /// Deserializes an optional JS object into `T`, returning `T::default()` for `undefined`/`null`.
 pub(crate) fn from_optional_js<T>(value: JsValue, context: &str) -> Result<T, WasmError>
@@ -102,6 +102,15 @@ pub(crate) fn bitmap_to_js(bmp: RenderedBitmap) -> Result<JsValue, WasmError> {
     set_prop(&obj, "offsetY", &JsValue::from_f64(f64::from(bmp.offset_y)))?;
     let rgba = Uint8ClampedArray::from(bmp.rgba.as_slice());
     set_prop(&obj, "rgba", &rgba.into())?;
+    Ok(obj.into())
+}
+
+/// Converts [`ConvertedFigure`] into a JS object containing a `Uint8Array` or `null` for `pdf`.
+pub(crate) fn figure_to_js(figure: ConvertedFigure) -> Result<JsValue, WasmError> {
+    let obj = Object::new();
+    let pdf = figure.pdf.as_deref().map(Uint8Array::from);
+    set_prop(&obj, "pdf", &pdf.map_or(JsValue::NULL, JsValue::from))?;
+    set_prop(&obj, "warnings", &to_js_compat(&figure.warnings)?)?;
     Ok(obj.into())
 }
 

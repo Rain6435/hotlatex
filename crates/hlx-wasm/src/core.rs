@@ -7,6 +7,7 @@ use hlx_engine::{
     ExportConfig, ExportProfile, FileId, HotLatexEngine, PdfDate, PdfVersion, Rect,
     StreamedTexBackend, TexPageStream,
 };
+use hlx_ps::FontSource;
 use hlx_render::{
     DEFAULT_CACHE_BUDGET_BYTES, DEFAULT_TILE_SIZE_PX, IncrementalPdfRenderer, RenderConfig,
     RgbaPixmap,
@@ -15,8 +16,9 @@ use hlx_render::{
 use crate::clock::Clock;
 use crate::error::WasmError;
 use crate::types::{
-    OpenRootResult, PatchResult, RenderedBitmap, WasmDiagnostic, WasmDirtyRect, WasmEngineConfig,
-    WasmExportMetadata, WasmPageSize, WasmPdfDate, WasmPdfLocation, WasmSourceHit, WasmTileKey,
+    ConvertedFigure, OpenRootResult, PatchResult, RenderedBitmap, WasmDiagnostic, WasmDirtyRect,
+    WasmEngineConfig, WasmExportMetadata, WasmPageSize, WasmPdfDate, WasmPdfLocation,
+    WasmSourceHit, WasmTileKey,
 };
 
 /// Testable core session wrapping [`HotLatexEngine`] and [`IncrementalPdfRenderer`] without any
@@ -27,6 +29,7 @@ pub struct WasmCore {
     renderer: IncrementalPdfRenderer,
     /// Where the host puts the pages of its TeX engine, if it runs one.
     tex_pages: Option<TexPageStream>,
+    tex_fonts: Option<TexFonts>,
     opened: bool,
     doc_seed: [u8; 16],
     /// Page dimensions that the host knows.
@@ -81,6 +84,7 @@ impl WasmCore {
         };
 
         let tex_pages = tex_files.is_some().then(TexPageStream::new);
+        let tex_fonts = tex_files.clone().map(TexFonts);
         let engine = match tex_pages.clone().zip(tex_files) {
             Some((pages, files)) => {
                 let backend = StreamedTexBackend::new(pages, files);
@@ -95,6 +99,7 @@ impl WasmCore {
             engine,
             renderer,
             tex_pages,
+            tex_fonts,
             opened: false,
             doc_seed,
             page_sizes: Vec::new(),
@@ -106,6 +111,35 @@ impl WasmCore {
     pub fn tex_page(&self, xdv: &[u8], synctex: &[u8]) -> Result<(), WasmError> {
         self.tex_pages()?.push_page(xdv.to_vec(), synctex.to_vec());
         Ok(())
+    }
+
+    /// Adds the next page of the host's pdfTeX, as the bytes it appended to its PDF and SyncTeX
+    /// output, and what its `hlx_page_info` says about the page.
+    pub fn tex_pdf_page(&self, pdf: &[u8], info: &str, synctex: &[u8]) -> Result<(), WasmError> {
+        self.tex_pages()?
+            .push_pdf_page(pdf.to_vec(), info.to_owned(), synctex.to_vec());
+        Ok(())
+    }
+
+    /// Adds what the host's pdfTeX wrote to its PDF output after the last page.
+    pub fn tex_pdf_end(&self, pdf: &[u8]) -> Result<(), WasmError> {
+        self.tex_pages()?.push_pdf_end(pdf.to_vec());
+        Ok(())
+    }
+
+    /// Turns a PostScript figure into a PDF file for the host's pdfTeX, which reads no PostScript.
+    pub fn convert_figure(&self, source: &[u8]) -> Result<ConvertedFigure, WasmError> {
+        let fonts = self.tex_fonts.as_ref().ok_or_else(missing_tex_files)?;
+        Ok(match hlx_ps::convert(source, fonts) {
+            Ok(figure) => ConvertedFigure {
+                pdf: Some(figure.pdf),
+                warnings: figure.warnings,
+            },
+            Err(error) => ConvertedFigure {
+                pdf: None,
+                warnings: vec![error.to_string()],
+            },
+        })
     }
 
     /// Notes that the host's TeX engine saved its state after the pages so far.
@@ -127,11 +161,7 @@ impl WasmCore {
     }
 
     fn tex_pages(&self) -> Result<&TexPageStream, WasmError> {
-        self.tex_pages
-            .as_ref()
-            .ok_or_else(|| WasmError::InvalidConfig {
-                message: "the engine was not created with a TeX file reader".to_owned(),
-            })
+        self.tex_pages.as_ref().ok_or_else(missing_tex_files)
     }
 
     /// Mounts raw file bytes into the virtual filesystem and returns its numeric `file_id`.
@@ -591,6 +621,29 @@ fn convert_export_metadata(meta: WasmExportMetadata) -> Result<DocumentMetadata,
         creation_date,
         mod_date,
     })
+}
+
+fn missing_tex_files() -> WasmError {
+    WasmError::InvalidConfig {
+        message: "the engine was not created with a TeX file reader".to_owned(),
+    }
+}
+
+/// Fonts that PostScript figures name but do not contain.
+struct TexFonts(Arc<dyn BundleProvider>);
+
+impl std::fmt::Debug for TexFonts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TexFonts").finish_non_exhaustive()
+    }
+}
+
+impl FontSource for TexFonts {
+    fn load(&self, name: &str) -> Option<Vec<u8>> {
+        // A font that cannot be read is left out, with a warning.
+        let (_, font) = self.0.read_file(name).ok()??;
+        Some(font.to_vec())
+    }
 }
 
 fn flatten_dirty_rects(dirty_by_page: &[(u32, Vec<Rect>)]) -> Vec<WasmDirtyRect> {

@@ -423,3 +423,12 @@ pub struct RenderedBitmap {
     /// Tightly packed row-major straight RGBA8 bytes (`width * height * 4`).
     pub rgba: Vec<u8>,
 }
+
+/// PostScript figure as pdfTeX can include it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConvertedFigure {
+    /// The figure as a PDF file, or `None` if it is not PostScript.
+    pub pdf: Option<Vec<u8>>,
+    /// What the PDF file lacks, or why there is none.
+    pub warnings: Vec<String>,
+}

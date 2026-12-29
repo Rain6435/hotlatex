@@ -119,7 +119,7 @@ The documents above were not run again since these warnings were added.
 - **LuaLaTeX only:** `luacode` and Arabic with `babel`. Arabic with `polyglossia` works.
 - **Not XeTeX:** pdfTeX primitives and letterspacing with `microtype`, which work with pdfTeX, and `\directlua`.
 - **Missing tools:** Biber, `minted`, TikZ externalization.
-- **Not LaTeX:** plain TeX and AMS-TeX documents work on the command line with pdfTeX, but not in the web page.
+- **Not LaTeX:** plain TeX and AMS-TeX documents need pdfTeX and its plain format.
 
 `svjour3` is not part of TeX Live, and the Devanagari font of the test comes from the system.
 

@@ -1,4 +1,16 @@
-import type { TexFormat } from './texSession.ts';
+import { isSource, type ReadRecord, type WorkFiles } from './engineHost.ts';
+import { convertedName } from './projectFiles.ts';
+
+/**
+ * Macros of TeX for one engine: LaTeX or plain TeX for pdfTeX, or LaTeX for XeTeX. `pdflatex` is
+ * XeTeX with 8-bit fonts, which only looks like pdfLaTeX. It is for documents that pdfTeX cannot
+ * typeset, and for servers without pdfTeX.
+ */
+export type TexFormat = 'pdftex-pdflatex' | 'pdftex-plain' | 'pdflatex' | 'xelatex';
+
+export function usesPdftex(format: TexFormat): boolean {
+  return format.startsWith('pdftex-');
+}
 
 export const BEGIN_DOCUMENT = '\\begin{document}';
 
@@ -10,7 +22,64 @@ export function preambleOf(source: string): string {
 
 /** The format that `source` asks for. */
 export function texFormatOf(source: string): TexFormat {
-  return needsXelatex(preambleOf(source)) ? 'xelatex' : 'pdflatex';
+  const preamble = preambleOf(source);
+  if (isPlain(preamble)) {
+    return 'pdftex-plain';
+  }
+  return needsXelatex(preamble) ? 'xelatex' : 'pdftex-pdflatex';
+}
+
+/**
+ * Whether the source is written for plain TeX or AMS-TeX. A file that shows neither is taken for
+ * LaTeX, such as one that only has `\input`.
+ */
+export function isPlain(source: string): boolean {
+  let found = false;
+  for (const line of source.split('\n')) {
+    const code = withoutComment(line);
+    let before = '';
+    for (const { 0: match, 1: command, index } of code.matchAll(/\\([A-Za-z]+|.)/gsu)) {
+      // Documents define commands of their own with names that LaTeX has too, and vice versa.
+      const isDefined = /^([gex]?def|let)$/.test(before);
+      before = command!;
+      if (isDefined) {
+        continue;
+      }
+      const argument = code.slice(index + match.length).trimStart();
+      switch (command) {
+        case 'input':
+          if (argument.startsWith('amstex')) {
+            return true;
+          }
+          break;
+        case 'documentstyle':
+          // AMS-TeX uses the same command as LaTeX 2.09.
+          return argument.startsWith('{amsppt}');
+        case 'documentclass':
+        case 'usepackage':
+        case 'RequirePackage':
+          return false;
+        case 'begin':
+          if (argument.startsWith('{document}')) {
+            return false;
+          }
+          break;
+        case 'end':
+          if (argument.startsWith('{document}')) {
+            return false;
+          }
+          found ||= argument === '';
+          break;
+        case 'bye':
+        case 'magnification':
+        case 'headline':
+        case 'footline':
+        case 'beginsection':
+          found = true;
+      }
+    }
+  }
+  return found;
 }
 
 /** Whether LaTeX source is written for XeLaTeX or LuaLaTeX. All else is taken for pdfLaTeX. */
@@ -18,10 +87,75 @@ export function needsXelatex(source: string): boolean {
   if (/^%\s*!\s*T[Ee]X\s+(TS-)?program\s*=\s*(xe|lua)(la)?tex/im.test(source)) {
     return true;
   }
-  const code = source.replace(/(^|[^\\])%.*/g, '$1');
+  const code = source.split('\n').map(withoutComment).join('\n');
   return (
     /\\(usepackage|RequirePackage)\s*(\[[^\]]*\])?\s*\{[^}]*\b(fontspec|unicode-math|polyglossia|xeCJK|mathspec|xltxtra)\b/.test(
       code,
     ) || /\\(setmainfont|documentclass\s*(\[[^\]]*\])?\s*\{ctex)/.test(code)
   );
+}
+
+function withoutComment(line: string): string {
+  return line.replace(/^((?:[^\\%]|\\.)*)%.*$/s, '$1');
+}
+
+/** Whether the log of another format says that the document needs XeLaTeX. */
+export function asksForXelatex(log: string): boolean {
+  return (
+    // Written by the `pdflatex` format when a package loads OpenType fonts.
+    log.includes('hlx: this document needs xelatex') ||
+    // Written with pdfTeX by `fontspec`, which other packages for OpenType fonts load.
+    log.includes('The fontspec package requires either XeTeX or')
+  );
+}
+
+/**
+ * Whether a run of pdfTeX looked for figures that only `dvips` draws, and pdfTeX does not, or told
+ * LaTeX that another program follows it. `reads` is what the run read of the project `files`.
+ */
+export function isForDvips(
+  log: string,
+  reads: ReadonlyMap<string, ReadRecord>,
+  files: WorkFiles,
+): boolean {
+  if (
+    log.includes('hyperref Error: Wrong DVI mode driver option') ||
+    log.includes('LaTeX Error: Backend request inconsistent with engine')
+  ) {
+    return true;
+  }
+  const leavesOutSpecials = log.includes('Non-PDF special ignored');
+  for (const [path, { contents }] of reads) {
+    if (!contents) {
+      // pdfLaTeX tries this extension last, and dvips has one more.
+      if (path.endsWith('.eps') && files.get(path.replace(/eps$/, 'ps'))) {
+        return true;
+      }
+      continue;
+    }
+    // Packages such as epsfig read the bounding box and leave the rest to dvips.
+    const converted = convertedName(path);
+    if (converted === null ? /\.e?ps$/i.test(path) : !reads.has(converted)) {
+      return true;
+    }
+    // Handwritten specials, which pdfTeX leaves out.
+    if (
+      leavesOutSpecials &&
+      isSource(path) &&
+      /\{(PS|ps)file=/.test(new TextDecoder('latin1').decode(contents))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Lines of the source that may decide which engine can typeset the document. */
+export function setupLines(source: string): string {
+  const words =
+    /\\document|\{document\}|[Pp]ackage|\\input|\\include|\\def|command|\\if|\\fi|\\special|psf|PSf/;
+  return source
+    .split('\n')
+    .filter((line) => words.test(line))
+    .join('\n');
 }

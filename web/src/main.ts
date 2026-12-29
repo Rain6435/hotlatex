@@ -190,7 +190,7 @@ function scheduleBackgroundPass(): void {
       if (gen !== openGeneration || activeFileId === null) {
         return;
       }
-      // XeTeX reports its pages bit by bit and ends by itself.
+      // TeX reports its pages bit by bit and ends by itself.
       const maxPasses = activeEngine === 'xetex' ? Infinity : MAX_BG_PASSES;
       for (let pass = 0; pass < maxPasses; pass += 1) {
         // An edit goes first and then schedules the background pass again.

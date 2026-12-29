@@ -26,14 +26,16 @@ python3 make-fonts.py fonts           # about an hour, once; pack.py also works 
 python3 pack.py $site fonts           # index.json, blobs/ and licenses/
 (cd ../../web && npm ci)              # build-format.ts uses modules of the web app
 node build-format.ts $site            # pdflatex.fmt.gz and xelatex.fmt.gz
-./pack-source.sh $site                # source/, needed if you host the engines
 ```
+
+Then build [pdfTeX](../pdftex-wasm/README.md) into the same folder. Without it, XeTeX also typesets the
+documents for pdfLaTeX, which then look a little different. Run `pack-source.sh` after that.
 
 Run all of these after a change of the engine or of the packages. Formats only fit the engine that made them.
 
 ## Use
 
-The web app offers "Full LaTeX (XeTeX)" if it finds the files at `tex/`, next to its
+The web app offers "Full LaTeX" if it finds the files at `tex/`, next to its
 `index.html`. During development, link them into the app:
 
 ```bash
@@ -54,10 +56,11 @@ HLX_TEX_DIR=/tmp/xetex-wasm/site hlx compile --backend wasmtex main.tex
 
 | Part | Size | Downloaded |
 | --- | --- | --- |
-| Engines | 4.6 MB with gzip | on the first visit |
+| pdfTeX and BibTeX | 0.6 MB with gzip | on the first visit |
+| XeTeX | 4.5 MB with gzip | for documents that need it, or without pdfTeX |
 | `index.json` | 0.5 MB with gzip | on the first visit |
-| One of the formats | 10 MB | on the first visit |
-| Packages and fonts | 706 MB in 12,226 files | as documents need them, often 1 to 3 MB |
+| One of the formats | 1 to 11 MB, 7 MB for pdfLaTeX | on the first visit |
+| Packages and fonts | 1,025 MB in 15,504 files | as documents need them, often 1 to 3 MB |
 
 ## How it works
 
@@ -71,15 +74,14 @@ HLX_TEX_DIR=/tmp/xetex-wasm/site hlx compile --backend wasmtex main.tex
   `bbm`. hotlatex turns these pictures into outlines.
 - `src/fontlist.cpp` replaces Fontconfig with a list of fonts from `pack.py`.
 - `pdflatex.ini` makes a format that sets text like pdfLaTeX, with the 8-bit fonts and encodings
-  that most documents expect. The web app uses it unless a document asks for XeLaTeX or loads
-  `fontspec`. `hlx-engine.tex` lists the packages that choose their fonts by the engine; add a
+  that most documents expect. It serves documents for dvips, and all for pdfLaTeX if there is no pdfTeX. `hlx-engine.tex` lists the packages that choose their fonts by the engine; add a
   package there if it looks different from pdfLaTeX.
 
 ## Limits
 
 - Biber, MakeIndex and shell escape (`minted`) are missing. BibTeX works, also with
   `\usepackage[backend=bibtex]{biblatex}`.
-- `microtype` stretches no fonts, so lines may break differently from pdfLaTeX.
+- `microtype` stretches no fonts with XeTeX. With pdfTeX, it does.
 - Large, rare font families are not packed; see `EXTRA_FAMILIES` in `pack.py`.
 
 ## Licences
@@ -91,7 +93,7 @@ distributes it, under the licences of its parts:
 - XeTeX is under the X11 licence, but contains image code from dvipdfmx under the GNU GPL, version
   2 or later, and Kpathsea under the GNU LGPL. `xetex.wasm` as a whole therefore falls under the
   GPL, and its source has to be offered next to it: Ubuntu's source packages and this folder.
-  `pack-source.sh` collects them in `source/`, and [`web/demo`](../../web/demo/README.md) shows how
+  `./pack-source.sh $site` collects them in `source/`, with those of pdfTeX if it is there, and [`web/demo`](../../web/demo/README.md) shows how
   a site can offer them.
 - The packages and fonts of TeX Live are free software under many licences, mostly the LPPL. Their
   licence texts are in the documentation of the Ubuntu packages, under `/usr/share/doc`.

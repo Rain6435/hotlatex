@@ -1,8 +1,23 @@
 import type { Utf8EditDelta, VirtualAsset } from '../types/protocol.ts';
 import { WORK } from './engineHost.ts';
 import type { TexInstallation } from './loadTex.ts';
-import { BEGIN_DOCUMENT, preambleOf, texFormatOf } from './texFormat.ts';
-import { TexSession, type StepResult, type TexFormat } from './texSession.ts';
+import type { ConvertedFigure } from './projectFiles.ts';
+import {
+  asksForXelatex,
+  BEGIN_DOCUMENT,
+  isForDvips,
+  preambleOf,
+  setupLines,
+  texFormatOf,
+  type TexFormat,
+} from './texFormat.ts';
+import {
+  TexSession,
+  type FinishedPass,
+  type StepResult,
+  type TexModules,
+  type TexSink,
+} from './texSession.ts';
 import { loadedPackages, TREE_ROOT } from './texTree.ts';
 
 /** Longest time that the typesetting blocks its worker at once. */
@@ -17,25 +32,40 @@ const VIEWPORT_MS = 500;
 /** The part of `WasmHotLatexEngine` that takes the pages. */
 export interface PageReceiver {
   tex_page(xdv: Uint8Array, synctex: Uint8Array): void;
+  tex_pdf_page(pdf: Uint8Array, info: string, synctex: Uint8Array): void;
+  tex_pdf_end(pdf: Uint8Array): void;
   tex_checkpoint(): void;
   tex_rewind(pageCount: number): void;
   tex_finished(log: string): void;
+  convert_figure(source: Uint8Array): ConvertedFigure;
 }
 
-/** Document that XeTeX typesets for a `WasmHotLatexEngine`. */
+/** What to use in place of formats that the server does not have. */
+const STAND_INS: Partial<Record<TexFormat, TexFormat>> = {
+  // LaTeX then says what is wrong.
+  'pdftex-plain': 'pdftex-pdflatex',
+  'pdftex-pdflatex': 'pdflatex',
+};
+
+/** Document that pdfTeX or XeTeX typesets for a `WasmHotLatexEngine`. */
 export class TexDocument {
   readonly #installation: TexInstallation;
   readonly #receiver: PageReceiver;
   readonly #rootPath: string;
   readonly #files: Map<string, Uint8Array>;
   #format: TexFormat;
-  #session: TexSession;
-  /** Whether the document turned out to need XeLaTeX, whatever its source says. */
-  #needsXelatex = false;
+  /** Missing until the engine for the format is there. */
+  #session: TexSession | null = null;
+  /** The format that a run with another one asked for, and the setup of the document then. */
+  #asked: { format: TexFormat; setup: string } | null = null;
+  readonly #missing = new Set<TexFormat>();
+  readonly #figures = new WeakMap<Uint8Array, ConvertedFigure>();
   #source: Uint8Array;
   /** The part of the source that can load packages. */
   #preamble = '';
   #preambleEnd = 0;
+  /** The format that the source asks for. */
+  #sourceFormat: TexFormat = 'pdftex-pdflatex';
   #prefetched = '';
   #packages = new Set<string>();
   #log = '';
@@ -54,7 +84,6 @@ export class TexDocument {
     this.#readPreamble();
     this.#files = new Map(assets.map(({ path, bytes }) => [path, bytes]));
     this.#format = this.#wantedFormat();
-    this.#session = this.#newSession();
   }
 
   get format(): TexFormat {
@@ -64,10 +93,10 @@ export class TexDocument {
   /** Typesets until there is something to show. */
   async open(): Promise<void> {
     await this.#prepare();
-    while (this.#session.pageCount === 0 && this.#step(1) !== 'done') {
+    while (this.#pageCount === 0 && this.#step(1) !== 'done') {
       await this.#prepare();
     }
-    if (this.#session.pageCount === 0) {
+    if (this.#pageCount === 0) {
       const error = /^(?:! |\S+:\d+: )(.*)/m.exec(this.#log)?.[1];
       throw new Error(error ?? 'LaTeX produced no pages');
     }
@@ -96,16 +125,17 @@ export class TexDocument {
     if (start < this.#preambleEnd) {
       this.#readPreamble();
     }
-    const format = this.#wantedFormat();
-    if (format === this.#format) {
-      this.#session.edit(withoutPdfOutput(this.#source), start);
-    } else {
-      this.#use(format);
+    // Edits in the text do not count, as each would cost a run of an engine that cannot be used.
+    if (this.#asked && this.#asked.setup !== this.#setup()) {
+      this.#asked = null;
+    }
+    if (!this.#changeFormat()) {
+      this.#session?.edit(withoutPdfOutput(this.#source), start);
     }
     await this.#prepare();
     const deadline = performance.now() + VIEWPORT_MS;
     while (
-      this.#session.pageCount <= lastPage &&
+      this.#pageCount <= lastPage &&
       performance.now() < deadline &&
       this.#step(lastPage + 1) !== 'done'
     ) {
@@ -125,49 +155,86 @@ export class TexDocument {
     return result;
   }
 
-  #newSession(): TexSession {
+  get #pageCount(): number {
+    return this.#session?.pageCount ?? 0;
+  }
+
+  #newSession(modules: TexModules): TexSession {
     const receiver = this.#receiver;
     const files = new Map(this.#files).set(this.#rootPath, withoutPdfOutput(this.#source));
+    const sink: TexSink = {
+      rewind: (count) => receiver.tex_rewind(count),
+      checkpoint: () => receiver.tex_checkpoint(),
+      page: ({ output, info, synctex }) => {
+        if (info === null) {
+          receiver.tex_page(output, synctex);
+        } else {
+          receiver.tex_pdf_page(output, info, synctex);
+        }
+      },
+      finished: (pass) => this.#finishPass(pass),
+    };
     return new TexSession(
-      this.#installation.modules,
+      modules,
       this.#installation.tree,
       this.#format,
-      {
-        rewind: (count) => receiver.tex_rewind(count),
-        checkpoint: () => receiver.tex_checkpoint(),
-        page: ({ xdv, synctex }) => receiver.tex_page(xdv, synctex),
-        finished: (log) => {
-          this.#log = log;
-          if (log.includes(NEEDS_XELATEX)) {
-            this.#needsXelatex = true;
-          } else {
-            receiver.tex_finished(log);
-          }
-        },
-      },
+      sink,
       this.#rootPath,
       files,
+      (source) => this.#convertFigure(source),
     );
   }
 
-  #step(pages: number, milliseconds = SLICE_MS): StepResult {
-    const result = this.#session.step(milliseconds, pages);
-    if (this.#needsXelatex && this.#format !== 'xelatex') {
-      this.#use('xelatex');
-      return 'running';
+  #finishPass({ log, end, reads, files }: FinishedPass): void {
+    this.#log = log;
+    if (this.#format !== 'xelatex' && asksForXelatex(log)) {
+      this.#asked = { format: 'xelatex', setup: this.#setup() };
+    } else if (this.#format === 'pdftex-pdflatex' && isForDvips(log, reads, files)) {
+      this.#asked = { format: 'pdflatex', setup: this.#setup() };
+    } else {
+      if (end) {
+        this.#receiver.tex_pdf_end(end);
+      }
+      this.#receiver.tex_finished(log);
     }
-    return result;
   }
 
-  /** Starts the document again with another format. */
-  #use(format: TexFormat): void {
+  /** Remembers the results, as each run asks for all figures again. */
+  #convertFigure(source: Uint8Array): ConvertedFigure {
+    let figure = this.#figures.get(source);
+    if (!figure) {
+      figure = this.#receiver.convert_figure(source);
+      this.#figures.set(source, figure);
+    }
+    return figure;
+  }
+
+  #step(pages: number, milliseconds = SLICE_MS): StepResult {
+    const result = this.#session?.step(milliseconds, pages) ?? 'running';
+    return this.#changeFormat() ? 'running' : result;
+  }
+
+  /** Lets the document start again if it needs another format than now, and says so. */
+  #changeFormat(): boolean {
+    const format = this.#wantedFormat();
+    if (format === this.#format) {
+      return false;
+    }
     this.#format = format;
-    this.#session = this.#newSession();
+    this.#session = null;
+    return true;
   }
 
   #wantedFormat(): TexFormat {
-    // Packages of the project that need XeLaTeX are noticed when they load `fontspec`.
-    return this.#needsXelatex ? 'xelatex' : texFormatOf(this.#preamble);
+    let format = this.#asked?.format ?? this.#sourceFormat;
+    while (this.#missing.has(format)) {
+      format = STAND_INS[format] ?? 'pdflatex';
+    }
+    return format;
+  }
+
+  #setup(): string {
+    return setupLines(new TextDecoder().decode(this.#source));
   }
 
   #readPreamble(): void {
@@ -175,11 +242,20 @@ export class TexDocument {
     this.#preambleEnd = this.#preamble.endsWith(BEGIN_DOCUMENT)
       ? new TextEncoder().encode(this.#preamble).length
       : Infinity;
+    this.#sourceFormat = texFormatOf(this.#preamble);
   }
 
   /** Downloads what the next step needs. */
   async #prepare(): Promise<void> {
-    await Promise.all([this.#installation.loadFormat(this.#format), this.#prefetch()]);
+    const prefetching = this.#prefetch();
+    let modules = await this.#installation.load(this.#format);
+    while (!modules) {
+      this.#missing.add(this.#format);
+      this.#changeFormat();
+      modules = await this.#installation.load(this.#format);
+    }
+    await prefetching;
+    this.#session ??= this.#newSession(modules);
   }
 
   /** Downloads packages side by side that the source did not load before. */
@@ -227,9 +303,6 @@ export function readTexFile(
   }
   return path.includes('/') ? null : tree.readByName(path);
 }
-
-/** Written to the log by the pdfLaTeX format when a package loads OpenType fonts. */
-const NEEDS_XELATEX = 'hlx: this document needs xelatex';
 
 /**
  * Blanks out `\pdfoutput=1`, which arXiv asks for. XeTeX has no such command, and packages would

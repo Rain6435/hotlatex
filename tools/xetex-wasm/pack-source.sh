@@ -1,25 +1,41 @@
 #!/usr/bin/env bash
-# Collects the source code of xetex.wasm and bibtex.wasm in `$1/source`, which has to be offered
-# to everyone who gets these files, as they contain code under the GNU GPL.
+# Collects the source code of xetex.wasm, bibtex.wasm and, if it is there, pdftex.wasm in `$1/source`.
+# It has to be offered to everyone who gets these files, as they contain code under the GNU GPL.
 #
-# The source packages have to be those that build-engine.sh has compiled, in `$WORK/src`.
+# The source packages have to be those that the two build-engine.sh have compiled, in `$WORK/src` and
+# `$PDFTEX_WORK/src`.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 SITE=$(realpath "${1:?usage: pack-source.sh SITE_DIRECTORY}")
 WORK=${WORK:-/tmp/xetex-wasm}
+PDFTEX_WORK=${PDFTEX_WORK:-/tmp/pdftex-wasm}
 # Some hosts take no files over 25 MiB.
 PART=20000000
 EMSCRIPTEN=$(emcc -dumpversion)
 
 mkdir -p "$SITE/source" "$WORK/archive"
 cd "$WORK/archive"
-for package in $(sed -n 's/^for package in \(.*\); do$/\1/p' "$HERE/build-engine.sh"); do
-    changelog=$WORK/src/$package/debian/changelog
-    version=$(sed -n '1s/.*(\(.*\)).*/\1/p' "$changelog")
+
+# Prints a line with name and version for each package that the script `$1` has compiled in `$2`.
+packages() {
+    local package version
+    for package in $(sed -n 's/^for package in \(.*\); do$/\1/p' "$1"); do
+        version=$(sed -n '1s/.*(\(.*\)).*/\1/p' "$2/src/$package/debian/changelog")
+        echo "$package $version"
+    done
+}
+list=$(packages "$HERE/build-engine.sh" "$WORK")
+if [ -e "$SITE/pdftex.wasm" ]; then
+    # Both engines may come from the same packages.
+    more=$(packages "$HERE/../pdftex-wasm/build-engine.sh" "$PDFTEX_WORK")
+    list=$(sort -u <<<"$list"$'\n'"$more")
+fi
+
+while read -r package version; do
     dsc=${package}_${version#*:}.dsc
     [ -f "$dsc" ] ||
-        apt-get source --download-only -o APT::Sandbox::User=root "$package=$version"
+        apt-get source --download-only -o APT::Sandbox::User=root "$package=$version" </dev/null
     # The signed list in the .dsc file names all other files of the package.
     files=$(sed -n '/^Checksums-Sha256:/,/^[^ ]/s/^ \([0-9a-f]\{64\}\) [0-9]* \(.*\)/\1  \2/p' "$dsc")
     sha256sum --quiet --check <<<"$files"
@@ -31,26 +47,29 @@ for package in $(sed -n 's/^for package in \(.*\); do$/\1/p' "$HERE/build-engine
             cp "$file" "$SITE/source/"
         fi
     done
-done
+done <<<"$list"
 
 cp /usr/share/common-licenses/GPL-2 "$SITE/source/GPL-2.txt"
 
 # The scripts and code of hotlatex that turn them into the engines.
-tar -czf "$SITE/source/hotlatex-xetex-wasm.tar.gz" --owner=0 --group=0 --sort=name \
-    -C "$HERE/../.." LICENSE-MIT LICENSE-APACHE tools/xetex-wasm web/src/tex
+rm -f "$SITE/source/hotlatex-"*
+tar -czf "$SITE/source/hotlatex-tex-wasm.tar.gz" --owner=0 --group=0 --sort=name \
+    -C "$HERE/../.." LICENSE-MIT LICENSE-APACHE tools/xetex-wasm tools/pdftex-wasm web/src/tex
 
 cat >"$SITE/source/README.txt" <<TEXT
-Source code of xetex.wasm and bibtex.wasm
-=========================================
+Source code of xetex.wasm, bibtex.wasm and pdftex.wasm
+======================================================
 
-These are XeTeX and BibTeX, compiled to WebAssembly with Emscripten
+These are XeTeX, BibTeX and pdfTeX, compiled to WebAssembly with Emscripten
 $EMSCRIPTEN. They come from the Ubuntu source packages in this folder, with
-the changes that hotlatex-xetex-wasm.tar.gz makes to them. XeTeX contains code
-under the GNU General Public License, version 2 or later; see GPL-2.txt.
+the changes that hotlatex-tex-wasm.tar.gz makes to them. XeTeX and pdfTeX are
+under the GNU General Public License, version 2 or later, or contain code that
+is; see GPL-2.txt.
 
-To build them, unpack hotlatex-xetex-wasm.tar.gz, put the source packages in
-/tmp/xetex-wasm/src and follow tools/xetex-wasm/README.md. Files that end in
-.part0, .part1 and so on are pieces of one file. Join them first:
+To build them, unpack hotlatex-tex-wasm.tar.gz, put the source packages in
+/tmp/xetex-wasm/src and /tmp/pdftex-wasm/src, and follow the README.md in
+tools/xetex-wasm and tools/pdftex-wasm. Files that end in .part0, .part1 and
+so on are pieces of one file. Join them first:
 
     cat NAME.part* > NAME
 

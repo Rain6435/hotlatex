@@ -149,7 +149,7 @@ export class AppToolbar {
     engineSelect.className = 'toolbar-select engine-select';
     engineSelect.ariaLabel = 'Typesetting engine';
     for (const [value, label] of [
-      ['xetex', 'Full LaTeX (XeTeX)'],
+      ['xetex', 'Full LaTeX'],
       ['builtin', 'Built-in engine'],
     ] as const) {
       const opt = document.createElement('option');
