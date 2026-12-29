@@ -1,0 +1,61 @@
+# pdfTeX in WebAssembly
+
+These scripts compile pdfTeX to WebAssembly, for documents that XeTeX only imitates: `microtype` with
+stretched fonts, pdfTeX's own commands, and packages that choose their driver by the engine. The
+engine makes its own PDF file, from which `hlx compile --backend wasmtex` reads the pages. The web app does
+not use it yet; see [T26](../../docs/tasks/T26-pdftex.md).
+
+## Build
+
+This needs Ubuntu 24.04, about 1.5 GB of disk space, [Emscripten](https://emscripten.org) and Node.js
+22.18 or later. The sources come from Ubuntu's archive, with `deb-src` enabled, and match its TeX Live 2023.
+The packed TeX Live and `bibtex.wasm` are those of [XeTeX](../xetex-wasm/README.md), so build
+them first.
+
+```bash
+apt-get install dpkg-dev g++ bison libpng-dev zlib1g-dev texlive-latex-base
+
+site=/tmp/xetex-wasm/site
+OUT=$site ./build-engine.sh                  # pdftex.wasm and pdftex-exnref.wasm
+(cd ../../web && npm ci)                     # run.ts uses modules of the web app
+node run.ts format $site                     # pdftex-pdflatex.fmt.gz
+node run.ts compile $site main.tex output/   # all passes, with BibTeX
+```
+
+Emscripten packages with a read-only cache, such as the one from Nix, need `EM_CACHE` set to a
+writable copy of it.
+
+Make the format again after each change of the engine or of TeX Live. With `SOURCE_DATE_EPOCH`,
+`run.ts` sets a document at that time, which helps to compare its PDF with one from TeX Live.
+
+`hlx --tex-dir $site` uses pdfTeX once `pdftex-exnref.wasm` and `pdftex-pdflatex.fmt.gz` are in the
+directory, and XeTeX for documents that need it. Remove them to go back to XeTeX for all.
+
+## How it works
+
+- `hooks.py` adds the calls to `../xetex-wasm/src/host.c`, which both engines share. They have the
+  same exports and imports, except that `hlx_pending_dvi` describes bytes of the PDF file.
+- With `HLX_PAGES` in its environment, the engine writes for a host that reads each page as soon as it
+  is shipped: no object streams, no compression of pages and forms, and fonts of included PDF files
+  copied from there. `hlx_page_info` in `src/pages.c` describes what is not in the file yet: fonts, the
+  names of link targets, and the resources that `pgf` shares.
+- pdfTeX fills in the length of each PDF stream after it has written the stream, so its host has to
+  support writes at an earlier position. This never happens across a safe point.
+- `texmf.cnf` differs from the one for XeTeX in the search path, and `pdflatex.ini` is that of TeX
+  Live.
+
+## Limits
+
+- The limits of the packed TeX Live apply: Biber, MakeIndex and shell escape are missing, and
+  so are some languages.
+- EPS figures are not drawn, since pdfTeX leaves them to Ghostscript.
+- Fonts without outlines need `mktexpk`, which is missing.
+
+## Licence
+
+pdfTeX is under the GNU General Public License, version 2 or later, and it contains Xpdf, which is
+under version 2 or 3. The engine is never part of hotlatex's repository, its releases or its libraries.
+It stays a separate file that a program loads at run time. Whoever passes on `pdftex.wasm` has to offer
+its source code: the Ubuntu source packages `texlive-bin`, `libpng1.6` and `zlib` that were compiled,
+this folder, and `../xetex-wasm/src`. `../xetex-wasm/pack-source.sh` does not collect them yet, so
+do not host the engine before that is done.

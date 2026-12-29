@@ -176,6 +176,7 @@ fn document(translated: &Translated) -> DocumentScene {
     DocumentScene {
         resources: translated.resources.clone(),
         pages: translated.pages.clone(),
+        ..DocumentScene::default()
     }
 }
 
@@ -528,6 +529,7 @@ fn gradients_patterns_and_transparency_are_drawn() {
     let doc = DocumentScene {
         pages: vec![page],
         resources: resources.clone(),
+        ..DocumentScene::default()
     };
     session.initialize(&doc, &resources).unwrap();
     let pixmap = render(session.full_bytes().to_vec());
@@ -957,7 +959,15 @@ fn real_tikz_and_hyperref_output_lowers_cleanly() {
     vfs.mount_file("fig.pdf", REAL_FIGURE.to_vec()).unwrap();
     let mut translated = translate(REAL_XDV, Some(&vfs));
     assert_eq!(translated.pages.len(), 2);
-    assert_eq!(translated.warnings(), ["PDF bookmarks are not written yet"]);
+    assert_eq!(translated.warnings(), Vec::<&str>::new());
+    let properties = translated.translator.document_properties();
+    assert!(!properties.outline.is_empty());
+    for item in &properties.outline {
+        let Some(LinkTarget::NamedDest(name)) = &item.target else {
+            panic!("{item:?}");
+        };
+        assert!(properties.destinations.contains_key(name), "{name}");
+    }
 
     let page = &translated.pages[0];
     // XeTeX writes glyph arrays without source text here, so runs are identified by length.
@@ -1074,6 +1084,7 @@ fn smooth_pgfplots_surfaces_are_drawn() {
     let doc = DocumentScene {
         pages: vec![page],
         resources: resources.clone(),
+        ..DocumentScene::default()
     };
     session.initialize(&doc, &resources).unwrap();
     let pixmap = render(session.full_bytes().to_vec());
@@ -1096,11 +1107,11 @@ fn left_out_specials_and_annotations_are_reported_once() {
         "pdf:ann width 1in height 1in << /Subtype /FileAttachment >>",
         "pdf:bann<</Type/Annot/Subtype/Link/A<</F(x.txt)/S/Launch>>>>",
         "pdf:eann",
-        "pdf:out 1 <</Title(One)/A<</S/GoTo/D(section.1)>>>>",
-        "pdf:outline 1 <</Title(Two)>>",
-        "pdf:docinfo<</Title(\\376\\377\\000T)/Author()>>",
+        "pdf:out 1 <</Title(One)/A<</S/Named/N/GoBack>>>>",
+        "pdf:outline 1 <</Name(Two)>>",
+        "pdf:docinfo<</Title(\\376\\377\\000T)/Producer(me)>>",
         "pdf:put @thispage <</Rotate 90>>",
-        "pdf:docview <</PageLabels<</Nums[0<</S/r>>1<</S/D>>]>>>>",
+        "pdf:docview <</PageLabels<</Kids[@a]>>>>",
         "pdf:put @catalog <</OCProperties<<>>>>",
         "background cmyk 0 0 0.2 0",
         "ps: 1 0 0 setrgbcolor",
@@ -1122,11 +1133,11 @@ fn left_out_specials_and_annotations_are_reported_once() {
             "form fields are not supported yet",
             "PDF comments and notes are not supported yet",
             "attached files are not embedded",
-            "links that open other files or run actions are not clickable",
-            "PDF bookmarks are not written yet",
-            "the PDF title, author and other document information are not written yet",
+            "links and bookmarks that open other files or run actions are not clickable",
+            "ignored a malformed PDF bookmark",
+            "of the PDF document information, only the title, author, subject, keywords and creator are written",
             "page rotation, as from pdflscape, is not applied",
-            "PDF page labels are not written; viewers number the pages from 1",
+            "PDF page labels in an unknown form are not written; viewers number the pages from 1",
             "PDF layers are not supported; all layers are always shown",
             "page background colours are not drawn yet",
             "PostScript specials, as used by PSTricks, are not supported",
@@ -1146,7 +1157,8 @@ fn specials_without_a_visible_effect_are_not_reported() {
         "src:12 main.tex",
         "dvipdfmx:config C 0x0010",
         "pdf:docview<</OpenAction[@page1/FitH]/PageMode/UseOutlines>>",
-        "pdf:docview <</PageLabels<</Nums[0<</S/D>>]>>>>",
+        "pdf:docview <</PageLabels<</Nums[0<</S/r>>1<</S/D>>]>>>>",
+        "pdf:out [-] 1 <</Title(One)/A<</S/GoTo/D(section.1)>>>>",
         "pdf:ann width 3bp height 3bp <</Ff 65537/FT/Btn/Subtype/Widget/T (pbs@ARFix@1)>>",
         "pdf:ann width 3bp height 3bp <</Subtype/Link/A<</S/Named/N/GoBack>>>>",
         "pdf:docinfo<</Title(\\376\\377)/Subject()/Creator(LaTeX)/Keywords()>>",

@@ -197,7 +197,7 @@ impl TexTree {
             match name {
                 "/ls-R" => return Ok(Some(Arc::clone(&self.listing))),
                 // The engines look for the directory of their own program.
-                "/bin/xetex" | "/bin/bibtex" => return Ok(Some(Arc::from([]))),
+                "/bin/xetex" | "/bin/pdftex" | "/bin/bibtex" => return Ok(Some(Arc::from([]))),
                 _ => {}
             }
             if let Some(format) = TexFormat::ALL
@@ -256,11 +256,20 @@ impl TexTree {
 
     fn is_virtual(&self, path: &str) -> bool {
         path.strip_prefix(TREE_ROOT).is_some_and(|name| {
-            matches!(name, "/ls-R" | "/bin/xetex" | "/bin/bibtex")
+            matches!(name, "/ls-R" | "/bin/xetex" | "/bin/pdftex" | "/bin/bibtex")
                 || TexFormat::ALL
                     .into_iter()
                     .any(|format| name == format.path())
         })
+    }
+
+    /// Whether the bundle has `format`.
+    pub(crate) fn has_format(&self, format: TexFormat) -> Result<bool, WasmTexError> {
+        match self.read_format(format) {
+            Ok(_) => Ok(true),
+            Err(WasmTexError::BundleFileMissing { .. }) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     fn read_format(&self, format: TexFormat) -> Result<Arc<[u8]>, WasmTexError> {

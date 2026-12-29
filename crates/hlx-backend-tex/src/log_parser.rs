@@ -28,7 +28,8 @@ pub fn parse_tex_log(
         }
 
         // Standard TeX error style: `! <message>` followed eventually by `l.<line> <context>`.
-        if let Some(msg) = trimmed.strip_prefix('!') {
+        // Indented lines are something else, such as the banner of LaTeX 2.09 documents.
+        if let Some(msg) = lines[i].strip_prefix('!') {
             let err_msg = msg.trim();
             let mut err_line: Option<u32> = None;
             let mut context_cmd: Option<String> = None;

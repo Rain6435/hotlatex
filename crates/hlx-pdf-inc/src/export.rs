@@ -1,9 +1,15 @@
 use std::fmt::Write as _;
 
+use hlx_scene::DocumentInfo;
+
 use crate::error::PdfError;
+use crate::properties::{InfoTexts, clean_text};
 
 /// Compact, royalty-free (CC0 1.0) sRGB ICC profile embedded as `/OutputIntent` for PDF/A-4.
 pub(crate) const SRGB_ICC_PROFILE: &[u8] = include_bytes!("../assets/sRGB-v2-magic.icc");
+
+/// Authoring tool of documents that do not name one.
+const DEFAULT_CREATOR: &str = "hotlatex";
 
 /// Target PDF standard / compliance profile for clean compacted export.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -220,7 +226,7 @@ impl Default for DocumentMetadata {
             subject: None,
             keywords: Vec::new(),
             language: "en-US".to_string(),
-            creator: "hotlatex".to_string(),
+            creator: DEFAULT_CREATOR.to_string(),
             creation_date: None,
             mod_date: None,
         }
@@ -240,6 +246,41 @@ impl DocumentMetadata {
             || !self.keywords.is_empty()
             || self.creation_date.is_some()
             || self.mod_date.is_some()
+    }
+
+    fn keywords_text(&self) -> String {
+        let keywords = self.keywords.iter().map(|keyword| keyword.trim());
+        let keywords: Vec<&str> = keywords.filter(|keyword| !keyword.is_empty()).collect();
+        keywords.join(", ")
+    }
+
+    fn creator_text(&self) -> &str {
+        match self.creator.trim() {
+            "" => DEFAULT_CREATOR,
+            creator => creator,
+        }
+    }
+
+    /// The same values as in the XMP metadata, for the information dictionary.
+    pub(crate) fn info_texts(&self) -> InfoTexts {
+        let mut texts = InfoTexts::default();
+        if !self.has_descriptive_fields() {
+            return texts;
+        }
+        texts.push("Title", self.title.as_deref());
+        texts.push("Author", self.author.as_deref());
+        texts.push("Subject", self.subject.as_deref());
+        texts.push("Keywords", Some(&self.keywords_text()));
+        texts.push("Creator", Some(self.creator_text()));
+        texts.push("Producer", Some("hotlatex"));
+        let dates = [
+            ("CreationDate", self.creation_date),
+            ("ModDate", self.mod_date),
+        ];
+        for (key, date) in dates {
+            texts.push(key, date.map(|date| date.to_pdf_string()).as_deref());
+        }
+        texts
     }
 }
 
@@ -261,6 +302,32 @@ impl Default for ExportConfig {
             metadata: DocumentMetadata::default(),
             doc_seed: [0u8; 16],
         }
+    }
+}
+
+impl ExportConfig {
+    /// Fills in what the configuration leaves open from what the document says about itself.
+    pub(crate) fn with_document_info(&self, info: &DocumentInfo) -> Self {
+        let mut config = self.clone();
+        let meta = &mut config.metadata;
+        for (value, from_document) in [
+            (&mut meta.title, &info.title),
+            (&mut meta.author, &info.author),
+            (&mut meta.subject, &info.subject),
+        ] {
+            if value.as_deref().is_none_or(|text| text.trim().is_empty()) {
+                value.clone_from(from_document);
+            }
+        }
+        if meta.keywords_text().is_empty() {
+            meta.keywords = info.keywords.iter().cloned().collect();
+        }
+        if let Some(creator) = &info.creator
+            && meta.creator_text() == DEFAULT_CREATOR
+        {
+            meta.creator.clone_from(creator);
+        }
+        config
     }
 }
 
@@ -326,30 +393,15 @@ pub(crate) fn build_xmp_metadata(config: &ExportConfig, doc_fingerprint: &[u8; 3
         xml.push_str("</rdf:li></rdf:Bag></dc:language>\n");
     }
 
-    let keywords: Vec<&str> = meta
-        .keywords
-        .iter()
-        .map(|k| k.trim())
-        .filter(|k| !k.is_empty())
-        .collect();
+    let keywords = meta.keywords_text();
     if !keywords.is_empty() {
         xml.push_str("      <pdf:Keywords>");
-        for (idx, kw) in keywords.iter().enumerate() {
-            if idx > 0 {
-                xml.push_str(", ");
-            }
-            push_xml_escaped(&mut xml, kw);
-        }
+        push_xml_escaped(&mut xml, &keywords);
         xml.push_str("</pdf:Keywords>\n");
     }
 
-    let creator_tool = if meta.creator.trim().is_empty() {
-        "hotlatex"
-    } else {
-        meta.creator.trim()
-    };
     xml.push_str("      <xmp:CreatorTool>");
-    push_xml_escaped(&mut xml, creator_tool);
+    push_xml_escaped(&mut xml, meta.creator_text());
     xml.push_str("</xmp:CreatorTool>\n");
 
     xml.push_str("      <pdf:Producer>hotlatex</pdf:Producer>\n");
@@ -400,15 +452,13 @@ pub(crate) fn build_xmp_metadata(config: &ExportConfig, doc_fingerprint: &[u8; 3
 }
 
 fn push_xml_escaped(out: &mut String, input: &str) {
-    for ch in input.chars() {
+    for ch in clean_text(input).chars() {
         match ch {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
-            // Strip illegal XML 1.0 C0 control characters (keep tab, LF, CR).
-            c if (c as u32) < 0x20 && !matches!(c, '\t' | '\n' | '\r') => {}
             c => out.push(c),
         }
     }

@@ -522,3 +522,111 @@ fn full_latex_does_not_follow_links_out_of_the_project() {
         );
     }
 }
+
+/// A document and a file that it includes, in the given encodings.
+fn encoded_document(encoding: &str, text: &[u8], part: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let start = format!(
+        "\\documentclass{{article}}\n\\usepackage[{encoding}]{{inputenc}}\n\\usepackage[T1]{{fontenc}}\n\\begin{{document}}\n"
+    );
+    let end = if encoding == "utf8" {
+        "\n\\input{part}\n\\end{document}\n"
+    } else {
+        "\n\\inputencoding{latin9}\\input{part}\n\\end{document}\n"
+    };
+    (
+        [start.as_bytes(), text, end.as_bytes()].concat(),
+        part.to_vec(),
+    )
+}
+
+/// Text in an encoding, in its bytes and in UTF-8.
+const ENCODED: [(&str, &[u8], &str); 3] = [
+    ("latin1", b"Caf\xe9, Gr\xf6\xdfe.", "Café, Größe."),
+    ("latin9", b"\xbduvre, 5 \xa4.", "œuvre, 5 €."),
+    ("cp1252", b"\x93\xe9\x94, 5 \x80.", "“é”, 5 €."),
+];
+
+/// Compiles a document in each encoding and in UTF-8, and expects the same PDF.
+fn compile_encodings(name: &str, options: &[&str]) -> Vec<String> {
+    let mut reports = Vec::new();
+    for (encoding, bytes, text) in ENCODED {
+        let dir = TempDir::new(name);
+        let main = dir.path().join("main.tex");
+        let compile = |(source, part): (Vec<u8>, Vec<u8>)| {
+            fs::write(&main, &source).unwrap();
+            fs::write(dir.path().join("part.tex"), &part).unwrap();
+            let output = Command::new(HLX_BIN)
+                .arg("compile")
+                .arg(&main)
+                .args(options)
+                .output()
+                .unwrap();
+            let report = String::from_utf8(output.stderr).unwrap();
+            assert!(output.status.success(), "{encoding}: {report}");
+            assert_eq!(fs::read(&main).unwrap(), source, "the source has changed");
+            (fs::read(main.with_extension("pdf")).unwrap(), report)
+        };
+        let (expected, report) = compile(encoded_document(
+            "utf8",
+            text.as_bytes(),
+            "cœur 7 €".as_bytes(),
+        ));
+        assert!(!report.contains("InvalidUtf8"), "{report}");
+        let (pdf, report) = compile(encoded_document(encoding, bytes, b"c\xbdur 7 \xa4"));
+        let text = |pdf: &[u8]| {
+            let path = dir.path().join("text.pdf");
+            fs::write(&path, pdf).unwrap();
+            qpdf_expand_qdf(&path, dir.path(), encoding)
+                .lines()
+                .filter(|line| line.ends_with("]TJ"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let expected = text(&expected);
+        assert!(!expected.is_empty());
+        assert_eq!(text(&pdf), expected, "{encoding}");
+        reports.push(report);
+    }
+    reports
+}
+
+#[test]
+fn the_built_in_backend_reads_other_encodings_and_says_so() {
+    for (report, name) in compile_encodings("encodings", &[]).iter().zip([
+        "windows-1252",
+        "ISO-8859-15",
+        "windows-1252",
+    ]) {
+        let main = format!("info[InvalidUtf8]: `main.tex` is not UTF-8 and was read as {name}");
+        assert!(report.contains(&main), "{report}");
+        let part = "`part.tex` is not UTF-8 and was read as ISO-8859-15";
+        assert!(report.contains(part), "{report}");
+    }
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn full_latex_reads_other_encodings_itself() {
+    for report in compile_encodings("wasmtex_encodings", &["--backend", "wasmtex"]) {
+        assert_eq!(report, "");
+    }
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn full_latex_asks_for_the_encoding_that_is_not_named() {
+    let dir = TempDir::new("wasmtex_no_encoding");
+    let main = dir.path().join("main.tex");
+    let source = b"\\documentclass{article}\\begin{document}\nGr\xf6\xdfe\n\\end{document}";
+    fs::write(&main, source).unwrap();
+    let output = Command::new(HLX_BIN)
+        .args(["compile", "--backend", "wasmtex"])
+        .arg(&main)
+        .output()
+        .unwrap();
+    let report = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    for expected in ["Invalid UTF-8 byte", "main.tex:2:1", "[latin1]{inputenc}"] {
+        assert!(report.contains(expected), "{report}");
+    }
+}

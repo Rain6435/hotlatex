@@ -435,3 +435,16 @@ fn assert_round_trip_against_ground_truth(index: &LineIndex, text: &str) {
         text.len()
     );
 }
+
+#[test]
+fn offsets_of_other_encodings_count_bytes() {
+    let index = LineIndex::from_bytes(b"a\xe9\xe8\nb\xff c");
+    assert_eq!((index.len(), index.line_count()), (8, 2));
+    let location = index.offset_to_line_col(6).unwrap();
+    assert_eq!((location.line, location.col_utf8), (1, 2));
+    assert_eq!(index.line_col_utf8_to_offset(1, 0).unwrap(), 4);
+
+    let text = "é\n𝛼";
+    let index = LineIndex::from_bytes(text.as_bytes());
+    assert_eq!(index.offset_to_line_col(7).unwrap().col_utf16, 2);
+}

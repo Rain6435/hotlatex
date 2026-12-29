@@ -9,16 +9,22 @@ use hlx_vfs::{ContentHash, Vfs};
 use wasmtime::Store;
 
 use crate::bibliography;
-use crate::checkpoint::{self, Pass};
+use crate::checkpoint::{self, PageFormat, Pass};
 use crate::config::WasmTexConfig;
 use crate::error::WasmTexError;
-use crate::format::{NEEDS_XELATEX, TexFormat};
-use crate::host::HostState;
+use crate::format::{TexFormat, asks_for_xelatex};
+use crate::host::{HostState, ReadRecord};
 use crate::project::{Change, Project, SharedProject, WORK, lock};
 use crate::runtime::{self, Outcome, Runtime};
 
 /// Passes after which cross-references that keep changing are left as they are.
 const MAX_PASSES: u32 = 5;
+
+/// Lets pdfTeX describe its pages, and find the files of pdfLaTeX before those of XeLaTeX.
+const PDFTEX_ENVIRONMENT: [&str; 2] = [
+    "HLX_PAGES=1",
+    "TEXINPUTS=.;!!/texmf/tex/{latex,generic,plain,}//",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -51,8 +57,8 @@ pub(crate) struct Session {
     project: SharedProject,
     stream: TexPageStream,
     format: TexFormat,
-    /// Whether the document turned out to need XeLaTeX, whatever its source says.
-    needs_xelatex: bool,
+    /// What another engine had read when the document turned out to need XeLaTeX.
+    needs_xelatex: Option<Vec<(String, ReadRecord)>>,
     job_name: String,
     /// The engine of the current pass.
     store: Option<Store<HostState>>,
@@ -91,7 +97,7 @@ impl Session {
             project: Arc::new(Mutex::new(Project::new(vfs.clone(), main.to_owned()))),
             stream,
             format: TexFormat::PdfLatex,
-            needs_xelatex: false,
+            needs_xelatex: None,
             job_name: job_name.to_owned(),
             store: None,
             state: State::Start,
@@ -148,6 +154,7 @@ impl Session {
         }
         self.passes = 0;
         self.restart_reason = None;
+        self.forget_xelatex()?;
         let format = self.wanted_format()?;
         // LaTeX does not write a file from `filecontents` again if it exists, so changes there need
         // a fresh start.
@@ -212,20 +219,41 @@ impl Session {
         if start {
             self.discard();
             self.stream.rewind(0);
-            let pass = Pass::new(self.stream.clone(), &self.job_name, self.last_edit.clone());
+            let pdftex = match self.format {
+                TexFormat::PdfTex => self.runtime.pdftex()?,
+                TexFormat::PdfLatex | TexFormat::XeLatex => None,
+            };
+            let output = if pdftex.is_some() {
+                PageFormat::Pdf
+            } else {
+                PageFormat::Xdv
+            };
+            let edit = self.last_edit.clone();
+            let pass = Pass::new(self.stream.clone(), &self.job_name, output, edit);
             let main = lock(&self.project).main().to_owned();
-            let arguments = vec![
-                "/texmf/bin/xetex".to_owned(),
+            let [program, name] = match output {
+                PageFormat::Pdf => ["/texmf/bin/pdftex", "-progname=pdflatex"],
+                PageFormat::Xdv => ["/texmf/bin/xetex", "-progname=xelatex"],
+            };
+            let mut arguments = vec![
+                program.to_owned(),
                 format!("-fmt={}", self.format.name()),
-                "-progname=xelatex".to_owned(),
+                name.to_owned(),
                 "-interaction=nonstopmode".to_owned(),
                 "-synctex=-1".to_owned(),
-                "-no-pdf".to_owned(),
-                format!("-jobname={}", self.job_name),
-                main,
             ];
-            let state = self.host_state(arguments, Some(pass));
-            let (mut store, instance) = self.runtime.instantiate(self.runtime.xetex(), state)?;
+            if output == PageFormat::Xdv {
+                arguments.push("-no-pdf".to_owned());
+            }
+            arguments.extend([format!("-jobname={}", self.job_name), main]);
+            let mut state = self.host_state(arguments, Some(pass));
+            if output == PageFormat::Pdf {
+                state
+                    .environment
+                    .extend(PDFTEX_ENVIRONMENT.map(str::to_owned));
+            }
+            let module = pdftex.unwrap_or_else(|| self.runtime.xetex());
+            let (mut store, instance) = self.runtime.instantiate(module, state)?;
             let incompatible = |error: wasmtime::Error| WasmTexError::Protocol(error.to_string());
             checkpoint::connect(&mut store, &instance).map_err(incompatible)?;
             let function = instance.get_typed_func::<(), ()>(&mut store, "_start");
@@ -262,14 +290,15 @@ impl Session {
 
     fn finish_pass(&mut self, status: i32) -> Result<(), WasmTexError> {
         self.passes += 1;
-        let log = self.log();
-        if self.format == TexFormat::PdfLatex && log.contains(NEEDS_XELATEX) {
-            self.needs_xelatex = true;
+        let mut log = self.log();
+        if self.format != TexFormat::XeLatex && asks_for_xelatex(&log) {
+            self.needs_xelatex = Some(self.own_reads()?);
             let vfs = lock(&self.project).vfs().clone();
             self.use_format(TexFormat::XeLatex, &vfs);
             return Ok(());
         }
         if let Some(store) = &self.store {
+            checkpoint::finish(store.data());
             // TeX itself says why it stops. The C library around it does so on the terminal only.
             if !ENDINGS.iter().any(|ending| log.contains(ending)) {
                 let error = if store.data().limiter.denied {
@@ -290,9 +319,20 @@ impl Session {
             for (path, bytes) in outputs {
                 let is_result = [".log", ".xdv", ".synctex", ".synctex(busy)"]
                     .iter()
-                    .any(|extension| path.ends_with(extension));
+                    .any(|extension| path.ends_with(extension))
+                    || path == self.output_name("pdf");
                 if !is_result {
                     project.write(path, bytes);
+                }
+            }
+            // pdfTeX leaves these to Ghostscript, and says nothing if it may not run that.
+            if self.format == TexFormat::PdfTex {
+                let reads = store.data().files.reads.iter();
+                let reads = reads.filter(|(_, record)| record.contents.is_some());
+                for (path, _) in reads.filter(|(path, _)| is_postscript(path)) {
+                    log.push_str(&format!(
+                        "\nLaTeX Warning: PostScript figure `{path}' is not drawn.\n\n"
+                    ));
                 }
             }
         }
@@ -386,11 +426,44 @@ impl Session {
         String::from_utf8_lossy(store.data().output(&path)).into_owned()
     }
 
+    /// What the last pass read of the project's own files.
+    fn own_reads(&self) -> Result<Vec<(String, ReadRecord)>, WasmTexError> {
+        let mut reads = Vec::new();
+        let project = lock(&self.project);
+        for (path, record) in self
+            .store
+            .iter()
+            .flat_map(|store| &store.data().files.reads)
+        {
+            if project.read_vfs(path)? == record.contents {
+                reads.push((path.clone(), record.clone()));
+            }
+        }
+        Ok(reads)
+    }
+
+    /// Gives the other engines another chance if what they had read has changed.
+    fn forget_xelatex(&mut self) -> Result<(), WasmTexError> {
+        let project = lock(&self.project);
+        for (path, record) in self.needs_xelatex.iter().flatten() {
+            if !record.allows(project.read_vfs(path)?.as_ref()) {
+                drop(project);
+                self.needs_xelatex = None;
+                break;
+            }
+        }
+        Ok(())
+    }
+
     fn wanted_format(&self) -> Result<TexFormat, WasmTexError> {
-        if self.needs_xelatex {
+        if self.needs_xelatex.is_some() {
             return Ok(TexFormat::XeLatex);
         }
-        Ok(TexFormat::of(&self.main_source()?))
+        let format = TexFormat::of(&self.main_source()?);
+        if format == TexFormat::PdfLatex && self.runtime.pdftex()?.is_some() {
+            return Ok(TexFormat::PdfTex);
+        }
+        Ok(format)
     }
 
     fn main_source(&self) -> Result<Arc<[u8]>, WasmTexError> {
@@ -488,6 +561,13 @@ const ENDINGS: [&str; 4] = [
     "Emergency stop",
     "Fatal error",
 ];
+
+fn is_postscript(path: &str) -> bool {
+    let extension = path.rsplit_once('.').map_or("", |(_, extension)| extension);
+    ["eps", "ps"]
+        .iter()
+        .any(|known| extension.eq_ignore_ascii_case(known))
+}
 
 /// Whether a log says that TeX stopped before the end of the document.
 fn is_broken_off(log: &str) -> bool {

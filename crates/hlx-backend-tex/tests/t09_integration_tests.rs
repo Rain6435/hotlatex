@@ -428,3 +428,26 @@ Second page.
         .expect("compile real xetex");
     assert!(!out.pages.is_empty());
 }
+
+#[test]
+fn exclamation_marks_in_other_lines_are_no_errors() {
+    let mut vfs = Vfs::new();
+    let root = vfs.mount_file("main.tex", b"x\n".as_slice()).unwrap();
+    // LaTeX prints this for every document that begins with `\documentstyle`.
+    let log =
+        "    !!WARNING!!    !!WARNING!!\n\n This mode is old.\n! Undefined control sequence.\n";
+    let diags = parse_tex_log(log, Some(root), &vfs, &mut SourceSpanStore::new());
+    assert_eq!(diags.len(), 1);
+    assert_eq!(diags[0].message, "Undefined control sequence.");
+}
+
+#[test]
+fn lines_of_latin1_source_start_where_its_bytes_say() {
+    let mut vfs = Vfs::new();
+    let source = b"\xe9\xe9\xe9\nb\n".as_slice();
+    let root = vfs.mount_file("main.tex", source).unwrap();
+    let mut spans = SourceSpanStore::new();
+    spans.ensure_indexed(root, &vfs).unwrap();
+    let table = spans.span_table(root).unwrap();
+    assert_eq!(table.entries()[1].range.start, 4);
+}

@@ -55,6 +55,20 @@ impl LineIndex {
         }
     }
 
+    /// Builds a fresh [`LineIndex`] for a file that may not be UTF-8, such as Latin-1 source.
+    ///
+    /// Offsets always count the bytes of `source`. A byte that is not part of a UTF-8 character
+    /// counts as a character of its own.
+    #[must_use]
+    pub fn from_bytes(source: &[u8]) -> Self {
+        let mut text = String::with_capacity(source.len());
+        for chunk in source.utf8_chunks() {
+            text.push_str(chunk.valid());
+            text.extend(chunk.invalid().iter().map(|_| '?'));
+        }
+        Self::new(&text)
+    }
+
     /// Returns a cheaply cloneable immutable snapshot of this line index.
     #[must_use]
     pub fn snapshot(&self) -> Self {

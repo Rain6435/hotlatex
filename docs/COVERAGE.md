@@ -13,14 +13,15 @@ document with an error, which counts as a failure.
 
 | Documents | With a reference | Command line passes | Web page passes | Built-in passes |
 | --- | --- | --- | --- | --- |
-| arXiv papers, 1999 to 2025 | 22 of 27 | 17 | 13 | 0 |
+| arXiv papers, 1999 to 2025 | 22 of 27 | 19 | 13 | 0 |
 | Everyday LaTeX | 30 of 30 | 28 | 29 | 1 |
 | Classes | 15 of 16 | 10 | 11 | 0 |
 | Packages | 29 of 31 | 21 | 22 | 0 |
 | Engine features | 6 of 11 | 1 | 2 | 0 |
 | Languages | 9 of 10 | 2 | 2 | 0 |
 
-Five arXiv papers do not compile with this TeX Live either. The small documents probe suspected gaps,
+Five arXiv papers do not compile with this TeX Live either. One of them, 1306.0216, is not UTF-8 and names
+no encoding, so LaTeX and `hlx` report the same two errors. The small documents probe suspected gaps,
 so only the arXiv row says something about real documents, and it is far too small for a rate.
 The references use another date than both engines, which explains some of the failures
 of the small documents, such as `beamer` and `german`.
@@ -29,14 +30,37 @@ The built-in backend never passes on papers because it sets even plain paragraph
 other margins, no paragraph indent, ragged lines and no hyphenation. In 23 of the 30 everyday
 documents it said nothing about the difference.
 
+### With pdfTeX
+
+With real pdfTeX in WebAssembly ([T26](tasks/T26-pdftex.md)) next to XeTeX, `hlx compile --backend wasmtex`
+passes on this many of the same documents, measured on 2026-12-29. The XeTeX column is from the
+same day and build, without the arXiv papers.
+
+| Documents | With a reference | pdfTeX passes | XeTeX passes |
+| --- | --- | --- | --- |
+| arXiv papers | 22 | 21 | 19 (2026-12-28) |
+| Everyday LaTeX | 30 | 28 | 28 |
+| Classes | 15 | 12 | 10 |
+| Packages | 29 | 24 | 21 |
+| Engine features | 6 | 2 | 1 |
+| Languages | 9 | 2 | 2 |
+
+The paper that fails is math/9906005 (AMS-TeX). 2506.01282 prints the current date, so the papers ran with
+the date of the references. Paper 1306.0085 passes, but its eight EPS figures are missing in every engine here, with a warning.
+
+Among 200 other arXiv papers, picked by chance, 141 compile with this TeX Live. Here pictures count too:
+88 pass with pdfTeX and 76 with XeTeX, and none passes with XeTeX only. Most of the others lack EPS or
+PostScript figures. Nine of those, written for `latex` with dvips, end with an error in pdfTeX where XeTeX
+gives pages without the figures.
+
 ## Why arXiv papers fail with full LaTeX
 
 | Paper | Reason |
 | --- | --- |
 | 1806.00674, 1906.00274, 2506.02360 | The paper comes with a `.bbl` file and without `.bib`, as arXiv asks. That build ran BibTeX anyway and replaced the list with an empty one. Fixed since; they pass on the command line. |
 | 1806.00265 | One interlaced PNG image stopped the whole document after the first page. Fixed since; it passes on the command line. |
-| 1606.00189, hep-th/9906015 | Command line only: `hlx` refuses source files that are not UTF-8. |
-| 2506.01282 | `microtype` cannot stretch fonts in XeTeX, so lines break elsewhere. |
+| 1606.00189, hep-th/9906015 | The source is not UTF-8, which `hlx` refused. The banner of LaTeX 2.09 documents also counted as an error. Fixed since; they pass on the command line. |
+| 2506.01282 | `microtype` cannot stretch fonts in XeTeX, so lines break elsewhere. Fixed with pdfTeX. |
 | math/9906005 | AMS-TeX, not LaTeX. |
 | 1906.01441 | `hyperref` with the option `dvipdfm` is an error in XeTeX. Whether this explains the missing page is not checked. |
 | 1906.00487, 2506.01359 | Not known. They pass on the command line. |
@@ -76,7 +100,8 @@ documents it said nothing about the difference.
 | --- | --- |
 | `fontspec` with `FakeSlant`, `FakeBold`, `FakeStretch` | drawn without them, with a stray letter in front of two of the words |
 | `\TextField` and other form fields | missing |
-| PDF bookmarks, title, author and page labels from `hyperref` | missing |
+| `pdfproducer`, PDF dates and custom entries of `pdfinfo` | missing |
+| Bookmarks that open other files or run actions | shown, but do nothing |
 | `\attachfile` | missing |
 | `\special{ps:...}` | missing |
 
@@ -85,7 +110,7 @@ The documents above were not run again since these warnings were added.
 ### Full LaTeX, with an error
 
 - **Not packed:** `CJKutf8`, `xeCJK`, `bidi`, `luacode`, `pstricks`, `amstex`, Arabic, Russian (T2A) and Vietnamese (T5).
-- **Not XeTeX:** pdfTeX primitives, `\directlua`, letterspacing with `microtype`.
+- **Not XeTeX:** pdfTeX primitives and letterspacing with `microtype`, which work with pdfTeX, and `\directlua`.
 - **Missing tools:** Biber, `minted`, TikZ externalization.
 - **Not LaTeX:** plain TeX and AMS-TeX documents.
 
@@ -94,7 +119,10 @@ The documents above were not run again since these warnings were added.
 ## Limits found in the code, not run
 
 - Group opacity replaces the opacity inside the group (`crates/hlx-pdf-inc/src/content.rs`).
-- A named link without a target is written although the file has no table of names.
+- A named link without a target is written although it leads nowhere.
+- PDF/UA-2 asks for structure destinations; links and bookmarks lead to pages instead. Exports have not been checked with veraPDF.
+- Bookmarks and links keep the horizontal position of the view, while `xelatex` also sets it.
+- `pdflang` is not used; the language comes from the export settings.
 - Variable fonts always use their default instance.
 - The TeX backend can wait forever for a worker that sends nothing.
 - CI runs on Linux only, without a real TeX, and there are no fuzz targets.

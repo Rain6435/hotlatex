@@ -70,6 +70,7 @@ pub(crate) struct XrefEmitParams {
     pub(crate) xref_ref: Ref,
     pub(crate) size: i32,
     pub(crate) catalog_ref: Ref,
+    pub(crate) info_ref: Option<Ref>,
     pub(crate) prev_xref_offset: Option<u64>,
     pub(crate) doc_seed: [u8; 16],
     pub(crate) revision: u64,
@@ -171,6 +172,9 @@ pub(crate) fn append_xref_stream_and_trailer(
     header.push_str("/Type /XRef");
     let _ = write!(header, "/Size {}", params.size);
     let _ = write!(header, "/Root {} 0 R", params.catalog_ref.get());
+    if let Some(info_ref) = params.info_ref {
+        let _ = write!(header, "/Info {} 0 R", info_ref.get());
+    }
     if let Some(prev) = params.prev_xref_offset {
         let _ = write!(header, "/Prev {prev}");
     }

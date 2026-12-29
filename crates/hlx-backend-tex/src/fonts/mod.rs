@@ -18,7 +18,8 @@ use hlx_scene::{ContentHash, FontDescriptor, FontStyle};
 use read_fonts::ps::agl;
 use ttf_parser::{Face, GlyphId};
 
-use self::map::{FontMap, MapEntry};
+use self::map::FontMap;
+pub(crate) use self::map::MapEntry;
 use self::opentype::ConvertedFont;
 pub(crate) use self::tfm::VfCommand;
 use self::tfm::{Tfm, VirtualFont};
@@ -138,6 +139,12 @@ impl VirtualShape {
 }
 
 impl TexFont {
+    /// Width of `code` in em, as pdfTeX rounds it for the `/Widths` of a font.
+    pub(crate) fn pdf_width(&self, code: u32) -> f64 {
+        const UNIT: i32 = 1 << 20;
+        (f64::from(self.advance(code, UNIT)) / f64::from(UNIT) * 1e4).round() / 1e4
+    }
+
     /// Advance width of `code` in DVI units for a font at `size` DVI units.
     pub(crate) fn advance(&self, code: u32, size: i32) -> i32 {
         self.tfm.advance(code, size).unwrap_or(0)
@@ -240,6 +247,30 @@ impl FontLoader {
         files: &mut dyn FontFiles,
     ) -> Option<Loaded<TexFont>> {
         self.load_tex_nested(name, files, 0)
+    }
+
+    /// Loads the metrics of `name` with the outlines of `entry`. If it names no file, or if that is
+    /// missing, another font is used.
+    pub(crate) fn load_mapped(
+        &mut self,
+        name: &str,
+        entry: &MapEntry,
+        files: &mut dyn FontFiles,
+    ) -> Option<Loaded<TexFont>> {
+        if !entry.font_file.is_empty()
+            && let Some(shape) = self.load_outline_shape(entry, files)
+            && let Some(tfm) = files.find(&format!("{name}.tfm"))
+        {
+            let font = Arc::new(TexFont {
+                tfm: Tfm::parse(&tfm)?,
+                shape,
+            });
+            return Some(Loaded {
+                font,
+                warning: None,
+            });
+        }
+        self.load_tex(name, files)
     }
 
     fn load_tex_nested(

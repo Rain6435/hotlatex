@@ -18,16 +18,6 @@ pub enum CliError {
         source: std::io::Error,
     },
 
-    /// Input source file is not valid UTF-8.
-    #[error("file `{path}` is not valid UTF-8: {source}")]
-    InvalidUtf8 {
-        /// Path of the offending file.
-        path: PathBuf,
-        /// UTF-8 decoding error.
-        #[source]
-        source: std::str::Utf8Error,
-    },
-
     /// Input path could not be mapped to a valid virtual path.
     #[error("invalid path `{path}`: {reason}")]
     InvalidPath {

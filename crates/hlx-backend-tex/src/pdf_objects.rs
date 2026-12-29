@@ -5,7 +5,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use hlx_scene::{
@@ -20,7 +20,7 @@ pub(crate) type Entries = Vec<(String, String)>;
 
 /// Bytes that the objects of one picture may take, against definitions that refer to each other
 /// over and over.
-const MAX_PICTURE_BYTES: usize = 16 << 20;
+const MAX_PICTURE_BYTES: usize = 64 << 20;
 
 /// Box of a form in its own coordinates, with Y up.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -50,7 +50,7 @@ pub(crate) struct Form {
 enum Object {
     Entries(Entries),
     Value(String),
-    Stream { data: String, dictionary: String },
+    Stream { data: Arc<[u8]>, dictionary: String },
     Form(Arc<Form>),
 }
 
@@ -100,10 +100,56 @@ impl PdfObjects {
         self.objects.insert(
             name.to_owned(),
             Object::Stream {
-                data,
+                data: data.into_bytes().into(),
                 dictionary: write_entries(&dictionary),
             },
         );
+    }
+
+    /// Defines `name` with a dictionary and, for streams, the data as it is in the file.
+    pub(crate) fn define_object(
+        &mut self,
+        name: String,
+        dictionary: &str,
+        data: Option<Arc<[u8]>>,
+    ) {
+        let object = match (data, parse_entries(dictionary)) {
+            (Some(data), entries) => {
+                let mut dictionary = entries.unwrap_or_default();
+                // `stream` writes the length.
+                dictionary.retain(|(key, _)| key != "Length");
+                Object::Stream {
+                    data,
+                    dictionary: write_entries(&dictionary),
+                }
+            }
+            (None, Some(entries)) => Object::Entries(entries),
+            (None, None) => Object::Value(dictionary.to_owned()),
+        };
+        self.objects.insert(name, object);
+    }
+
+    /// Text of the object `name`, if it is no dictionary or stream.
+    pub(crate) fn value(&self, name: &str) -> Option<String> {
+        match self.objects.get(name)? {
+            Object::Value(value) => Some(value.clone()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn remove(&mut self, name: &str) {
+        self.objects.remove(name);
+    }
+
+    /// Dictionary and data of the stream `name`.
+    pub(crate) fn stream(&self, name: &str) -> Option<(Entries, Arc<[u8]>)> {
+        match self.objects.get(name)? {
+            Object::Stream { data, dictionary } => Some((
+                parse_entries(&format!("<<{dictionary}>>"))?,
+                Arc::clone(data),
+            )),
+            _ => None,
+        }
     }
 
     pub(crate) fn define_form(&mut self, name: String, form: Form) {
@@ -140,6 +186,50 @@ impl PdfObjects {
         }
     }
 
+    /// Whether `source` leads to a form with text whose fonts are not among the objects.
+    /// `has_text` tells whether a content stream has text.
+    pub(crate) fn misses_fonts(&self, source: &str, has_text: fn(&[u8]) -> bool) -> bool {
+        let mut waiting = vec![source.to_owned()];
+        let mut seen = BTreeSet::new();
+        while let Some(source) = waiting.pop() {
+            let mut rest = source.as_str();
+            while let Some((_, name, tail)) = next_reference(rest) {
+                rest = tail;
+                if !seen.insert(name.to_owned()) {
+                    continue;
+                }
+                match self.objects.get(name) {
+                    Some(Object::Entries(entries)) => waiting.push(write_entries(entries)),
+                    Some(Object::Value(value)) => waiting.push(value.clone()),
+                    Some(Object::Stream { data, dictionary }) => {
+                        let entries = parse_entries(&format!("<<{dictionary}>>"));
+                        let entries = entries.unwrap_or_default();
+                        let is_plain = find_entry(&entries, "Filter").is_none()
+                            && find_entry(&entries, "Subtype") == Some("/Form");
+                        if is_plain && has_text(data) && !self.has_fonts(&entries) {
+                            return true;
+                        }
+                        waiting.push(dictionary.clone());
+                    }
+                    Some(Object::Form(_)) | None => {}
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether all fonts of a form with the dictionary `form` are known.
+    fn has_fonts(&self, form: &Entries) -> bool {
+        let fonts = find_entry(form, "Resources")
+            .and_then(|resources| self.entries(resources))
+            .and_then(|resources| self.entries(find_entry(&resources, "Font")?));
+        fonts.is_some_and(|fonts| {
+            fonts.iter().all(|(_, font)| {
+                split_reference(font).is_none_or(|(name, _)| self.objects.contains_key(name))
+            })
+        })
+    }
+
     /// Writes a one-page PDF file that shows `content`.
     pub(crate) fn picture(
         &self,
@@ -166,16 +256,17 @@ impl PdfObjects {
             number(-bounds.bottom)
         );
         let mut bodies = vec![
-            "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
-            "<</Type/Pages/Kids[3 0 R]/Count 1>>".to_owned(),
+            b"<</Type/Catalog/Pages 2 0 R>>".to_vec(),
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>".to_vec(),
             format!(
                 "<</Type/Page/Parent 2 0 R/MediaBox[0 0 {} {}]/Contents 4 0 R/Resources<<{page_resources}>>>>",
                 number(size.width),
                 number(size.height)
-            ),
-            stream("", &content),
+            )
+            .into_bytes(),
+            stream("", content.as_bytes()),
         ];
-        let mut length = bodies.iter().map(String::len).sum::<usize>();
+        let mut length = bodies.iter().map(Vec::len).sum::<usize>();
         let mut next = 0;
         while let Some(name) = writer.queue.get(next).cloned() {
             let body = writer.body(&name);
@@ -202,18 +293,8 @@ impl PictureWriter<'_> {
     fn link(&mut self, source: &str) -> String {
         let mut linked = String::with_capacity(source.len());
         let mut rest = source;
-        while let Some(at) = rest.find('@') {
-            let (before, reference) = rest.split_at(at);
+        while let Some((before, name, tail)) = next_reference(rest) {
             linked.push_str(before);
-            let is_reference = before
-                .bytes()
-                .last()
-                .is_none_or(|b| is_space(b) || is_delimiter(b) && b != b'/');
-            let Some((name, tail)) = split_reference(reference).filter(|_| is_reference) else {
-                linked.push('@');
-                rest = &reference[1..];
-                continue;
-            };
             if self.objects.objects.contains_key(name) {
                 let queue = &mut self.queue;
                 let number = *self.numbers.entry(name.to_owned()).or_insert_with(|| {
@@ -230,11 +311,13 @@ impl PictureWriter<'_> {
         linked
     }
 
-    fn body(&mut self, name: &str) -> String {
+    fn body(&mut self, name: &str) -> Vec<u8> {
         let objects = self.objects;
         match objects.objects.get(name) {
-            Some(Object::Entries(entries)) => format!("<<{}>>", self.link(&write_entries(entries))),
-            Some(Object::Value(value)) => self.link(value),
+            Some(Object::Entries(entries)) => {
+                format!("<<{}>>", self.link(&write_entries(entries))).into_bytes()
+            }
+            Some(Object::Value(value)) => self.link(value).into_bytes(),
             Some(Object::Stream { data, dictionary }) => stream(&self.link(dictionary), data),
             Some(Object::Form(form)) => {
                 let FormBox {
@@ -252,11 +335,34 @@ impl PictureWriter<'_> {
                     self.link(&write_entries(&form.resources)),
                     self.link(&form.attributes)
                 );
-                stream(&dictionary, &form.content)
+                stream(&dictionary, form.content.as_bytes())
             }
-            None => "null".to_owned(),
+            None => b"null".to_vec(),
         }
     }
+}
+
+/// Splits `source` at its first `@name` outside of strings: the text before it, the name, and the rest.
+fn next_reference(source: &str) -> Option<(&str, &str, &str)> {
+    let bytes = source.as_bytes();
+    let mut at = 0;
+    while let Some(&byte) = bytes.get(at) {
+        if byte == b'(' {
+            at += string_length(&bytes[at..]).max(1);
+            continue;
+        }
+        let is_start = at == 0
+            || is_space(bytes[at - 1])
+            || is_delimiter(bytes[at - 1]) && bytes[at - 1] != b'/';
+        if byte == b'@'
+            && is_start
+            && let Some((name, tail)) = split_reference(&source[at..])
+        {
+            return Some((&source[..at], name, tail));
+        }
+        at += 1;
+    }
+    None
 }
 
 /// Destination of the pictures that are made while a page is read.
@@ -353,6 +459,23 @@ pub(crate) fn write_entries(entries: &Entries) -> String {
         .collect()
 }
 
+/// Reads the pairs in the array of a number tree: `[0 <<..>> 4 @name]`. A number without a value
+/// has an empty one, and a number that is too large ends the array.
+pub(crate) fn numbered_values(array: &str) -> impl Iterator<Item = (u32, &str)> {
+    let array = array.trim();
+    let array = array.strip_prefix('[').unwrap_or_default();
+    let mut rest = array.strip_suffix(']').unwrap_or_default();
+    std::iter::from_fn(move || {
+        rest = rest.trim_start();
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let number = rest[..digits].parse().ok()?;
+        rest = rest[digits..].trim_start();
+        let (value, tail) = rest.split_at(value_end(rest));
+        rest = tail;
+        Some((number, value))
+    })
+}
+
 /// Returns the length of the PDF value at the start of `source`.
 fn value_end(source: &str) -> usize {
     let bytes = source.as_bytes();
@@ -385,7 +508,7 @@ fn value_end(source: &str) -> usize {
 }
 
 /// Length of the literal string at the start of `bytes`, with its parentheses.
-fn string_length(bytes: &[u8]) -> usize {
+pub(crate) fn string_length(bytes: &[u8]) -> usize {
     let mut depth = 0usize;
     let mut pos = 0;
     while let Some(&byte) = bytes.get(pos) {
@@ -423,7 +546,7 @@ fn inline_stream(value: &str) -> Option<Object> {
     // `stream` writes the length of the data as it is here.
     dictionary.retain(|(key, _)| key != "Length");
     Some(Object::Stream {
-        data: data.to_owned(),
+        data: data.as_bytes().into(),
         dictionary: write_entries(&dictionary),
     })
 }
@@ -453,30 +576,33 @@ fn split_string(source: &str) -> Option<(String, &str)> {
     Some((text, source.get(length..)?.trim()))
 }
 
-fn stream(dictionary: &str, data: &str) -> String {
-    format!(
-        "<<{dictionary}/Length {}>>stream\n{data}\nendstream",
-        data.len()
-    )
+fn stream(dictionary: &str, data: &[u8]) -> Vec<u8> {
+    let mut body = format!("<<{dictionary}/Length {}>>stream\n", data.len()).into_bytes();
+    body.extend_from_slice(data);
+    body.extend_from_slice(b"\nendstream");
+    body
 }
 
-fn write_file(bodies: &[String]) -> Vec<u8> {
-    let mut file = "%PDF-1.7\n".to_owned();
+fn write_file(bodies: &[Vec<u8>]) -> Vec<u8> {
+    let mut file = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::with_capacity(bodies.len());
     for (index, body) in bodies.iter().enumerate() {
         offsets.push(file.len());
-        file.push_str(&format!("{} 0 obj\n{body}\nendobj\n", index + 1));
+        file.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+        file.extend_from_slice(body);
+        file.extend_from_slice(b"\nendobj\n");
     }
     let table = file.len();
     let count = bodies.len() + 1;
-    file.push_str(&format!("xref\n0 {count}\n0000000000 65535 f \n"));
+    let mut end = format!("xref\n0 {count}\n0000000000 65535 f \n");
     for offset in offsets {
-        file.push_str(&format!("{offset:010} 00000 n \n"));
+        end.push_str(&format!("{offset:010} 00000 n \n"));
     }
-    file.push_str(&format!(
+    end.push_str(&format!(
         "trailer\n<</Size {count}/Root 1 0 R>>\nstartxref\n{table}\n%%EOF\n"
     ));
-    file.into_bytes()
+    file.extend_from_slice(end.as_bytes());
+    file
 }
 
 #[cfg(test)]
@@ -485,6 +611,15 @@ mod tests {
 
     fn entries(source: &str) -> Entries {
         parse_entries(source).unwrap()
+    }
+
+    #[test]
+    fn references_are_not_looked_for_in_strings() {
+        assert_eq!(
+            next_reference("[/I (@a) @b 1]"),
+            Some(("[/I (@a) ", "b", "1]"))
+        );
+        assert_eq!(next_reference("(\\)@a) x@a /@a"), None);
     }
 
     #[test]

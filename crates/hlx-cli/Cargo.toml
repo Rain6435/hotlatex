@@ -20,6 +20,7 @@ path = "src/main.rs"
 blake3.workspace = true
 clap.workspace = true
 ctrlc.workspace = true
+encoding_rs.workspace = true
 hlx-backend.workspace = true
 hlx-backend-wasmtex.workspace = true
 hlx-engine.workspace = true

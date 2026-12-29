@@ -18,7 +18,7 @@ use std::sync::Arc;
 use hlx_vfs::{BundleProvider, ContentHash, FileId, ResolutionTier, Vfs, normalize_virtual_path};
 
 use crate::backend::TexBridgeConfig;
-use crate::fonts::{FontFiles, FontLoader, Loaded, OutlineFont, TexFont};
+use crate::fonts::{FontFiles, FontLoader, Loaded, MapEntry, OutlineFont, TexFont};
 use crate::protocol::HandshakeMode;
 
 /// Resolution tier that supplied an asset to the TeX worker.
@@ -250,6 +250,16 @@ impl TexAssetResolver {
     /// Loads the TeX font `name`, or returns `None` when its metrics are missing.
     pub(crate) fn load_tex_font(&mut self, name: &str, vfs: &Vfs) -> Option<Loaded<TexFont>> {
         self.with_fonts(vfs, |fonts, files| fonts.load_tex(name, files))
+    }
+
+    /// Loads a TeX font whose outlines the engine has already looked up.
+    pub(crate) fn load_mapped_font(
+        &mut self,
+        name: &str,
+        entry: &MapEntry,
+        vfs: &Vfs,
+    ) -> Option<Loaded<TexFont>> {
+        self.with_fonts(vfs, |fonts, files| fonts.load_mapped(name, entry, files))
     }
 
     /// Returns the OpenType bytes to embed for every font loaded so far, keyed by content hash.

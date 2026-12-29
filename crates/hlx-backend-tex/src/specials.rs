@@ -6,7 +6,7 @@ use hlx_scene::{Color, LinkBorder, LinkTarget, PageScene, ResourceRegistry, Scen
 
 use crate::error::TexBridgeError;
 use crate::pdf_literal::{is_delimiter, is_space, parse_number};
-use crate::pdf_objects::{find_entry, parse_entries};
+use crate::pdf_objects::{Entries, find_entry, parse_entries};
 
 /// Named destinations (`pdf:dest`) mapped to `(0-based page, distance from page top in pt)`.
 pub type DestinationTable = std::collections::BTreeMap<String, (u32, f64)>;
@@ -292,14 +292,19 @@ pub(crate) fn parse_image_args(args: &str) -> Option<(&str, String)> {
 /// Returns the name, explicit 0-based page (`None` for the current one), and vertical position.
 pub(crate) fn parse_dest(args: &str) -> Option<(String, Option<u32>, DestY)> {
     let name = read_string(args)?;
-    let array = args.rsplit_once('[').map_or("", |(_, tail)| tail);
+    let (page, y) = parse_view(args.rsplit_once('[').map_or("", |(_, tail)| tail));
+    Some((name, page, y))
+}
+
+/// Parses the inside of `[@page /XYZ x y ...]`, up to its end.
+pub(crate) fn parse_view(array: &str) -> (Option<u32>, DestY) {
     let array = array.split(']').next().unwrap_or(array);
     let page = array.split_ascii_whitespace().find_map(|word| {
         let number = word.strip_prefix("@page")?.parse::<u32>().ok()?;
         number.checked_sub(1)
     });
     if array.contains("@ypos") {
-        return Some((name, page, DestY::Cursor));
+        return (page, DestY::Cursor);
     }
     let y = ["/XYZ", "/FitH", "/FitBH"].iter().find_map(|kind| {
         let tail = option_tail(array, kind)?;
@@ -308,7 +313,7 @@ pub(crate) fn parse_dest(args: &str) -> Option<(String, Option<u32>, DestY)> {
             .nth(index)
             .and_then(parse_number)
     });
-    Some((name, page, y.map_or(DestY::Top, DestY::FromBottom)))
+    (page, y.map_or(DestY::Top, DestY::FromBottom))
 }
 
 /// Vertical position of a named destination.
@@ -336,22 +341,30 @@ pub(crate) fn parse_link_target(dict: &str) -> Option<LinkTarget> {
         .map(LinkTarget::NamedDest)
 }
 
+/// Reads an array of numbers.
+pub(crate) fn parse_components(value: &str) -> Option<Vec<f64>> {
+    let inner = value.trim().strip_prefix('[')?.split([']', '[']).next()?;
+    Some(parse_numbers(inner))
+}
+
+/// Splits a number from what follows it, with or without a space.
+pub(crate) fn split_number(text: &str) -> Option<(f64, &str)> {
+    let (number, rest) = split_command(text);
+    Some((parse_number(number)?, rest))
+}
+
 /// Reads the frame of a link annotation from its `/Border`, `/BS` and `/C`, as `hyperref` sets
 /// them. A link without a colour, or with a width of zero, has none.
 pub(crate) fn parse_link_border(dict: &str) -> Option<LinkBorder> {
-    let numbers = |value: &str| {
-        let inner = value.trim().strip_prefix('[')?.split([']', '[']).next()?;
-        Some(parse_numbers(inner))
-    };
     let entries = parse_entries(dict)?;
-    let color = color_from_components(&numbers(find_entry(&entries, "C")?)?)?;
+    let color = color_from_components(&parse_components(find_entry(&entries, "C")?)?)?;
     let style = find_entry(&entries, "BS").and_then(parse_entries);
     let (width, dash, underline) = match &style {
         // `/BS` takes precedence over `/Border`.
         Some(style) => {
             let name = find_entry(style, "S");
             let dash = (name == Some("/D"))
-                .then(|| find_entry(style, "D").and_then(numbers))
+                .then(|| find_entry(style, "D").and_then(parse_components))
                 .map(|dash| dash.unwrap_or_else(|| vec![3.0]));
             let width = find_entry(style, "W").and_then(parse_number);
             (width.unwrap_or(1.0), dash, name == Some("/U"))
@@ -426,30 +439,73 @@ fn name_positions<'a>(dict: &'a str, key: &'a str) -> impl Iterator<Item = usize
     })
 }
 
+/// Longest text, in characters, that is taken from a dictionary.
+const MAX_TEXT_CHARS: usize = 8000;
+
+/// Returns the text string of `key`, trimmed and without control characters.
+///
+/// Texts are UTF-16 or UTF-8 with a byte order mark, or in PDFDocEncoding. XeTeX writes characters
+/// that the document did not escape as UTF-8 without a mark, which is recognized too.
+pub(crate) fn text_value(entries: &Entries, key: &str) -> Option<String> {
+    let bytes = read_string_bytes(find_entry(entries, key)?)?;
+    let text = if let Some(utf16) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        decode_utf16(utf16, u16::from_be_bytes)
+    } else if let Some(utf16) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        decode_utf16(utf16, u16::from_le_bytes)
+    } else if let Some(utf8) = bytes.strip_prefix(b"\xEF\xBB\xBF") {
+        String::from_utf8_lossy(utf8).into_owned()
+    } else {
+        match std::str::from_utf8(&bytes) {
+            Ok(text) if !text.is_ascii() => text.to_owned(),
+            _ => bytes.iter().copied().map(pdf_doc_char).collect(),
+        }
+    };
+    let text = text.chars().map(|c| if c == '\n' { ' ' } else { c });
+    let text: String = text
+        .filter(|c| !c.is_control())
+        .take(MAX_TEXT_CHARS)
+        .collect();
+    Some(text.trim().to_owned())
+}
+
+fn decode_utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> String {
+    let units: Vec<u16> = bytes.as_chunks().0.iter().map(|&pair| unit(pair)).collect();
+    String::from_utf16_lossy(&units)
+}
+
+/// Character of a byte in PDFDocEncoding.
+fn pdf_doc_char(byte: u8) -> char {
+    const FROM_0X18: [char; 8] = ['˘', 'ˇ', 'ˆ', '˙', '˝', '˛', '˚', '˜'];
+    const FROM_0X80: [char; 33] = [
+        '•', '†', '‡', '…', '—', '–', 'ƒ', '⁄', '‹', '›', '−', '‰', '„', '“', '”', '‘', '’', '‚',
+        '™', 'ﬁ', 'ﬂ', 'Ł', 'Œ', 'Š', 'Ÿ', 'Ž', 'ı', 'ł', 'œ', 'š', 'ž', '\u{FFFD}', '€',
+    ];
+    match byte {
+        0x18..=0x1F => FROM_0X18[usize::from(byte - 0x18)],
+        0x80..=0xA0 => FROM_0X80[usize::from(byte - 0x80)],
+        _ => char::from(byte),
+    }
+}
+
 /// Reads the literal `(...)` or hexadecimal `<...>` PDF string at the start of `text`.
 fn read_string(text: &str) -> Option<String> {
-    let text = text.trim_start();
-    let bytes = if let Some(body) = text.strip_prefix('(') {
-        read_literal_string(body.as_bytes())?
-    } else {
-        let body = text.strip_prefix('<').filter(|b| !b.starts_with('<'))?;
-        read_hex_string(body.as_bytes())?
-    };
+    let bytes = read_string_bytes(text)?;
     Some(match bytes.strip_prefix(&[0xFE, 0xFF]) {
-        Some(utf16) => {
-            let units: Vec<u16> = utf16
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|pair| u16::from_be_bytes(*pair))
-                .collect();
-            String::from_utf16_lossy(&units)
-        }
+        Some(utf16) => decode_utf16(utf16, u16::from_be_bytes),
         None => String::from_utf8_lossy(&bytes).into_owned(),
     })
 }
 
-fn read_literal_string(body: &[u8]) -> Option<Vec<u8>> {
+fn read_string_bytes(text: &str) -> Option<Vec<u8>> {
+    let text = text.trim_start();
+    if let Some(body) = text.strip_prefix('(') {
+        return read_literal_string(body.as_bytes());
+    }
+    let body = text.strip_prefix('<').filter(|b| !b.starts_with('<'))?;
+    read_hex_string(body.as_bytes())
+}
+
+pub(crate) fn read_literal_string(body: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let mut depth = 1usize;
     let mut iter = body.iter().copied().peekable();
@@ -491,7 +547,7 @@ fn read_literal_string(body: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
-fn read_hex_string(body: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn read_hex_string(body: &[u8]) -> Option<Vec<u8>> {
     let end = body.iter().position(|&b| b == b'>')?;
     let mut digits: Vec<u8> = body[..end]
         .iter()

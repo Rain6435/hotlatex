@@ -10,6 +10,7 @@ use wasmtime::{Cache, CacheConfig, Config, Engine, Instance, Module, Store, Trap
 use crate::bundle::{BundleSource, TexTree};
 use crate::config::{ModuleCache, WasmTexConfig};
 use crate::error::WasmTexError;
+use crate::format::TexFormat;
 use crate::host::{self, HostState, Signal};
 
 /// Time between two looks at the limits while an engine runs.
@@ -26,6 +27,8 @@ pub(crate) struct Runtime {
     source: Arc<dyn BundleSource>,
     pub(crate) tree: Arc<TexTree>,
     xetex: Module,
+    /// Compiled for the first document that needs it; `None` if the bundle has no pdfTeX.
+    pdftex: OnceLock<Option<Module>>,
     /// Compiled for the first document that needs it.
     bibtex: OnceLock<Module>,
     ticker: Ticker,
@@ -64,6 +67,7 @@ impl Runtime {
             source: Arc::clone(&config.bundle),
             tree: Arc::new(tree?),
             xetex: xetex?,
+            pdftex: OnceLock::new(),
             bibtex: OnceLock::new(),
             ticker: Ticker::start(engine.clone())?,
             engine,
@@ -72,6 +76,20 @@ impl Runtime {
 
     pub(crate) fn xetex(&self) -> &Module {
         &self.xetex
+    }
+
+    /// Returns `None` if the bundle has no pdfTeX, or no format for it.
+    pub(crate) fn pdftex(&self) -> Result<Option<&Module>, WasmTexError> {
+        if let Some(module) = self.pdftex.get() {
+            return Ok(module.as_ref());
+        }
+        let has_format = self.tree.has_format(TexFormat::PdfTex)?;
+        let module = match compile(&self.engine, self.source.as_ref(), "pdftex") {
+            Ok(module) => has_format.then_some(module),
+            Err(WasmTexError::BundleFileMissing { .. }) => None,
+            Err(error) => return Err(error),
+        };
+        Ok(self.pdftex.get_or_init(|| module).as_ref())
     }
 
     pub(crate) fn bibtex(&self) -> Result<&Module, WasmTexError> {

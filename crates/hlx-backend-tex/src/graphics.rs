@@ -32,7 +32,6 @@ use crate::pdf_objects::{
     split_reference, write_entries,
 };
 use crate::specials::{dim_option, parse_transform_options, rgb_floats_to_color};
-use crate::unsupported;
 
 /// Maximum depth of the graphics-state, colour and coordinate stacks.
 pub(crate) const MAX_STACK_DEPTH: usize = 128;
@@ -189,9 +188,9 @@ pub(crate) struct PageGraphics {
     warnings: Vec<XdvWarning>,
     /// Messages of [`Self::warn_once`] so far.
     reported: BTreeSet<String>,
-    objects: PdfObjects,
+    pub(crate) objects: PdfObjects,
     /// Resources of the page or form.
-    pdf_resources: Entries,
+    pub(crate) pdf_resources: Entries,
     form: Option<Box<OpenForm>>,
 }
 
@@ -331,6 +330,11 @@ impl PageGraphics {
         if self.reported.insert(message.clone()) {
             self.warn(message);
         }
+    }
+
+    /// Scene position of the origin of PDF coordinates, inside the innermost open group.
+    pub(crate) fn user_origin(&self) -> Point {
+        self.state.origin
     }
 
     pub(crate) fn fill_color(&self) -> Color {
@@ -729,25 +733,6 @@ impl PageGraphics {
     ) -> Result<bool, SceneError> {
         match command {
             "obj" | "object" => self.objects.define(args),
-            "put" => {
-                if let Some((name, entries)) = self.objects.put(args) {
-                    if name == "resources" {
-                        merge_entries(&mut self.pdf_resources, entries);
-                    } else {
-                        for message in unsupported::put_into(&name, &entries) {
-                            self.warn_once(message);
-                        }
-                    }
-                }
-            }
-            // Another way to add to the catalog.
-            "docview" => {
-                for message in
-                    unsupported::put_into("catalog", &parse_entries(args).unwrap_or_default())
-                {
-                    self.warn_once(message);
-                }
-            }
             "stream" => self.objects.define_stream(args),
             "bxobj" | "beginxobj" => {
                 if let Some((name, options)) = split_reference(args) {
@@ -770,6 +755,22 @@ impl PageGraphics {
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    /// `pdf:put @name <<...>>`; returns the entries if they are for an object that the file has by
+    /// itself, such as `@catalog`.
+    pub(crate) fn put_object(&mut self, args: &str) -> Option<(String, Entries)> {
+        let (name, entries) = self.objects.put(args)?;
+        if name == "resources" {
+            merge_entries(&mut self.pdf_resources, entries);
+            return None;
+        }
+        Some((name, entries))
+    }
+
+    /// Reads a dictionary, given in place or by reference to an object.
+    pub(crate) fn dictionary(&self, value: &str) -> Option<Entries> {
+        self.objects.entries(value)
     }
 
     fn begin_form(&mut self, name: String, bounds: FormBox, cursor: Point) {
@@ -914,6 +915,34 @@ impl PageGraphics {
         SceneItem::new(id, dest_rect, SpanId::DETACHED, None, kind).map(Some)
     }
 
+    pub(crate) fn has_mask(&self) -> bool {
+        self.state.mask.is_some()
+    }
+
+    /// Operators that set the current soft mask in a picture with the current coordinates, and the
+    /// entry of the picture's resources for them.
+    pub(crate) fn mask_operators(&self) -> Option<(String, (String, String))> {
+        let mask = self.state.mask.as_ref()?;
+        let name = &mask.name;
+        let entry = self
+            .objects
+            .resource(&self.pdf_resources, "ExtGState", name)?;
+        let since = self.groups.get(mask.open_groups..).unwrap_or_default();
+        let inner = since.iter().fold(Transform2D::IDENTITY, |outer, group| {
+            outer.multiply(&group.transform)
+        });
+        let origin = self.state.origin;
+        let operators = format!(
+            "{} cm /{name} gs {} cm\n",
+            change_of_origin(inverse(inner)?, mask.origin, origin),
+            change_of_origin(inner, origin, mask.origin)
+        );
+        Some((
+            operators,
+            ("ExtGState".to_owned(), format!("<</{name} {entry}>>")),
+        ))
+    }
+
     /// Fills `commands` with a pattern or through a soft mask, which only PDF can describe.
     fn paint_as_picture(
         &mut self,
@@ -940,25 +969,13 @@ impl PageGraphics {
         // All masks of the document are in one table, of which the picture needs one entry.
         resources.retain(|(category, _)| category != "ExtGState");
         let mut content = String::new();
-        if let Some(mask) = &self.state.mask {
-            let name = &mask.name;
-            let entry = self
-                .objects
-                .resource(&self.pdf_resources, "ExtGState", name);
-            let since = self.groups.get(mask.open_groups..).unwrap_or_default();
-            let inner = since.iter().fold(Transform2D::IDENTITY, |outer, group| {
-                outer.multiply(&group.transform)
-            });
-            let (Some(entry), Some(outer)) = (entry, inverse(inner)) else {
+        if self.has_mask() {
+            let Some((operators, entry)) = self.mask_operators() else {
                 self.warn("dropped a path with an invalid soft mask".to_owned());
                 return Ok(());
             };
-            content = format!(
-                "{} cm /{name} gs {} cm\n",
-                change_of_origin(outer, mask.origin, origin),
-                change_of_origin(inner, origin, mask.origin)
-            );
-            resources.push(("ExtGState".to_owned(), format!("<</{name} {entry}>>")));
+            content = operators;
+            resources.push(entry);
         }
         match &self.state.fill_pattern {
             Some(pattern) => content.push_str(pattern),
@@ -985,7 +1002,13 @@ impl PageGraphics {
         if self.form.is_some() {
             self.add_form_resource("ExtGState", (name.to_owned(), value.clone()));
         }
-        let entries = self.objects.entries(&value).unwrap_or_default();
+        let Some(entries) = self.objects.entries(&value) else {
+            // TeX may write the object on a later page.
+            self.warn(format!(
+                "ignored the graphics state /{name}, which is not defined yet"
+            ));
+            return;
+        };
         let opacity = |key| {
             let value = parse_number(find_entry(&entries, key)?)?;
             Some(value.clamp(0.0, 1.0) as f32)
@@ -1080,7 +1103,8 @@ impl PageGraphics {
         Ok(())
     }
 
-    fn execute(
+    /// Runs one operator; `shift` is where its coordinates start from the current origin.
+    pub(crate) fn execute(
         &mut self,
         op: &str,
         operands: &[Operand],
@@ -1437,7 +1461,7 @@ fn change_of_origin(transform: Transform2D, from: Point, to: Point) -> String {
 }
 
 /// Writes `color` as an operator for fills or strokes.
-fn color_operator(color: Color, is_stroke: bool) -> String {
+pub(crate) fn color_operator(color: Color, is_stroke: bool) -> String {
     let (operands, operator) = match color {
         Color::Gray(level) => (vec![level], "g"),
         Color::Cmyk { c, m, y, k } => (vec![c, m, y, k], "k"),
