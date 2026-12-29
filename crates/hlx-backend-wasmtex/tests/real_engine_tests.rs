@@ -1495,3 +1495,155 @@ fn a_growing_heap_leaves_room_to_describe_pages() {
     assert_eq!(errors(&output), [""; 0]);
     assert_eq!(output.pages.len(), 3000);
 }
+
+fn has_latex() -> bool {
+    tex_dir().join("pdftex-latex.fmt.gz").exists()
+}
+
+/// What `find` says of all items, also of those in groups.
+fn find<T>(output: &CompileOutput, find: fn(&SceneKind) -> Option<T>) -> Vec<T> {
+    fn walk<T>(items: &[SceneItem], find: fn(&SceneKind) -> Option<T>, found: &mut Vec<T>) {
+        for item in items {
+            found.extend(find(&item.kind));
+            if let SceneKind::Group(group) = &item.kind {
+                walk(&group.children, find, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for page in &output.pages {
+        walk(&page.items, find, &mut found);
+    }
+    found
+}
+
+fn count(output: &CompileOutput, wanted: fn(&SceneKind) -> Option<()>) -> usize {
+    find(output, wanted).len()
+}
+
+fn text_in_groups(output: &CompileOutput) -> String {
+    let runs = find(output, |kind| match kind {
+        SceneKind::GlyphRun(run) => Some(run.unicode_text().to_owned()),
+        _ => None,
+    });
+    runs.concat()
+}
+
+const PICTURES: &str = "\\documentclass{article}\n\\usepackage{pstricks,pst-node}\n\
+    \\usepackage[dvips,colorlinks]{hyperref}\n\\begin{document}\n\
+    \\section{One}\nBefore \\ref{two}\n\n\
+    \\begin{pspicture}(4,2)\n\\psframe[fillstyle=solid,fillcolor=yellow](0,0)(4,2)\n\
+    \\rput{30}(2,1){\\rnode{a}{Turned}}\\rput(3.5,0.5){\\rnode{b}{End}}\\ncline{->}{a}{b}\n\
+    \\end{pspicture}\n\\newpage\n\\section{Two}\\label{two}\nLast page\n\\end{document}\n";
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn pstricks_draws_around_the_text() {
+    if !has_latex() {
+        return;
+    }
+    let mut document = Document::text(PICTURES);
+    let output = document.converge();
+    assert_eq!(messages(&output), "");
+    assert_eq!(output.pages.len(), 2);
+    let text = text_in_groups(&output);
+    assert!(text.contains("Turned"), "{text}");
+    assert!(all_text(&output).contains("Last"));
+    let turned = |kind: &SceneKind| {
+        matches!(kind, SceneKind::Group(g) if g.transform.b().abs() > 0.4).then_some(())
+    };
+    assert!(
+        count(&output, turned) > 0,
+        "nothing is turned by 30 degrees"
+    );
+    let shapes = |kind: &SceneKind| matches!(kind, SceneKind::Path(_)).then_some(());
+    assert!(count(&output, shapes) > 3, "no frame and no arrow");
+    let links = |kind: &SceneKind| matches!(kind, SceneKind::LinkAnnotation(_)).then_some(());
+    assert_eq!(count(&output, links), 1);
+    let titles = output.properties.outline.iter();
+    assert_eq!(
+        titles.map(|b| b.title.as_str()).collect::<Vec<_>>(),
+        ["One", "Two"]
+    );
+
+    document.replace("main.tex", "Turned", "Changed");
+    let output = document.assert_like_new("text in a picture");
+    assert!(text_in_groups(&output).contains("Changed"));
+    document.replace("main.tex", "yellow", "green");
+    document.assert_like_new("colour of a picture");
+    document.replace("main.tex", "Last", "The last");
+    document.assert_like_new("text behind a picture");
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn latex_reads_figures_that_it_has_written() {
+    if !has_latex() {
+        return;
+    }
+    let source = "% !TeX program = latex\n\\begin{filecontents}[noheader]{own.eps}\n\
+        %!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 50 50\n0 0 50 50 rectfill\n\
+        \\end{filecontents}\n\\documentclass{article}\n\\usepackage{graphicx}\n\
+        \\begin{document}\n\\ifnum\\pdfoutput=0 DVI\\fi\n\
+        \\includegraphics{own.eps}\n\\end{document}\n";
+    let output = Document::text(source).converge();
+    assert_eq!(messages(&output), "");
+    assert!(all_text(&output).contains("DVI"));
+    let images = |kind: &SceneKind| matches!(kind, SceneKind::Image(_)).then_some(());
+    assert_eq!(count(&output, images), 1);
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn documents_choose_dvi_in_several_ways() {
+    if !has_latex() {
+        return;
+    }
+    let body =
+        "\\documentclass{article}\n\\begin{document}\nout\\the\\pdfoutput.\n\\end{document}\n";
+    let setup = ("setup.tex".to_owned(), b"\\pdfoutput=0\n".to_vec());
+    for (start, expected) in [
+        ("\\pdfoutput=0\n", "out0."),
+        (
+            "\\ifx\\pdfoutput\\undefined\\else\\pdfoutput=0\\fi\n",
+            "out0.",
+        ),
+        ("\\input{setup}\n", "out0."),
+        ("% \\pdfoutput=0\n", "out1."),
+        (
+            "% !TeX program = latex\n\\csname pdfoutput\\endcsname=1\n",
+            "out1.",
+        ),
+    ] {
+        let main = format!("{start}{body}").into_bytes();
+        let files = vec![("main.tex".to_owned(), main), setup.clone()];
+        let output = Document::new(files, config()).converge();
+        assert_eq!(messages(&output), "", "{start}");
+        assert!(all_text(&output).starts_with(expected), "{start}");
+    }
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn figures_left_by_pdflatex_do_not_change_the_format() {
+    if !has_latex() {
+        return;
+    }
+    let figure = "%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 50 50\n0 0 50 50 rectfill\n";
+    let source = "\\documentclass{article}\n\\usepackage{graphicx,pstricks}\n\
+        \\special{header=own.pro}\n\\begin{document}\n\
+        \\includegraphics{a}\\psframe*(0,0)(1,1)\\special{ps:own}\n\\end{document}\n";
+    let header = "/own { 1 0 0 setrgbcolor 0 0 600 600 rectfill } def\n";
+    let files = vec![
+        ("main.tex".to_owned(), source.as_bytes().to_vec()),
+        ("a.eps".to_owned(), figure.as_bytes().to_vec()),
+        ("a-eps-converted-to.pdf".to_owned(), b"%PDF-1.4\n".to_vec()),
+        ("own.pro".to_owned(), header.as_bytes().to_vec()),
+    ];
+    let mut document = Document::new(files, config());
+    assert_eq!(messages(&document.converge()), "");
+    let before = hashes(&document.converge());
+    document.replace("own.pro", "1 0 0", "0 0 1");
+    let after = document.assert_like_new("header");
+    assert_ne!(before, hashes(&after));
+}

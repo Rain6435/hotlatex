@@ -3,7 +3,9 @@
 These scripts compile pdfTeX to WebAssembly, for documents that XeTeX only imitates: `microtype` with
 stretched fonts, pdfTeX's own commands, and packages that choose their driver by the engine. The
 engine makes its own PDF file, from which `hlx compile --backend wasmtex` and the web app read the pages.
-See [T26](../../docs/tasks/T26-pdftex.md) and [T29](../../docs/tasks/T29-pdftex-in-the-web-page.md).
+Documents for `latex` and dvips use it too, with pages in DVI.
+See [T26](../../docs/tasks/T26-pdftex.md), [T29](../../docs/tasks/T29-pdftex-in-the-web-page.md) and
+[T34](../../docs/tasks/T34-latex-dvips.md).
 
 ## Build
 
@@ -18,7 +20,7 @@ apt-get install dpkg-dev g++ bison libpng-dev zlib1g-dev texlive-latex-base
 site=/tmp/xetex-wasm/site
 OUT=$site ./build-engine.sh                  # pdftex.wasm and pdftex-exnref.wasm
 (cd ../../web && npm ci)                     # run.ts uses modules of the web app
-node run.ts format $site                     # pdftex-pdflatex.fmt.gz and pdftex-plain.fmt.gz
+node run.ts format $site                     # pdftex-pdflatex, pdftex-latex and pdftex-plain.fmt.gz
 node run.ts compile $site main.tex output/   # all passes, with BibTeX
 ../xetex-wasm/pack-source.sh $site           # source/, needed if you host the engines
 ```
@@ -30,7 +32,8 @@ Make the format again after each change of the engine or of TeX Live. With `SOUR
 `run.ts` sets a document at that time, which helps to compare its PDF with one from TeX Live.
 
 `hlx --tex-dir $site` uses pdfTeX once `pdftex-exnref.wasm` and `pdftex-pdflatex.fmt.gz` are in the
-directory, and XeTeX for documents that need it. The web app does so with `pdftex.wasm`. Plain TeX and AMS-TeX need `pdftex-plain.fmt.gz`. Remove them to go back to XeTeX for all.
+directory, and XeTeX for documents that need it. The web app does so with `pdftex.wasm`. Plain TeX and AMS-TeX need `pdftex-plain.fmt.gz`. Documents for dvips need `pdftex-latex.fmt.gz`
+and the headers of dvips, which `../xetex-wasm/pack.py` packs. Remove them to go back to XeTeX for all.
 
 ## How it works
 
@@ -42,8 +45,8 @@ directory, and XeTeX for documents that need it. The web app does so with `pdfte
   names of link targets, and the resources that `pgf` shares.
 - pdfTeX fills in the length of each PDF stream after it has written the stream, so its host has to
   support writes at an earlier position. This never happens across a safe point.
-- `texmf.cnf` differs from the one for XeTeX in the search path, and `pdflatex.ini` and
-  `plain.ini` are those of TeX Live.
+- `texmf.cnf` differs from the one for XeTeX in the search path, and `pdflatex.ini`,
+  `latex.ini` and `plain.ini` are those of TeX Live.
 
 ## Limits
 

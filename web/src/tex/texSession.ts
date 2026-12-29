@@ -65,7 +65,7 @@ export interface TexModules {
 
 /** Page that TeX finished, as the bytes that it added to its output files. */
 export interface ShippedPage {
-  /** PDF, or XDV of XeTeX. */
+  /** PDF, or DVI for dvips, or XDV of XeTeX. */
   output: Uint8Array;
   /** What `hlx_page_info` says about a page in PDF; see `tools/pdftex-wasm`. */
   info: string | null;
@@ -286,6 +286,11 @@ export class TexSession {
           program: ['/texmf/bin/pdftex', '-progname=pdflatex', shell],
           variables: [PAGES_VARIABLE, LATEX_INPUTS],
         };
+      case 'pdftex-latex':
+        return {
+          program: ['/texmf/bin/pdftex', '-progname=latex', shell],
+          variables: [PAGES_VARIABLE, LATEX_INPUTS],
+        };
       case 'luahbtex-lualatex':
         return {
           program: ['/texmf/bin/luahbtex', '-progname=lualatex', shell],
@@ -327,18 +332,26 @@ export class TexSession {
     return name.replace(/\.[^.]*$/, '');
   }
 
+  /** A file of the project or from TeX, by its path in the project. */
+  outputFile(path: string): Uint8Array | null {
+    return this.#work.get(`${WORK}/${path}`) ?? null;
+  }
+
   #outputPath(extension: string): string {
     return `${WORK}/${this.#jobName}.${extension}`;
   }
 
-  /** Whether the engine writes PDF, and not XDV. */
+  /** Whether the engine writes PDF, and not DVI or XDV. */
   get #isPdf(): boolean {
-    return engineOf(this.#format) !== 'xetex';
+    return engineOf(this.#format) !== 'xetex' && this.#format !== 'pdftex-latex';
   }
 
   /** Path of the file with the pages. */
   get #pagesPath(): string {
-    return this.#outputPath(this.#isPdf ? 'pdf' : 'xdv');
+    if (this.#isPdf) {
+      return this.#outputPath('pdf');
+    }
+    return this.#outputPath(this.#format === 'pdftex-latex' ? 'dvi' : 'xdv');
   }
 
   /** Returns the output since the last page, including what TeX has not written yet. */
@@ -425,8 +438,9 @@ export class TexSession {
   #finishPass(): StepResult {
     const engine = this.#engine!;
     this.#passes += 1;
+    let hasNewFigures = false;
     for (const [path, { file }] of engine.files.outputs) {
-      if (/\.(log|xdv|synctex(\(busy\))?)$/.test(path) || path === this.#pagesPath) {
+      if (/\.(log|xdv|dvi|synctex(\(busy\))?)$/.test(path) || path === this.#pagesPath) {
         continue;
       }
       // The next pass reads the fonts that LuaTeX prepared, too.
@@ -438,6 +452,9 @@ export class TexSession {
       // Unchanged files keep their identity, by which `#isCurrent` compares them.
       if (!previous || !sameBytes(previous, bytes)) {
         this.#work.set(path, bytes.slice());
+        // The pages that show it are drawn already. Specials for dvips also name headers and plots.
+        const isForDvips = this.#format === 'pdftex-latex' && !engine.files.reads.has(path);
+        hasNewFigures ||= isForDvips || /\.e?ps$/i.test(path);
       }
     }
     const biberWarnings = this.#biber.update(engine.files);
@@ -460,7 +477,8 @@ export class TexSession {
     }
     this.#sink.finished({ log, end, reads: engine.files.reads, files: this.#work });
     // Another pass is due if a file that this one read has changed, such as the `.aux` file.
-    if (this.#passes < MAX_PASSES && !this.#isCurrent(engine.files)) {
+    const isCurrent = !hasNewFigures && this.#isCurrent(engine.files);
+    if (this.#passes < MAX_PASSES && !isCurrent) {
       this.#rewind(() => true);
       return 'running';
     }

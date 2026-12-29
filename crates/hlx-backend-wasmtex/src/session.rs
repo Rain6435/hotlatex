@@ -14,8 +14,11 @@ use crate::bibliography;
 use crate::checkpoint::{self, PageFormat, Pass};
 use crate::config::WasmTexConfig;
 use crate::error::WasmTexError;
-use crate::figures::{Figures, converted_name};
-use crate::format::{TexFormat, asks_for_lualatex, asks_for_xelatex};
+use crate::figures::{Figures, converted_name, original_of};
+use crate::format::{
+    TexFormat, asks_for_dvips, asks_for_hypertex, asks_for_lualatex, asks_for_xelatex,
+    has_figures_for_pdf, has_other_output,
+};
 use crate::host::{Cache, HostState, ReadRecord, is_source};
 use crate::project::{Change, Project, SharedProject, WORK, lock};
 use crate::runtime::{self, Outcome, Runtime};
@@ -106,6 +109,8 @@ pub(crate) struct Session {
     passes: u32,
     /// Whether the cross-references of the last pass were up to date.
     settled: bool,
+    /// Whether the last pass wrote PostScript figures.
+    has_new_figures: bool,
     last_edit: Option<Change>,
     bibtex_run: Option<BibtexRun>,
     biber_run: Option<BiberRun>,
@@ -150,6 +155,7 @@ impl Session {
             state: State::Start,
             passes: 0,
             settled: false,
+            has_new_figures: false,
             last_edit: None,
             bibtex_run: None,
             biber_run: None,
@@ -200,9 +206,13 @@ impl Session {
         // Specials name figures that TeX itself never opens, so no checkpoint depends on them.
         let is_figure_new = self.store.as_ref().is_some_and(|store| {
             let reads = &store.data().files.reads;
-            let mut figures = touched.iter().filter(|path| is_postscript(path));
-            matches!(self.format, TexFormat::PdfLatex | TexFormat::XeLatex)
-                && figures.any(|path| !reads.contains_key(path))
+            let mut others = touched.iter().filter(|path| !reads.contains_key(*path));
+            match self.format {
+                TexFormat::PdfLatex | TexFormat::XeLatex => others.any(|path| is_postscript(path)),
+                // They also name headers and plots.
+                TexFormat::Latex => others.any(|path| !is_source(path)),
+                TexFormat::PdfTex | TexFormat::LuaLatex | TexFormat::Plain => false,
+            }
         });
         if changes.is_empty() && !is_figure_new {
             return Ok(());
@@ -285,14 +295,14 @@ impl Session {
             self.stream.rewind(0);
             let is_lua = self.format == TexFormat::LuaLatex;
             let other_engine = match self.format {
-                TexFormat::PdfTex | TexFormat::Plain => self.runtime.pdftex()?,
+                TexFormat::PdfTex | TexFormat::Latex | TexFormat::Plain => self.runtime.pdftex()?,
                 TexFormat::LuaLatex => self.runtime.luahbtex()?,
                 TexFormat::PdfLatex | TexFormat::XeLatex => None,
             };
-            let output = if other_engine.is_some() {
-                PageFormat::Pdf
-            } else {
-                PageFormat::Xdv
+            let output = match other_engine {
+                Some(_) if self.format == TexFormat::Latex => PageFormat::Dvi,
+                Some(_) => PageFormat::Pdf,
+                None => PageFormat::Xdv,
             };
             let edit = self.last_edit.clone();
             let is_plain = self.format == TexFormat::Plain;
@@ -302,6 +312,7 @@ impl Session {
                 PageFormat::Pdf if is_lua => ["/texmf/bin/luahbtex", "-progname=lualatex"],
                 PageFormat::Pdf if is_plain => ["/texmf/bin/pdftex", "-progname=pdftex"],
                 PageFormat::Pdf => ["/texmf/bin/pdftex", "-progname=pdflatex"],
+                PageFormat::Dvi => ["/texmf/bin/pdftex", "-progname=latex"],
                 PageFormat::Xdv => ["/texmf/bin/xetex", "-progname=xelatex"],
             };
             let mut arguments = vec![
@@ -314,7 +325,7 @@ impl Session {
             arguments.push(match output {
                 // LaTeX only looks for converted figures if it could convert them itself. No
                 // command is allowed, and there is none to run.
-                PageFormat::Pdf => "-shell-restricted".to_owned(),
+                PageFormat::Pdf | PageFormat::Dvi => "-shell-restricted".to_owned(),
                 PageFormat::Xdv => "-no-pdf".to_owned(),
             });
             arguments.extend([format!("-jobname={}", self.job_name), main]);
@@ -323,7 +334,7 @@ impl Session {
                 state.cache = Arc::clone(&self.font_cache);
                 // The first value of a variable counts.
                 state.environment = LUATEX_ENVIRONMENT.map(str::to_owned).to_vec();
-            } else if output == PageFormat::Pdf {
+            } else if output != PageFormat::Xdv {
                 state
                     .environment
                     .extend(PDFTEX_ENVIRONMENT.map(str::to_owned));
@@ -383,7 +394,22 @@ impl Session {
         } else if self.format != TexFormat::XeLatex && asks_for_xelatex(&log) {
             Some(TexFormat::XeLatex)
         } else if self.format == TexFormat::PdfTex && self.is_for_dvips(&log)? {
+            // XeTeX draws figures for both.
+            Some(match self.runtime.has_latex()? {
+                true if !asks_for_hypertex(&log) && !self.has_figures_for_pdf()? => {
+                    TexFormat::Latex
+                }
+                _ => TexFormat::PdfLatex,
+            })
+        } else if self.format == TexFormat::Latex
+            && (has_figures_for_pdf(&log) || self.has_figures_for_pdf()?)
+        {
             Some(TexFormat::PdfLatex)
+        } else if self.asked_format.is_none() && has_other_output(&log, self.format) {
+            match self.format {
+                TexFormat::Latex => Some(TexFormat::PdfTex),
+                _ => self.runtime.has_latex()?.then_some(TexFormat::Latex),
+            }
         } else {
             None
         };
@@ -416,11 +442,17 @@ impl Session {
             let mut project = lock(&self.project);
             for (path, bytes) in outputs {
                 written.push(path.to_owned());
-                let is_result = [".log", ".xdv", ".synctex", ".synctex(busy)"]
+                let is_result = [".log", ".xdv", ".dvi", ".synctex", ".synctex(busy)"]
                     .iter()
                     .any(|extension| path.ends_with(extension))
                     || path == self.output_name("pdf");
                 if !is_result {
+                    // The pages that show it are drawn already. Specials for dvips also name
+                    // headers and plots.
+                    let is_for_dvips = self.format == TexFormat::Latex
+                        && !store.data().files.reads.contains_key(path);
+                    self.has_new_figures |= (is_postscript(path) || is_for_dvips)
+                        && project.read(path)?.as_deref() != Some(bytes);
                     project.write(path, bytes);
                 }
             }
@@ -459,7 +491,7 @@ impl Session {
         }
         self.stream.finish(log);
         // Another pass is due if a file that this one read has changed, such as the `.aux` file.
-        self.settled = self.is_current()?;
+        self.settled = !std::mem::take(&mut self.has_new_figures) && self.is_current()?;
         self.state = if self.settled || self.passes >= MAX_PASSES {
             State::Idle
         } else {
@@ -571,14 +603,35 @@ impl Session {
         Ok(())
     }
 
+    /// Whether the last run wanted figures that the project has for pdfTeX only.
+    fn has_figures_for_pdf(&self) -> Result<bool, WasmTexError> {
+        const FOR_PDF: [&str; 4] = ["pdf", "png", "jpg", "jpeg"];
+        let project = lock(&self.project);
+        let reads = self.store.iter();
+        for (path, record) in reads.flat_map(|store| &store.data().files.reads) {
+            let Some((stem, extension)) = path.rsplit_once('.') else {
+                continue;
+            };
+            if original_of(path).is_some_and(|original| project.has_file(&original)) {
+                continue;
+            }
+            let has = |extension: &&str| project.has_file(&format!("{stem}.{extension}"));
+            // LaTeX for dvips tries `.eps` last.
+            let is_wanted = match record.contents {
+                Some(_) => FOR_PDF.contains(&extension),
+                None => extension == "eps",
+            };
+            if is_wanted && FOR_PDF.iter().any(has) && !["eps", "ps"].iter().any(has) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Whether the last run looked for figures that only `dvips` draws, and pdfTeX does not, or told
     /// LaTeX that another program follows it.
     fn is_for_dvips(&self, log: &str) -> Result<bool, WasmTexError> {
-        const WRONG_DRIVER: [&str; 2] = [
-            "hyperref Error: Wrong DVI mode driver option",
-            "LaTeX Error: Backend request inconsistent with engine",
-        ];
-        if WRONG_DRIVER.iter().any(|message| log.contains(message)) {
+        if asks_for_dvips(log) {
             return Ok(true);
         }
         let leaves_out_specials = log.contains("Non-PDF special ignored");
@@ -603,8 +656,8 @@ impl Session {
             let has_special = leaves_out_specials
                 && is_source(path)
                 && record.contents.as_deref().is_some_and(|source| {
-                    let mut words = source.windows(8);
-                    words.any(|word| word == b"{PSfile=" || word == b"{psfile=")
+                    let has = |word: &[u8]| source.windows(word.len()).any(|part| part == word);
+                    DVIPS_SPECIALS.iter().any(|word| has(word.as_bytes()))
                 });
             if is_lost || has_other || has_special {
                 return Ok(true);
@@ -625,6 +678,10 @@ impl Session {
             // Bundles without plain TeX say what is wrong in the words of LaTeX.
             TexFormat::Plain | TexFormat::PdfLatex if has_pdftex => TexFormat::PdfTex,
             TexFormat::Plain => TexFormat::PdfLatex,
+            TexFormat::Latex if !self.runtime.has_latex()? => match has_pdftex {
+                true => TexFormat::PdfTex,
+                false => TexFormat::PdfLatex,
+            },
             // XeLaTeX can do most of what documents want from LuaLaTeX.
             TexFormat::LuaLatex if self.runtime.luahbtex()?.is_none() => TexFormat::XeLatex,
             format => format,
@@ -632,9 +689,7 @@ impl Session {
     }
 
     fn main_source(&self) -> Result<Arc<[u8]>, WasmTexError> {
-        let mut project = lock(&self.project);
-        let main = project.main().to_owned();
-        Ok(project.read(&main)?.unwrap_or_default())
+        Ok(lock(&self.project).main_source()?.unwrap_or_default())
     }
 
     /// Starts the document again, perhaps with another format, without what earlier runs
@@ -988,6 +1043,17 @@ const ENDINGS: [&str; 4] = [
     "No pages of output",
     "Emergency stop",
     "Fatal error",
+];
+
+/// How specials begin that only dvips takes.
+const DVIPS_SPECIALS: [&str; 7] = [
+    "{PSfile=",
+    "{psfile=",
+    "\\special{ps:",
+    "\\special{\"",
+    "\\special{!",
+    "\\special{em:",
+    "\\special{pn",
 ];
 
 fn is_postscript(path: &str) -> bool {

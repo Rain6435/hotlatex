@@ -71,6 +71,8 @@ struct Functions {
 pub(crate) enum PageFormat {
     /// XeTeX's variant of DVI.
     Xdv,
+    /// DVI for dvips, from pdfTeX.
+    Dvi,
     Pdf,
 }
 
@@ -78,6 +80,7 @@ impl PageFormat {
     const fn extension(self) -> &'static str {
         match self {
             Self::Xdv => "xdv",
+            Self::Dvi => "dvi",
             Self::Pdf => "pdf",
         }
     }
@@ -230,7 +233,7 @@ pub(crate) fn connect(store: &mut Store<HostState>, instance: &Instance) -> Resu
         };
     }
     let page_info = match pass(store.data_mut())?.format {
-        PageFormat::Xdv => None,
+        PageFormat::Xdv | PageFormat::Dvi => None,
         PageFormat::Pdf => Some(function!("hlx_page_info")),
     };
     let functions = Functions {

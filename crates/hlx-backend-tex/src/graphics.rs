@@ -174,6 +174,7 @@ struct ActiveLink {
 #[derive(Debug, Clone)]
 pub(crate) struct PageGraphics {
     page_index: u32,
+    page_width: f64,
     page_height: f64,
     state: GraphicsState,
     saved: Vec<SavedState>,
@@ -192,6 +193,8 @@ pub(crate) struct PageGraphics {
     pending_clip: Option<FillRule>,
     link: Option<ActiveLink>,
     next_item_seq: u64,
+    /// Colour of the page itself, unless it is white.
+    background: Option<Color>,
     warnings: Vec<XdvWarning>,
     /// Messages of [`Self::warn_once`] so far.
     reported: BTreeSet<String>,
@@ -219,6 +222,7 @@ impl PageGraphics {
         let origin = Point::ZERO;
         Self {
             page_index: 0,
+            page_width: 0.0,
             page_height: 0.0,
             state: GraphicsState::new(origin),
             saved: Vec::new(),
@@ -236,6 +240,7 @@ impl PageGraphics {
             pending_clip: None,
             link: None,
             next_item_seq: 1,
+            background: None,
             warnings: Vec::new(),
             reported: BTreeSet::new(),
             objects: PdfObjects::default(),
@@ -252,6 +257,7 @@ impl PageGraphics {
         let colors = std::mem::take(&mut self.colors);
         let objects = std::mem::take(&mut self.objects);
         let reported = std::mem::take(&mut self.reported);
+        let background = self.background;
         // Unlike PDF, `xdvipdfmx` applies `pdf:put @resources` to all pages that follow.
         let pdf_resources = std::mem::take(&mut self.pdf_resources);
         let origin = Point {
@@ -260,6 +266,7 @@ impl PageGraphics {
         };
         *self = Self {
             page_index,
+            page_width: size.width,
             page_height: size.height,
             state: GraphicsState::new(origin),
             colors,
@@ -267,6 +274,7 @@ impl PageGraphics {
             next_item_seq,
             warnings,
             reported,
+            background,
             objects,
             pdf_resources,
             ..Self::new()
@@ -277,6 +285,7 @@ impl PageGraphics {
     /// Re-anchors the bottom-left page origin after a mid-page `pdf:pagesize`.
     pub(crate) fn set_page_size(&mut self, size: Size) {
         let dy = size.height - self.page_height;
+        self.page_width = size.width;
         self.page_height = size.height;
         self.state.origin.y += dy;
         for saved in &mut self.saved {
@@ -297,7 +306,37 @@ impl PageGraphics {
             self.warn("closed a form at the end of the page".to_owned());
             self.end_form("");
         }
-        self.close_all()
+        let mut items = self.close_all();
+        if let Some(background) = self.background.and_then(|color| self.whole_page(color)) {
+            items.insert(0, background);
+        }
+        items
+    }
+
+    /// Sets the colour of this page and those that follow.
+    pub(crate) fn set_background(&mut self, color: Color) {
+        self.background = Some(color).filter(|color| *color != Color::WHITE);
+    }
+
+    fn whole_page(&mut self, color: Color) -> Option<SceneItem> {
+        let area = Rect::new(0.0, 0.0, self.page_width, self.page_height).ok()?;
+        let corner = |x: f64, y: f64| Point { x, y };
+        let path = PathItem {
+            commands: vec![
+                PathCmd::MoveTo(corner(0.0, 0.0)),
+                PathCmd::LineTo(corner(area.max_x(), 0.0)),
+                PathCmd::LineTo(corner(area.max_x(), area.max_y())),
+                PathCmd::LineTo(corner(0.0, area.max_y())),
+                PathCmd::Close,
+            ],
+            fill: Some(FillStyle {
+                color,
+                rule: FillRule::NonZero,
+            }),
+            stroke: None,
+        };
+        let id = self.alloc_item_id();
+        SceneItem::new(id, area, SpanId::DETACHED, None, SceneKind::Path(path)).ok()
     }
 
     fn close_all(&mut self) -> Vec<SceneItem> {

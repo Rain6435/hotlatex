@@ -31,6 +31,8 @@ pub(crate) fn product(first: Matrix, then: Matrix) -> Matrix {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct FigureSpecial {
     pub(crate) path: String,
+    /// The rest of the special.
+    pub(crate) options: String,
     offset: [f64; 2],
     /// In percent.
     scale: [Option<f64>; 2],
@@ -69,6 +71,7 @@ impl FigureSpecial {
         }
         let mut figure = Self {
             path: path.to_owned(),
+            options: rest.to_owned(),
             ..Self::default()
         };
         let rest = rest.replace('=', " = ");
@@ -98,7 +101,8 @@ impl FigureSpecial {
     }
 
     /// Places a figure with the bounding box `found`.
-    pub(crate) fn place(&self, found: [f64; 4]) -> Placement {
+    /// Only specials from LaTeX for XeTeX may be `for_xetex`.
+    pub(crate) fn place(&self, found: [f64; 4], for_xetex: bool) -> Placement {
         let [left, bottom, right, top] = found;
         let whole = [0.0, 0.0, right - left, top - bottom];
         let given = self.area.map(|side| side.unwrap_or(0.0));
@@ -110,7 +114,7 @@ impl FigureSpecial {
             && given[2] <= whole[2] + 1.0
             && given[3] <= whole[3] + 1.0;
         let has_area = self.area[2].is_some() && self.area[3].is_some();
-        let is_relative = has_area && inside && !near(given, found);
+        let is_relative = for_xetex && has_area && inside && !near(given, found);
         let origin = if is_relative {
             [0.0, 0.0]
         } else {
@@ -255,7 +259,7 @@ mod tests {
     /// Where a point of the figure, in its own coordinates, ends up around the current point.
     fn place(special: &str, area: [f64; 4], (x, y): (f64, f64)) -> (f64, f64) {
         let figure = FigureSpecial::parse(special).unwrap();
-        let [a, b, c, d, e, f] = figure.place(area).matrix;
+        let [a, b, c, d, e, f] = figure.place(area, true).matrix;
         let (x, y) = (x - area[0], y - area[1]);
         let round = |value: f64| (value * 1000.0).round() / 1000.0;
         (round(a * x + c * y + e), round(b * x + d * y + f))
@@ -284,7 +288,12 @@ mod tests {
 
     #[test]
     fn a_clip_is_only_kept_where_it_cuts() {
-        let clip = |special: &str| FigureSpecial::parse(special).unwrap().place(AREA).clip;
+        let clip = |special: &str| {
+            FigureSpecial::parse(special)
+                .unwrap()
+                .place(AREA, true)
+                .clip
+        };
         assert_eq!(
             clip("PSfile=a.eps llx=50 lly=100 urx=250 ury=200 clip"),
             None

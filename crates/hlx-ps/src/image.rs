@@ -334,7 +334,7 @@ impl Interpreter<'_> {
 
     fn draw_mask(&mut self, image: &Image) -> Res {
         if let Some((matrix, stream)) = self.mask_stream(image)?
-            && self.is_muted == 0
+            && self.can_draw()
         {
             self.output.image(&self.state, stream, matrix)?;
         }
@@ -487,7 +487,7 @@ impl Interpreter<'_> {
             }
             jpeg @ Data::Jpeg(_) => (jpeg, 8, name),
         };
-        if self.is_muted > 0 {
+        if !self.can_draw() {
             return Ok(());
         }
         let mut dictionary = format!(

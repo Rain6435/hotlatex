@@ -1,0 +1,14 @@
+\documentclass{article}
+\usepackage{pstricks,pst-text,pst-grad}
+\DeclareFixedFont{\bigrm}{T1}{ptm}{b}{n}{1.5cm}
+\begin{document}
+\begin{pspicture}(8,4)
+\pstextpath[c]{\psarcn[linestyle=none](4,0){3}{180}{0}}{Text that goes along a path in an arc}
+\end{pspicture}
+
+\pscharpath[fillstyle=gradient,gradbegin=yellow,gradend=red,linecolor=blue]{\bigrm Path}
+
+\begin{pscharclip}[linecolor=red]{\bigrm Clip}
+\rput[bl](0,0){\psframe*[linecolor=green](0,0)(2,0.5)}
+\end{pscharclip}
+\end{document}

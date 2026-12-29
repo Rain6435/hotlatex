@@ -338,3 +338,115 @@ fn exit_leaves_strings_and_handlers_do_not_hide_errors() {
     passes("1 { (exit) cvx exec } loop 1 same");
     passes("errordict /execstackoverflow { 1 } put /a { a 1 } def { a } stopped true same clear");
 }
+
+/// Runs the program of a page. `T` stands for text that the caller draws.
+fn run(program: &str) -> crate::Page {
+    crate::run_page(program.as_bytes(), [200.0, 100.0], &NoFonts)
+}
+
+fn operators(layer: &crate::Layer) -> &str {
+    match layer {
+        crate::Layer::Operators(operators) => operators,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn text_stands_between_what_a_page_draws() {
+    let page = run(
+        "1 0 0 setrgbcolor 0 0 9 9 rectfill gsave 30 40 translate 2 1 scale \
+                    0 0 5 5 rectclip 0 hlx@content grestore 0 0 7 7 rectfill",
+    );
+    assert_eq!(page.warnings, [""; 0]);
+    let [below, content, above] = page.layers.as_slice() else {
+        panic!("{:?}", page.layers);
+    };
+    assert!(operators(below).contains("1 0 0 rg"));
+    assert!(operators(above).contains("1 0 0 rg"));
+    let crate::Layer::Content {
+        number: 0,
+        matrix,
+        paint,
+        clips,
+    } = content
+    else {
+        panic!("{content:?}");
+    };
+    assert_eq!(*matrix, [2.0, 0.0, 0.0, 1.0, 30.0, 40.0]);
+    assert!(paint.contains("1 0 0 rg"), "{paint}");
+    assert!(clips.contains("W n"), "{clips}");
+}
+
+#[test]
+fn nothing_is_drawn_without_a_device_or_a_place() {
+    let page = run("gsave nulldevice 0 0 9 9 rectfill 0 hlx@content grestore \
+                    gsave newpath 0 -9 moveto clip newpath 0 0 9 9 rectfill 1 hlx@content \
+                    initclip 2 hlx@content grestore");
+    assert_eq!(page.warnings, [""; 0]);
+    let [crate::Layer::Content { number: 2, .. }] = page.layers.as_slice() else {
+        panic!("{:?}", page.layers);
+    };
+}
+
+#[test]
+fn a_page_goes_on_behind_an_error() {
+    let end = String::from_utf8_lossy(crate::PART_END);
+    let page = run(&format!(
+        "0 hlx@content nothing 1 hlx@content{end}2 hlx@content"
+    ));
+    assert_eq!(page.warnings.len(), 1);
+    assert_eq!(page.layers.len(), 2, "{:?}", page.layers);
+}
+
+#[test]
+fn an_endless_page_is_cut() {
+    let page = run("0 hlx@content { } loop 1 hlx@content");
+    assert!(page.is_cut);
+    assert_eq!(page.layers.len(), 1);
+    assert!(!run("quit").is_cut);
+}
+
+#[test]
+fn code_that_redefines_show_gets_the_text() {
+    let usual = "{(a) show} 0 hlx@text";
+    assert_eq!(run(usual).layers.len(), 1);
+    assert!(matches!(run(usual).layers[0], crate::Layer::Content { .. }));
+    let page = run(&format!(
+        "/show {{ length 0 0 3 2 roll 9 rectfill }} def {usual}"
+    ));
+    assert_eq!(page.warnings, [""; 0]);
+    let [layer] = page.layers.as_slice() else {
+        panic!("{:?}", page.layers);
+    };
+    assert!(operators(layer).contains("1 9 l"), "{layer:?}");
+}
+
+#[test]
+fn notes_have_the_values_of_pdf() {
+    let page = run(
+        "20 30 moveto 2 2 scale [/Rect [1 2 3 4] /Dest (a\\(b) cvn /Open true \
+                    /Action << /Subtype /URI /URI (http://x) >> /Text (a\\(b) /ANN pdfmark",
+    );
+    let [note] = page.notes.as_slice() else {
+        panic!("{:?}", page.notes);
+    };
+    assert_eq!(note.kind, "ANN");
+    assert_eq!(note.matrix, [2.0, 0.0, 0.0, 2.0, 0.0, 0.0]);
+    let value = |name: &str| {
+        let entry = note.entries.iter().find(|(key, _)| key == name);
+        entry.map_or("", |(_, value)| value.trim())
+    };
+    assert_eq!(value("Rect"), "[1 2 3 4 ]");
+    assert_eq!(value("Dest"), "/a#28b");
+    assert_eq!(value("Open"), "true");
+    assert_eq!(value("Text"), "(a\\(b)");
+    assert_eq!(value("Action"), "<</Subtype /URI /URI (http://x)>>");
+}
+
+#[test]
+fn global_memory_outlives_restore() {
+    passes(
+        "save true setglobal globaldict /a [1 2] put /b 2 array def 5 6 b astore pop \
+         globaldict /c b put restore a 1 get 2 same c 1 get 6 same",
+    );
+}

@@ -1,0 +1,11 @@
+\documentclass{article}
+\usepackage[dvips,colorlinks=false,pdftitle={A title},pdfauthor={Somebody}]{hyperref}
+\begin{document}
+\tableofcontents
+\section{One}\label{one}
+See section~\ref{two}, page~\pageref{two}, \url{https://example.org/a_long_address/with/parts} and
+\href{https://example.org}{a link}. Mail \href{mailto:a@example.org}{somebody}.
+\newpage
+\section{Two}\label{two}
+Back to \hyperref[one]{the first one}.\footnote{A note.}
+\end{document}

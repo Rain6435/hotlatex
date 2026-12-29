@@ -66,7 +66,7 @@ edit(
 
 # host.c knows where these tables are.
 host = (pathlib.Path(__file__).parent / "../xetex-wasm/src/host.c").read_text()
-pdftex = host[host.index("#ifdef HLX_PDFTEX") :]
+pdftex = host[host.index("#elif defined HLX_PDFTEX") :]
 size = re.search(r"#define EQTB_SIZE (\d+)", pdftex)[1]
 undefined = re.search(r"#define UNDEFINED_COMMAND (\d+)", pdftex)[1]
 source = (directory / "pdftex0.c").read_text(encoding="latin-1")

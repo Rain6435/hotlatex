@@ -21,6 +21,8 @@ pub(crate) struct Clip {
     pub(crate) even_odd: bool,
     pub(crate) outer: Option<Rc<Self>>,
     pub(crate) depth: usize,
+    /// Whether there is nothing inside.
+    pub(crate) is_empty: bool,
     /// The box around what all of them leave: left, bottom, right and top.
     pub(crate) area: [f64; 4],
     pub(crate) _charge: Charge,
@@ -146,6 +148,8 @@ pub(crate) struct GState {
     pub(crate) is_outline: bool,
     /// What `settransfer` changes in each colour.
     pub(crate) transfer: Option<Rc<Transfer>>,
+    /// Set by `nulldevice`: nothing is drawn.
+    pub(crate) has_no_device: bool,
     charge: Charge,
 }
 
@@ -212,6 +216,7 @@ impl GState {
             flatness: 1.0,
             font: None,
             is_outline: false,
+            has_no_device: false,
             transfer: None,
             charge: Charge::default(),
         }

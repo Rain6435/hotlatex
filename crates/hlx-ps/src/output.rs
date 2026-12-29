@@ -1,6 +1,6 @@
 //! Writes what a figure draws as a PDF file.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::rc::Rc;
 
@@ -60,6 +60,13 @@ struct Line {
 pub(crate) struct Aside {
     content: String,
     written: Written,
+}
+
+/// Part of what a page shows.
+pub(crate) enum Drawing {
+    /// Content that needs no resources.
+    Operators(String),
+    File(Vec<u8>),
 }
 
 pub(crate) struct Output {
@@ -161,12 +168,7 @@ impl Output {
             self.content.push_str("q\n");
         }
         for clip in new.into_iter().rev() {
-            if clip.path.is_empty() {
-                self.content.push_str("0 0 m\n");
-            }
-            write_path(&mut self.content, &clip.path, Matrix::IDENTITY);
-            let operator = if clip.even_odd { "W* n\n" } else { "W n\n" };
-            self.content.push_str(operator);
+            write_clip(&mut self.content, clip);
             self.check_size()?;
         }
         self.written.clip = clip.cloned();
@@ -413,11 +415,62 @@ impl Output {
 
     // ----- File -----------------------------------------------------------------------------
 
+    /// Returns what was drawn since the last call, on a page that shows `area`.
+    pub(crate) fn take_drawing(&mut self, area: [f64; 4]) -> Option<Drawing> {
+        self.finish_content();
+        let content = std::mem::take(&mut self.content);
+        if !std::mem::take(&mut self.has_marks) {
+            return None;
+        }
+        self.size += content.len();
+        // Only the names of resources have slashes.
+        if !content.contains('/') {
+            return Some(Drawing::Operators(content));
+        }
+        let end = self.objects.len();
+        let pdf = self.file(&content, area, true);
+        // The next part has its own copy of the fonts.
+        self.objects.truncate(end);
+        self.size += pdf.len();
+        Some(Drawing::File(pdf))
+    }
+
+    /// Counts what is kept elsewhere.
+    pub(crate) fn count(&mut self, bytes: usize) {
+        self.size += bytes;
+    }
+
     /// Returns the file with one page that shows `area`: left, bottom, right and top.
     pub(crate) fn finish(mut self, area: [f64; 4]) -> Vec<u8> {
         self.finish_content();
+        let content = std::mem::take(&mut self.content);
+        self.file(&content, area, false)
+    }
+
+    /// Returns a file with `content`, and without the objects that it does not need if `is_part`.
+    fn file(&mut self, content: &str, area: [f64; 4], is_part: bool) -> Vec<u8> {
+        let names: HashSet<&str> = content
+            .split_ascii_whitespace()
+            .filter(|word| word.starts_with('/'))
+            .collect();
+        // Patterns have the resources of the page.
+        let needs_all = !is_part || names.contains("/Pattern");
+        let is_needed =
+            |prefix: &str, index: usize| needs_all || names.contains(&*format!("/{prefix}{index}"));
         let fonts = std::mem::take(&mut self.fonts);
-        let fonts: Vec<usize> = fonts.iter().map(|font| self.add_font(font)).collect();
+        let numbers: Vec<usize> = fonts
+            .iter()
+            .enumerate()
+            .map(|(index, font)| {
+                if is_needed("F", index) {
+                    self.add_font(font)
+                } else {
+                    0
+                }
+            })
+            .collect();
+        self.fonts = fonts;
+        let fonts = numbers;
         let mut resources = String::from("<<");
         let tables = [
             ("Font", "F", &fonts),
@@ -431,7 +484,9 @@ impl Output {
             }
             let _ = write!(resources, "/{table}<<");
             for (index, number) in numbers.iter().enumerate() {
-                let _ = write!(resources, "/{prefix}{index} {number} 0 R");
+                if is_needed(prefix, index) {
+                    let _ = write!(resources, "/{prefix}{index} {number} 0 R");
+                }
             }
             resources.push_str(">>");
         }
@@ -448,12 +503,18 @@ impl Output {
             b"<</Type/Catalog/Pages 2 0 R>>".to_vec(),
             b"<</Type/Pages/Kids[3 0 R]/Count 1>>".to_vec(),
             page.into_bytes(),
-            packed_stream("", self.content.as_bytes()),
+            packed_stream("", content.as_bytes()),
             resources.into_bytes(),
         ];
         let mut file = b"%PDF-1.5\n%\xe2\xe3\xcf\xd3\n".to_vec();
+        let bodies: Vec<&Vec<u8>> = first.iter().chain(&self.objects).collect();
+        let used = is_part.then(|| reachable(&bodies));
         let mut offsets = Vec::new();
-        for (index, body) in first.iter().chain(&self.objects).enumerate() {
+        for (index, body) in bodies.into_iter().enumerate() {
+            if used.as_ref().is_some_and(|used| !used.contains(&index)) {
+                offsets.push(0);
+                continue;
+            }
             offsets.push(file.len());
             file.extend(format!("{} 0 obj\n", index + 1).bytes());
             file.extend(body);
@@ -462,7 +523,11 @@ impl Output {
         let start = file.len();
         let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1);
         for offset in &offsets {
-            let _ = writeln!(table, "{offset:010} 00000 n ");
+            if *offset == 0 {
+                table.push_str("0000000000 00000 f \n");
+            } else {
+                let _ = writeln!(table, "{offset:010} 00000 n ");
+            }
         }
         let _ = write!(
             table,
@@ -548,6 +613,55 @@ impl Output {
             .into_bytes(),
         )
     }
+}
+
+/// Indexes of the objects that the first one refers to, also through others.
+fn reachable(bodies: &[&Vec<u8>]) -> HashSet<usize> {
+    let mut found = HashSet::from([0]);
+    let mut open = vec![0];
+    while let Some(index) = open.pop() {
+        let Some(body) = bodies.get(index) else {
+            continue;
+        };
+        let end = body.windows(6).position(|part| part == b"stream");
+        let dictionary = body.get(..end.unwrap_or(body.len())).unwrap_or_default();
+        let dictionary = String::from_utf8_lossy(dictionary);
+        for (at, _) in dictionary.match_indices(" 0 R") {
+            let digits = dictionary[..at]
+                .rsplit(|c: char| !c.is_ascii_digit())
+                .next();
+            let number = digits.and_then(|digits| digits.parse::<usize>().ok());
+            if let Some(index) = number.and_then(|number| number.checked_sub(1))
+                && found.insert(index)
+            {
+                open.push(index);
+            }
+        }
+    }
+    found
+}
+
+/// Operators that make the clips apply together.
+pub(crate) fn write_clips(clip: Option<&Rc<Clip>>) -> String {
+    let mut clips = Vec::new();
+    let mut rest = clip;
+    while let Some(clip) = rest {
+        clips.push(clip);
+        rest = clip.outer.as_ref();
+    }
+    let mut content = String::new();
+    for clip in clips.into_iter().rev() {
+        write_clip(&mut content, clip);
+    }
+    content
+}
+
+fn write_clip(content: &mut String, clip: &Clip) {
+    if clip.path.is_empty() {
+        content.push_str("0 0 m\n");
+    }
+    write_path(content, &clip.path, Matrix::IDENTITY);
+    content.push_str(if clip.even_odd { "W* n\n" } else { "W n\n" });
 }
 
 /// A stream object, compressed if that helps.

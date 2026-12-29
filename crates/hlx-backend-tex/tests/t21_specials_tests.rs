@@ -1223,6 +1223,63 @@ fn smooth_pgfplots_surfaces_are_drawn() {
     assert!(colored > 500, "{colored} coloured pixels");
 }
 
+/// The colour of the first thing on the page, if it covers the page.
+fn background(page: &PageScene) -> Option<Color> {
+    let SceneKind::Path(path) = &all_items(page).first()?.kind else {
+        return None;
+    };
+    let size = page.size;
+    let covers = path.commands.iter().any(
+        |command| matches!(command, PathCmd::LineTo(at) if at.x >= size.width && at.y >= size.height),
+    );
+    path.fill.as_ref().filter(|_| covers).map(|fill| fill.color)
+}
+
+#[test]
+fn page_background_colours_last_until_they_change() {
+    let pages: [&[&str]; 6] = [
+        &[],
+        &["background rgb 1 0 0"],
+        &["pdf:bcolor [0 0 1]", "pdf:ecolor"],
+        &["pdf:bgcolor [0 1 0]"],
+        &["background gray 1"],
+        &["background rgb 1 0 0", "background \"newpath clip"],
+    ];
+    let translated = translate_specials(&pages);
+    assert_eq!(translated.warnings(), [""; 0]);
+    let colors: Vec<_> = translated.pages.iter().map(background).collect();
+    let red = Some(Color::rgb8(255, 0, 0));
+    assert_eq!(colors[..3], [None, red, red]);
+    assert_eq!(colors[3], Some(Color::rgb8(0, 255, 0)));
+    assert_eq!(colors[5], None);
+    assert_eq!(colors[4], Some(Color::gray(1.0).unwrap()));
+}
+
+/// Files from `latex` say so in their first bytes, and dvips puts their pages on A4 paper.
+#[test]
+fn dvi_files_are_read_as_dvips_does() {
+    let mut xdv = XdvBuilder::new();
+    xdv.preamble(2, "latex");
+    xdv.bop(1).set_rule(pt_to_sp(10.0), pt_to_sp(20.0));
+    xdv.special("ps: gsave 1 0 0 setrgbcolor").eop();
+    xdv.bop(2).special("papersize=100bp,200bp").eop();
+    xdv.post();
+    let translated = translate(&xdv.into_bytes(), None);
+    let [first, second] = translated.pages.as_slice() else {
+        panic!("two pages");
+    };
+    assert!((first.size.width - 595.0).abs() < 1.0, "{:?}", first.size);
+    assert!((first.size.height - 842.0).abs() < 1.0, "{:?}", first.size);
+    assert!((second.size.width - 100.0).abs() < 0.1, "{:?}", second.size);
+    // Without the files of dvips, this is said, and the rest of the page stays.
+    let warnings = translated.warnings();
+    assert!(
+        warnings.iter().any(|w| w.contains("PostScript")),
+        "{warnings:?}"
+    );
+    assert!(!first.items.is_empty());
+}
+
 /// Whatever is left out and matters to a reader is reported, once per document.
 #[test]
 fn left_out_specials_and_annotations_are_reported_once() {
@@ -1266,7 +1323,6 @@ fn left_out_specials_and_annotations_are_reported_once() {
             "page rotation, as from pdflscape, is not applied",
             "PDF page labels in an unknown form are not written; viewers number the pages from 1",
             "PDF layers are not supported; all layers are always shown",
-            "page background colours are not drawn yet",
             "PostScript specials, as used by PSTricks, are not supported",
             "the PostScript figure `figure.eps` cannot be read",
             "links of hyperref's `hypertex` driver are not supported",

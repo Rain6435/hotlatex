@@ -1,0 +1,21 @@
+\begin{filecontents*}[overwrite]{box.eps}
+%!PS-Adobe-3.0 EPSF-3.0
+%%BoundingBox: 10 10 110 60
+0.8 1 0.8 setrgbcolor 10 10 100 50 rectfill
+0 setgray 2 setlinewidth 10 10 moveto 110 60 lineto stroke
+/Times-Roman findfont 20 scalefont setfont 20 40 moveto (EPS) show
+%%EOF
+\end{filecontents*}
+% !TeX program = latex
+\documentclass{article}
+\usepackage[dvips]{graphicx,color}
+\usepackage{rotating,lscape}
+\begin{document}
+\includegraphics{box.eps} \includegraphics[width=3cm,height=1cm]{box.eps}
+\includegraphics[angle=45,scale=0.5]{box.eps} \includegraphics[viewport=0 0 50 25,clip]{box.eps}
+
+\rotatebox{30}{Turned text with \textcolor{red}{colour}} \scalebox{2}[1]{wide} \reflectbox{mirror}
+\resizebox{4cm}{!}{resized} \fcolorbox{blue}{yellow}{a box} \colorbox[rgb]{0.5,1,1}{another}
+\rotatebox{90}{\includegraphics[width=2cm]{box.eps}}
+\begin{turn}{-20} turned \end{turn}
+\end{document}
