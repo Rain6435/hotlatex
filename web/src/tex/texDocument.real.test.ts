@@ -267,6 +267,14 @@ describe.skipIf(site === '')('TexDocument', { timeout: 120_000 }, () => {
     expect(withoutDates(second.receiver.pages)).toEqual(withoutDates(fresh.receiver.pages));
   });
 
+  it('knows the local date and time', async () => {
+    const minutes = () => new Date().getHours() * 60 + new Date().getMinutes();
+    const before = minutes();
+    const { receiver } = await typeset(latex('', '\\typeout{Time \\number\\time.}x'));
+    const time = Number(/Time (\d+)\./.exec(receiver.log)![1]);
+    expect([before, before + 1, minutes()]).toContain(time);
+  });
+
   it.each([
     ['pdftex-pdflatex', ''],
     ['pdftex-latex', '\\usepackage{pstricks}'],

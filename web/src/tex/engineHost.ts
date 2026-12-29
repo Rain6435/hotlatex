@@ -181,7 +181,9 @@ export class EngineHost {
         environ_get: (list: number, buffer: number) => this.#strings(environment, list, buffer),
         clock_time_get: (_clock: number, _precision: bigint, out: number) => {
           // Biber waits until the time has changed, to get unique names.
-          const now = BigInt(Date.now()) * 1_000_000n;
+          // The engines know no time zones, and print this as the local time.
+          const local = Date.now() - new Date().getTimezoneOffset() * 60_000;
+          const now = BigInt(local) * 1_000_000n;
           this.#time = now > this.#time ? now : this.#time + 1000n;
           this.#view().setBigUint64(out, this.#time, true);
           return 0;

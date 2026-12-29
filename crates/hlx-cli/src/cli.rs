@@ -219,9 +219,15 @@ fn wasm_tex_config(directory: Option<&Path>) -> Result<WasmTexConfig, CliError> 
         Ok(date) => date.parse().map_err(|_| CliError::InvalidArgument {
             reason: format!("{DATE_ENV} is not a number of seconds: `{date}`"),
         })?,
-        Err(_) => ENGINE_DATE,
+        Err(_) => local_time(),
     };
     Ok(config)
+}
+
+/// The time on the user's clock, as the engines, which know no time zones, print it.
+fn local_time() -> u64 {
+    let now = chrono::Local::now().naive_local();
+    u64::try_from(now.and_utc().timestamp()).unwrap_or(ENGINE_DATE)
 }
 
 pub(crate) fn default_output_path(input: &Path) -> PathBuf {

@@ -115,6 +115,7 @@ js-sys = "0.3"
 serde-wasm-bindgen = "0.6"
 
 # CLI & signal handling
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4.6", features = ["derive"] }
 ctrlc = "3.4"
 encoding_rs = "0.8.35"
