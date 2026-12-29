@@ -89,7 +89,7 @@ HLX_TEX_DIR=/tmp/xetex-wasm/site hlx compile --backend wasmtex main.tex
   `minted` needs; see [`hlx-shell`](../../crates/hlx-shell/src/lib.rs).
 - `hlx-latex.tex` lets TikZ draw externalized pictures in place, since they cannot get a run of their own.
 - `microtype` stretches no fonts with XeTeX. With pdfTeX, it does.
-- Large, rare font families are not packed; see `EXTRA_FAMILIES` in `pack.py`.
+- The full set has about 18,800 files. Some free hosts, such as Cloudflare, allow 20,000.
 
 ## Licences
 

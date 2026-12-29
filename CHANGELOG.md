@@ -37,6 +37,7 @@
 - Shows code of the package `minted` in colours with `--backend wasmtex`, with the real Pygments, once [its files](tools/pygments-wasm/README.md) are in the TeX directory. No flag like `-shell-escape` is needed. Commands that a document gives never start a program; `hlx` answers the few that `minted` needs itself.
 - Typesets documents that externalize their TikZ pictures (`\tikzexternalize`) with `--backend wasmtex`, once the [formats](tools/xetex-wasm/README.md) are built again. The pictures are drawn in place, except finished ones that come with the project and fit the source. These documents stopped with an error.
 - Gives packages that read the output of a program, as `svg` and `hardwrap` do, an empty output if the program is missing, once the [engines](tools/xetex-wasm/README.md) are built again.
+- Finds all fonts of TeX Live with `--backend wasmtex`, once the [TeX files](tools/xetex-wasm/README.md) are packed again. About 70 large families were left out, among them Noto, Alegreya, Spectral and Junicode.
 - `hlx compile` writes the pages of a document with errors, as TeX does, and still ends with status 1. Until now it wrote nothing.
 - `\today` prints the date of the computer with `--backend wasmtex`, as TeX does. It was always 1 January 2024. Set `SOURCE_DATE_EPOCH` for results that do not depend on the day.
 - Accepts the options `dvips`, `ps2pdf` and `dvipdfm` of `hyperref` with `--backend wasmtex`.
@@ -67,6 +68,7 @@
 
 ### TeX backend
 
+- Writes ligatures as letters into the text of the PDF, so that a search finds `office`, and programs that read job applications see `workflow` instead of `work` and a special character.
 - Draws the background colour of pages, as from `\pagecolor`.
 - Turns pages that `pdflscape` shows on their side.
 - Draws gradients, patterns, soft masks and transparency.

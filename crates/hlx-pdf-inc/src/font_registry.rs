@@ -614,6 +614,20 @@ pub(crate) fn own_texts(glyphs: &[PositionedGlyph]) -> impl Iterator<Item = (u32
     })
 }
 
+/// Returns the letters of a Latin ligature. Programs that search a PDF or read it, such as those that
+/// sort job applications, do not find `office` if it is written with the character for `ffi`.
+const fn ligature_letters(ch: char) -> Option<&'static str> {
+    Some(match ch {
+        '\u{FB00}' => "ff",
+        '\u{FB01}' => "fi",
+        '\u{FB02}' => "fl",
+        '\u{FB03}' => "ffi",
+        '\u{FB04}' => "ffl",
+        '\u{FB05}' | '\u{FB06}' => "st",
+        _ => return None,
+    })
+}
+
 /// Generates a deterministic ISO 32000-2 §9.10.3 `/ToUnicode` CMap supporting multi-codepoint
 /// ligatures (`fi`, `fl`, `ffi`) and UTF-16BE surrogate pairs for non-BMP Unicode math symbols.
 pub(crate) fn write_tounicode_cmap<'a>(texts: impl Iterator<Item = (u16, &'a str)>) -> String {
@@ -637,8 +651,12 @@ pub(crate) fn write_tounicode_cmap<'a>(texts: impl Iterator<Item = (u16, &'a str
         let _ = writeln!(out, "{} beginbfchar", chunk.len());
         for &(gid, text) in chunk {
             let _ = write!(out, "<{gid:04X}> <");
-            for unit in text.encode_utf16() {
-                let _ = write!(out, "{unit:04X}");
+            for ch in text.chars() {
+                let mut buffer = [0; 4];
+                let letters = ligature_letters(ch).unwrap_or(ch.encode_utf8(&mut buffer));
+                for unit in letters.encode_utf16() {
+                    let _ = write!(out, "{unit:04X}");
+                }
             }
             out.push_str(">\n");
         }
@@ -822,4 +840,16 @@ fn extract_gid_to_unicode(face: &Face<'_>) -> BTreeMap<u16, char> {
     }
 
     mapping
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_tounicode_cmap;
+
+    #[test]
+    fn ligatures_are_written_as_their_letters() {
+        let texts = [(1, "\u{FB03}"), (2, "fi"), (3, "\u{E9}")];
+        let cmap = write_tounicode_cmap(texts.into_iter());
+        assert!(cmap.contains("<0001> <006600660069>\n<0002> <00660069>\n<0003> <00E9>"));
+    }
 }

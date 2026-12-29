@@ -43,59 +43,17 @@ UNWANTED = re.compile(
     r"|^fonts/(vf|tfm)/(ptex-fonts|uptex-fonts|public/(japanese-otf[^/]*|jlreq|morisawa|pxufont|zhmetrics-uptex))/"
 )
 
-# `texlive-fonts-extra` is larger than everything else together, so only its common families and
-# its small ones are packed.
-SMALL_FAMILY = 2_000_000
-EXTRA_FAMILIES = set(
-    """academicons arev bbold-type1 bera boondox cabin calligra-type1 cascadia-code charissil
-    cinzel cmbright cochineal comfortaa cormorantgaramond crimson crimsonpro cyklop dejavu
-    doublestroke ebgaramond erewhon erewhon-math esrelation esstix esvect fbb fira firamath
-    fontawesome fontawesome5 fourier gentium-tug gillius heuristica inconsolata inter kpfonts
-    kurier lato libertine libertinus-fonts libertinus-type1 libertinust1math librebaskerville
-    librebodoni librecaslon librefranklin mathabx-type1 mathdesign merriweather mlmodern mnsymbol
-    montserrat newcomputermodern newpx newtx newtxsf newtxtt nunito opensans oswald playfair plex
-    ptsans ptserif quattrocento raleway roboto rosario sansmathfonts sourcecodepro sourcesanspro
-    sourceserifpro stickstoo stix stix2-otf stix2-type1 tinos txfontsb typicons universalis
-    xcharter xcharter-math""".split()
-)
-
 BLOB_LIMIT = 700_000
 REQUIRE = re.compile(rb"\\(?:RequirePackage|usepackage|LoadClass)\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}")
 
 
-def extra_font_directories():
-    """Returns the directories of large font families that are not packed."""
-    packages = ["texlive-fonts-extra", "texlive-fonts-extra-links"]
-    listing = subprocess.run(
-        ["dpkg", "-L", *packages], capture_output=True, text=True, check=True
-    ).stdout
-    pattern = re.compile(r"^/usr/share/texlive/texmf-dist/(fonts/\w+/[^/]+/([^/]+))$", re.M)
-    families = {}
-    for match in pattern.finditer(listing):
-        families.setdefault(match.group(2), []).append(match.group(1))
-
-    def size(directories):
-        paths = [path for name in directories for path in (ROOTS[0] / name).glob("*")]
-        return sum(path.stat().st_size for path in paths if path.is_file())
-
-    return {
-        directory
-        for family, directories in families.items()
-        if family not in EXTRA_FAMILIES and size(directories) > SMALL_FAMILY
-        for directory in directories
-    }
-
-
 def collect(roots):
     """Returns the files of the tree, as {path: source}."""
-    skipped = extra_font_directories()
     files = {}
     for root in roots:
         for source in root.rglob("*"):
             path = source.relative_to(root).as_posix()
             if not WANTED.match(path) or UNWANTED.search(path) or not source.is_file():
-                continue
-            if "/".join(path.split("/")[:4]) in skipped:
                 continue
             files.setdefault(path, source)
     return files
@@ -136,13 +94,15 @@ def group(files):
             parts.setdefault("/".join(path.split("/")[:depth]), []).append(path)
         if len(parts) == len(paths):
             # Files of one directory: large ones on their own, the rest in groups.
+            # Metrics shrink to a fifth, and a document needs those of many sizes and shapes.
+            limit = BLOB_LIMIT if paths[0].startswith("fonts/tfm/") else BLOB_LIMIT / 4
             rest, size = [], 0
             for path in paths:
                 length = files[path].stat().st_size
-                if length > BLOB_LIMIT / 4:
+                if length > limit:
                     yield [path]
                     continue
-                if rest and size + length > BLOB_LIMIT / 4:
+                if rest and size + length > limit:
                     yield rest
                     rest, size = [], 0
                 rest.append(path)
