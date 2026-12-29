@@ -25,7 +25,7 @@ in the document were missing until now.
 - What the user sees with TeX Live is the measure, so `ps2pdf` is used with its default options. It ignores
   transparency, and so does `hlx` here.
 - A comment like `% !TeX program = latex`, `\pdfoutput=0`, a package that draws with PostScript, a driver option for dvips,
-  or a figure that only dvips takes choose the format. If the project also has figures that only pdfLaTeX takes, such as
+  a `\special` for dvips in the source, or a figure that only dvips takes choose the format. If the project also has figures that only pdfLaTeX takes, such as
   PNG files, XeTeX typesets the document as before and draws both.
 
 ## Requirements

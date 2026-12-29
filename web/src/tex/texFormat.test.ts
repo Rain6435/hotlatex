@@ -8,6 +8,7 @@ import {
   isForDvips,
   isPlain,
   asksForHypertex,
+  hasOtherOutput,
   rejectsFigures,
   setupLines,
   texFormatOf,
@@ -52,6 +53,7 @@ describe('texFormatOf', () => {
     '\\usepackage{iftex}\\ifLuaTeX\\directlua{x()}\\fi',
     '% !TEX program = latexmk\n',
     '\\pdfoutput=1\n\\documentclass{article}',
+    '%\\pdfoutput=0\n\\documentclass{article}',
   ])('takes %j for pdfLaTeX', (source) => {
     expect(texFormatOf(source)).toBe('pdftex-pdflatex');
   });
@@ -162,6 +164,9 @@ it('notices figures that only pdfTeX takes', () => {
   expect(check(null, 'a.eps', ['a.png'])).toBe(true);
   expect(check('x', 'a.pdf', ['a.pdf', 'a.eps'])).toBe(false);
   expect(check('x', 'a-eps-converted-to.pdf', ['a.eps'])).toBe(false);
+  expect(check('x', 'a-eps-converted-to.pdf', ['a.eps', 'a-eps-converted-to.pdf'])).toBe(false);
+  expect(hasOtherOutput('Output written on a.d\nvi (1 page).', 'pdftex-pdflatex')).toBe(true);
+  expect(hasOtherOutput('Output written on a.dvi (1 page).', 'pdftex-latex')).toBe(false);
   expect(check(null, 'a.eps', [])).toBe(false);
   expect(rejectsFigures('! LaTeX Error: Cannot determine size of graphic')).toBe(true);
   expect(rejectsFigures('')).toBe(false);

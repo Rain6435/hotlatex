@@ -1592,3 +1592,58 @@ fn latex_reads_figures_that_it_has_written() {
     let images = |kind: &SceneKind| matches!(kind, SceneKind::Image(_)).then_some(());
     assert_eq!(count(&output, images), 1);
 }
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn documents_choose_dvi_in_several_ways() {
+    if !has_latex() {
+        return;
+    }
+    let body =
+        "\\documentclass{article}\n\\begin{document}\nout\\the\\pdfoutput.\n\\end{document}\n";
+    let setup = ("setup.tex".to_owned(), b"\\pdfoutput=0\n".to_vec());
+    for (start, expected) in [
+        ("\\pdfoutput=0\n", "out0."),
+        (
+            "\\ifx\\pdfoutput\\undefined\\else\\pdfoutput=0\\fi\n",
+            "out0.",
+        ),
+        ("\\input{setup}\n", "out0."),
+        ("% \\pdfoutput=0\n", "out1."),
+        (
+            "% !TeX program = latex\n\\csname pdfoutput\\endcsname=1\n",
+            "out1.",
+        ),
+    ] {
+        let main = format!("{start}{body}").into_bytes();
+        let files = vec![("main.tex".to_owned(), main), setup.clone()];
+        let output = Document::new(files, config()).converge();
+        assert_eq!(messages(&output), "", "{start}");
+        assert!(all_text(&output).starts_with(expected), "{start}");
+    }
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn figures_left_by_pdflatex_do_not_change_the_format() {
+    if !has_latex() {
+        return;
+    }
+    let figure = "%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 50 50\n0 0 50 50 rectfill\n";
+    let source = "\\documentclass{article}\n\\usepackage{graphicx,pstricks}\n\
+        \\special{header=own.pro}\n\\begin{document}\n\
+        \\includegraphics{a}\\psframe*(0,0)(1,1)\\special{ps:own}\n\\end{document}\n";
+    let header = "/own { 1 0 0 setrgbcolor 0 0 600 600 rectfill } def\n";
+    let files = vec![
+        ("main.tex".to_owned(), source.as_bytes().to_vec()),
+        ("a.eps".to_owned(), figure.as_bytes().to_vec()),
+        ("a-eps-converted-to.pdf".to_owned(), b"%PDF-1.4\n".to_vec()),
+        ("own.pro".to_owned(), header.as_bytes().to_vec()),
+    ];
+    let mut document = Document::new(files, config());
+    assert_eq!(messages(&document.converge()), "");
+    let before = hashes(&document.converge());
+    document.replace("own.pro", "1 0 0", "0 0 1");
+    let after = document.assert_like_new("header");
+    assert_ne!(before, hashes(&after));
+}

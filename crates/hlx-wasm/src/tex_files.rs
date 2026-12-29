@@ -57,10 +57,8 @@ impl BundleProvider for TexFiles {
             let bytes: Arc<[u8]> = Arc::from(bytes.to_vec());
             (ContentHash::hash_bytes(&bytes), bytes)
         });
-        // Documents can write figures themselves, and change them.
-        let extension = canonical_path.rsplit('.').next().unwrap_or_default();
-        let is_figure = matches!(extension, "eps" | "ps" | "pdf" | "png" | "jpg" | "jpeg");
-        if canonical_path.starts_with("texmf/") || !is_figure {
+        // Documents can write figures and headers themselves, and change them.
+        if canonical_path.starts_with("texmf/") {
             known.insert(canonical_path.to_owned(), entry.clone());
         }
         Ok(entry)

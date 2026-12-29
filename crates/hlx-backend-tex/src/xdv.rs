@@ -1399,6 +1399,11 @@ impl XdvTranslator {
     }
 
     fn set_background(&mut self, color: &str) {
+        // `\nopagecolor` writes a program that paints nothing.
+        if color.trim_start().starts_with('"') {
+            self.gfx.set_background(Color::WHITE);
+            return;
+        }
         match parse_pdf_color(color) {
             Some(color) => self.gfx.set_background(color),
             None => self.gfx.warn(format!("unsupported color `{color}`")),
@@ -1494,26 +1499,34 @@ impl XdvTranslator {
             self.page_color,
             &mut load,
         );
-        let page = match code {
+        let in_place = |number| Layer::Content {
+            number,
+            matrix: unchanged(size.height),
+            paint: String::new(),
+            clips: String::new(),
+        };
+        let mut page = match code {
             Some(code) => resolver.run_page(&code, &program, size, vfs),
             None => {
                 self.gfx
                     .warn_once("the PostScript files of dvips are missing".to_owned());
                 hlx_ps::Page {
-                    layers: (0..program.runs.len())
-                        .map(|number| Layer::Content {
-                            number,
-                            matrix: unchanged(size.height),
-                            paint: String::new(),
-                            clips: String::new(),
-                        })
-                        .collect(),
+                    layers: (0..program.runs.len()).map(in_place).collect(),
                     ..hlx_ps::Page::default()
                 }
             }
         };
         for warning in page.warnings {
             self.gfx.warn_once(warning);
+        }
+        if page.is_cut {
+            // The text behind the place is still worth reading.
+            let numbers = page.layers.iter().filter_map(|layer| match layer {
+                Layer::Content { number, .. } => Some(*number),
+                Layer::Operators(_) | Layer::Picture(_) => None,
+            });
+            let next = numbers.max().map_or(0, |last| last + 1);
+            page.layers.extend((next..program.runs.len()).map(in_place));
         }
         for layer in page.layers {
             match layer {

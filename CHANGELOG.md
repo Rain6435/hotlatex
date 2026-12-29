@@ -81,7 +81,7 @@ Full LaTeX on the command line (`--backend wasmtex`):
 - It is tested on Linux only.
 - An edit that moves all later pages takes longer to settle than in the browser: about 240 ms in an 83-page book, although the edited page is ready after about 11 ms.
 - Xindy and `minted` don't work.
-- Documents for `latex` and dvips have no transparency, as with the default settings of `ps2pdf`. The `landscape` special doesn't turn the page. PostScript drawings are missing in documents that use another engine, with a warning.
+- Documents for `latex` and dvips have no transparency, as with the default settings of `ps2pdf`. The `landscape` special doesn't turn the page. PostScript in documents that use another engine is left out: with a warning by XeTeX, and without one by pdfTeX, as in TeX Live. Headers that a later page names do not change the pages before it.
 - In LuaLaTeX documents, fonts that Lua code makes up glyph by glyph are missing, with a warning. Glyphs of vertical Japanese text are not turned, with a warning.
 - `\today` prints 1 January 2024 unless `SOURCE_DATE_EPOCH` is set, so that results don't depend on the day.
 - A document with errors gives no PDF.

@@ -1237,12 +1237,13 @@ fn background(page: &PageScene) -> Option<Color> {
 
 #[test]
 fn page_background_colours_last_until_they_change() {
-    let pages: [&[&str]; 5] = [
+    let pages: [&[&str]; 6] = [
         &[],
         &["background rgb 1 0 0"],
         &["pdf:bcolor [0 0 1]", "pdf:ecolor"],
         &["pdf:bgcolor [0 1 0]"],
         &["background gray 1"],
+        &["background rgb 1 0 0", "background \"newpath clip"],
     ];
     let translated = translate_specials(&pages);
     assert_eq!(translated.warnings(), [""; 0]);
@@ -1250,6 +1251,7 @@ fn page_background_colours_last_until_they_change() {
     let red = Some(Color::rgb8(255, 0, 0));
     assert_eq!(colors[..3], [None, red, red]);
     assert_eq!(colors[3], Some(Color::rgb8(0, 255, 0)));
+    assert_eq!(colors[5], None);
     assert_eq!(colors[4], Some(Color::gray(1.0).unwrap()));
 }
 

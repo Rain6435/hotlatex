@@ -14,10 +14,10 @@ use crate::bibliography;
 use crate::checkpoint::{self, PageFormat, Pass};
 use crate::config::WasmTexConfig;
 use crate::error::WasmTexError;
-use crate::figures::{Figures, converted_name};
+use crate::figures::{Figures, converted_name, original_of};
 use crate::format::{
     TexFormat, asks_for_dvips, asks_for_hypertex, asks_for_lualatex, asks_for_xelatex,
-    has_figures_for_pdf,
+    has_figures_for_pdf, has_other_output,
 };
 use crate::host::{Cache, HostState, ReadRecord, is_source};
 use crate::project::{Change, Project, SharedProject, WORK, lock};
@@ -405,6 +405,11 @@ impl Session {
             && (has_figures_for_pdf(&log) || self.has_figures_for_pdf()?)
         {
             Some(TexFormat::PdfLatex)
+        } else if self.asked_format.is_none() && has_other_output(&log, self.format) {
+            match self.format {
+                TexFormat::Latex => Some(TexFormat::PdfTex),
+                _ => self.runtime.has_latex()?.then_some(TexFormat::Latex),
+            }
         } else {
             None
         };
@@ -442,9 +447,12 @@ impl Session {
                     .any(|extension| path.ends_with(extension))
                     || path == self.output_name("pdf");
                 if !is_result {
-                    // The pages that show it are drawn already.
-                    self.has_new_figures |=
-                        is_postscript(path) && project.read_vfs(path)?.as_deref() != Some(&*bytes);
+                    // The pages that show it are drawn already. Specials for dvips also name
+                    // headers and plots.
+                    let is_for_dvips = self.format == TexFormat::Latex
+                        && !store.data().files.reads.contains_key(path);
+                    self.has_new_figures |= (is_postscript(path) || is_for_dvips)
+                        && project.read(path)?.as_deref() != Some(bytes);
                     project.write(path, bytes);
                 }
             }
@@ -604,6 +612,9 @@ impl Session {
             let Some((stem, extension)) = path.rsplit_once('.') else {
                 continue;
             };
+            if original_of(path).is_some_and(|original| project.has_file(&original)) {
+                continue;
+            }
             let has = |extension: &&str| project.has_file(&format!("{stem}.{extension}"));
             // LaTeX for dvips tries `.eps` last.
             let is_wanted = match record.contents {
@@ -645,8 +656,8 @@ impl Session {
             let has_special = leaves_out_specials
                 && is_source(path)
                 && record.contents.as_deref().is_some_and(|source| {
-                    let mut words = source.windows(8);
-                    words.any(|word| word == b"{PSfile=" || word == b"{psfile=")
+                    let has = |word: &[u8]| source.windows(word.len()).any(|part| part == word);
+                    DVIPS_SPECIALS.iter().any(|word| has(word.as_bytes()))
                 });
             if is_lost || has_other || has_special {
                 return Ok(true);
@@ -678,9 +689,7 @@ impl Session {
     }
 
     fn main_source(&self) -> Result<Arc<[u8]>, WasmTexError> {
-        let mut project = lock(&self.project);
-        let main = project.main().to_owned();
-        Ok(project.read(&main)?.unwrap_or_default())
+        Ok(lock(&self.project).main_source()?.unwrap_or_default())
     }
 
     /// Starts the document again, perhaps with another format, without what earlier runs
@@ -1034,6 +1043,17 @@ const ENDINGS: [&str; 4] = [
     "No pages of output",
     "Emergency stop",
     "Fatal error",
+];
+
+/// How specials begin that only dvips takes.
+const DVIPS_SPECIALS: [&str; 7] = [
+    "{PSfile=",
+    "{psfile=",
+    "\\special{ps:",
+    "\\special{\"",
+    "\\special{!",
+    "\\special{em:",
+    "\\special{pn",
 ];
 
 fn is_postscript(path: &str) -> bool {

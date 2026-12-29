@@ -1,5 +1,5 @@
 import { isSource, type ReadRecord, type WorkFiles } from './engineHost.ts';
-import { convertedName } from './projectFiles.ts';
+import { convertedName, originalOf } from './projectFiles.ts';
 
 /**
  * Macros of TeX for one engine: LaTeX or plain TeX for pdfTeX, or LaTeX for LuaHBTeX or XeTeX.
@@ -150,7 +150,7 @@ function latexFormatOf(preamble: string): TexFormat {
   if (hasXelatex) {
     return 'xelatex';
   }
-  const output = PDF_OUTPUT.exec(preamble.slice(0, PDF_OUTPUT_RANGE));
+  const output = new RegExp(PDF_OUTPUT).exec(code.slice(0, PDF_OUTPUT_RANGE));
   return output?.[1] === '0' ? 'pdftex-latex' : 'pdftex-pdflatex';
 }
 
@@ -158,7 +158,7 @@ function latexFormatOf(preamble: string): TexFormat {
  * Where arXiv wants to know whether a document is for pdfTeX; not a question such as
  * `\ifnum\pdfoutput=1`.
  */
-export const PDF_OUTPUT = /(?<!\\ifnum\s*)\\pdfoutput\s*=?\s*([01])/;
+export const PDF_OUTPUT = /(?<!\\ifnum\s*)\\pdfoutput\s*=?\s*([01])/g;
 /** Characters in which that is looked for; arXiv wants it in the first lines. */
 export const PDF_OUTPUT_RANGE = 4096;
 
@@ -206,7 +206,7 @@ const LONGEST_ERROR = 1000;
 
 /** Packages and classes whose pictures are PostScript, which pdfTeX leaves out. */
 const DVIPS_FILES =
-  /\([^\s()]*\/(?:auto-pst-pdf|axodraw|axodraw4j|feynarts|psfrag|pst-pdf|pstcol|pstricks)\.sty|\([^\s()]*\/(?:powerdot|prosper)\.cls|\([^\s()]*\/pstricks\.tex/;
+  /\([^\s()]*\/(?:auto-pst-pdf|axodraw|axodraw4j|eepic|feynarts|psfrag|pst-pdf|pstcol|pstricks)\.sty|\([^\s()]*\/(?:powerdot|prosper)\.cls|\([^\s()]*\/pstricks\.tex/;
 
 /**
  * Whether the document needs another engine only for the links of hyperref's `hypertex` driver,
@@ -253,12 +253,25 @@ export function isForDvips(
     if (
       leavesOutSpecials &&
       isSource(path) &&
-      /\{(PS|ps)file=/.test(new TextDecoder('latin1').decode(contents))
+      DVIPS_SPECIALS.test(new TextDecoder('latin1').decode(contents))
     ) {
       return true;
     }
   }
   return false;
+}
+
+/** How specials begin that only dvips takes. */
+const DVIPS_SPECIALS = /\{(PS|ps)file=|\\special\{(ps:|"|!|em:|pn)/;
+
+/** Whether the log says that the document chose the other kind of output than its format has. */
+export function hasOtherOutput(log: string, format: TexFormat): boolean {
+  const [name] = log.replaceAll('\n', '').split('Output written on ').pop()!.split(' (');
+  return (
+    log.includes('Output written on ') &&
+    ((format === 'pdftex-pdflatex' && name!.endsWith('.dvi')) ||
+      (format === 'pdftex-latex' && name!.endsWith('.pdf')))
+  );
 }
 
 /** Whether the log of LaTeX for dvips says that it found figures which only pdfLaTeX takes. */
@@ -275,6 +288,9 @@ export function hasFiguresForPdf(
   files: WorkFiles,
 ): boolean {
   for (const [path, { contents }] of reads) {
+    if (files.has(originalOf(path) ?? '')) {
+      continue;
+    }
     // LaTeX for dvips tries `.eps` last.
     const [, stem] = (contents ? /^(.*)\.(?:pdf|png|jpe?g)$/ : /^(.*)\.eps$/).exec(path) ?? [];
     const has = (extension: string) => files.has(`${stem}.${extension}`);

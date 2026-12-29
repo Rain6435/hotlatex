@@ -452,8 +452,9 @@ export class TexSession {
       // Unchanged files keep their identity, by which `#isCurrent` compares them.
       if (!previous || !sameBytes(previous, bytes)) {
         this.#work.set(path, bytes.slice());
-        // The pages that show it are drawn already.
-        hasNewFigures ||= /\.e?ps$/i.test(path);
+        // The pages that show it are drawn already. Specials for dvips also name headers and plots.
+        const isForDvips = this.#format === 'pdftex-latex' && !engine.files.reads.has(path);
+        hasNewFigures ||= isForDvips || /\.e?ps$/i.test(path);
       }
     }
     const biberWarnings = this.#biber.update(engine.files);

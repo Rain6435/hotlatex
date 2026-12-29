@@ -29,6 +29,8 @@ pub struct Page {
     pub notes: Vec<Note>,
     /// What the page lacks.
     pub warnings: Vec<String>,
+    /// Whether the program was stopped because it took too much time or memory.
+    pub is_cut: bool,
 }
 
 /// Part of a [`Page`].
@@ -67,6 +69,7 @@ pub struct Note {
 /// What [`run_page`] collects on the way.
 #[derive(Default)]
 pub(crate) struct Record {
+    pub(crate) is_cut: bool,
     layers: Vec<Layer>,
     notes: Vec<Note>,
 }
@@ -106,6 +109,7 @@ impl Interpreter<'_> {
         Page {
             layers: record.layers,
             notes: record.notes,
+            is_cut: record.is_cut,
             warnings: self.clean_up(),
         }
     }

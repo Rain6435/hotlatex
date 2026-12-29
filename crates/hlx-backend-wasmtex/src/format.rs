@@ -213,10 +213,11 @@ fn commands(line: &str) -> impl Iterator<Item = (&str, &str)> {
 }
 
 /// Packages whose pictures are PostScript, which pdfTeX leaves out.
-const DVIPS_FILES: [&str; 11] = [
+const DVIPS_FILES: [&str; 12] = [
     "auto-pst-pdf.sty",
     "axodraw.sty",
     "axodraw4j.sty",
+    "eepic.sty",
     "feynarts.sty",
     "powerdot.cls",
     "prosper.cls",
@@ -261,6 +262,20 @@ pub(crate) fn has_figures_for_pdf(log: &str) -> bool {
         || log.contains("LaTeX Error: Unknown graphics extension")
 }
 
+/// Whether the log says that the document chose the other kind of output than its format has.
+pub(crate) fn has_other_output(log: &str, format: TexFormat) -> bool {
+    let log: String = log.split('\n').collect();
+    let Some((_, output)) = log.rsplit_once("Output written on ") else {
+        return false;
+    };
+    let name = output.split(" (").next().unwrap_or_default();
+    match format {
+        TexFormat::PdfTex => name.ends_with(".dvi"),
+        TexFormat::Latex => name.ends_with(".pdf"),
+        _ => false,
+    }
+}
+
 /// The format for LaTeX source. What shows no other engine is taken for pdfLaTeX.
 fn engine_of(preamble: &str) -> TexFormat {
     if let Some(format) = preamble.lines().find_map(magic_comment) {
@@ -289,7 +304,10 @@ fn engine_of(preamble: &str) -> TexFormat {
         TexFormat::LuaLatex
     } else if loads(&XELATEX_PACKAGES) || code.contains("\\setmainfont") || has_class(&["ctex"]) {
         TexFormat::XeLatex
-    } else if pdf_output(preamble.as_bytes()).is_some_and(|(_, output)| output == b'0') {
+    } else if pdf_outputs(code.as_bytes())
+        .next()
+        .is_some_and(|(_, output)| output == b'0')
+    {
         TexFormat::Latex
     } else {
         TexFormat::PdfLatex
@@ -350,33 +368,37 @@ const PDF_OUTPUT_RANGE: usize = 4096;
 /// Blanks out `\pdfoutput=1`, which arXiv asks for. XeTeX has no such command, and packages would
 /// take one for a sign of pdfTeX.
 pub(crate) fn without_pdf_output(source: &[u8]) -> Option<Vec<u8>> {
-    let (range, _) = pdf_output(source)?;
+    let mut places = pdf_outputs(source).peekable();
+    places.peek()?;
     let mut changed = source.to_vec();
-    changed[range].fill(b' ');
+    for (range, _) in places {
+        changed[range].fill(b' ');
+    }
     Some(changed)
 }
 
-/// Finds the place where `source` sets `\pdfoutput`, and the digit.
-fn pdf_output(source: &[u8]) -> Option<(RangeInclusive<usize>, u8)> {
+/// Finds the places where the head of `source` sets `\pdfoutput`, and the digits.
+fn pdf_outputs(source: &[u8]) -> impl Iterator<Item = (RangeInclusive<usize>, u8)> {
     const COMMAND: &[u8] = b"\\pdfoutput";
     let head = &source[..source.len().min(PDF_OUTPUT_RANGE)];
-    let is_set = |&start: &usize| {
-        let before = head[..start].trim_ascii_end();
-        head[start..].starts_with(COMMAND) && !before.ends_with(b"\\ifnum")
-    };
-    let start = (0..head.len()).find(is_set)?;
-    let skip_space = |mut at: usize| {
+    let skip_space = move |mut at: usize| {
         while head.get(at).is_some_and(u8::is_ascii_whitespace) {
             at += 1;
         }
         at
     };
-    let mut end = skip_space(start + COMMAND.len());
-    if head.get(end) == Some(&b'=') {
-        end = skip_space(end + 1);
-    }
-    let digit = *head.get(end)?;
-    matches!(digit, b'0' | b'1').then_some((start..=end, digit))
+    (0..head.len()).filter_map(move |start| {
+        let before = head[..start].trim_ascii_end();
+        if !head[start..].starts_with(COMMAND) || before.ends_with(b"\\ifnum") {
+            return None;
+        }
+        let mut end = skip_space(start + COMMAND.len());
+        if head.get(end) == Some(&b'=') {
+            end = skip_space(end + 1);
+        }
+        let digit = *head.get(end)?;
+        matches!(digit, b'0' | b'1').then_some((start..=end, digit))
+    })
 }
 
 #[cfg(test)]
@@ -488,7 +510,13 @@ mod tests {
             let format = TexFormat::of(source.as_bytes());
             assert_eq!(format, TexFormat::Latex, "{source}");
         }
-        for source in ["% !TeX program = latexmk\n", "\\pdfoutput=1\n"] {
+        let source = "\\ifx\\pdfoutput\\undefined\\else\\pdfoutput=0\\fi";
+        assert_eq!(TexFormat::of(source.as_bytes()), TexFormat::Latex);
+        for source in [
+            "% !TeX program = latexmk\n",
+            "%\\pdfoutput=0\n",
+            "\\pdfoutput=1\n",
+        ] {
             let format = TexFormat::of(source.as_bytes());
             assert_eq!(format, TexFormat::PdfLatex, "{source}");
         }
@@ -509,6 +537,9 @@ mod tests {
             "! LaTeX Error: Cannot determine size of graphic in a.png"
         ));
         assert!(!has_figures_for_pdf(""));
+        let log = "Output written on a.d\nvi (1 page, 300 bytes).\n";
+        assert!(has_other_output(log, TexFormat::PdfTex));
+        assert!(!has_other_output(log, TexFormat::Latex));
     }
 
     #[test]

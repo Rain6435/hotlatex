@@ -23,8 +23,9 @@ use crate::postscript::{Placement, parse_command, product};
 
 type Matrix = [f64; 6];
 
-/// Dots per inch of the coordinates in the program, as with `dvips -Ppdf`.
-const RESOLUTION: f64 = 8000.0;
+/// Dots per inch of the coordinates in the program, as in the settings of TeX Live. Places are not
+/// rounded to whole dots, though.
+const RESOLUTION: f64 = 600.0;
 const SP_PER_BP: f64 = 65_781.76;
 
 /// Memory for headers, which stay for the whole document.
@@ -72,7 +73,7 @@ pub(crate) struct Prologue {
     names: BTreeSet<String>,
     files: Vec<Arc<[u8]>>,
     /// Code from specials that begin with `!`.
-    literals: Vec<String>,
+    literals: Vec<Arc<str>>,
     size: usize,
     /// Whether code runs on every page, also on those without any of their own.
     has_hooks: bool,
@@ -96,7 +97,7 @@ impl Prologue {
             if let Some(code) = special.strip_prefix('!') {
                 if self.size + code.len() <= MAX_HEADERS {
                     self.look_at(code.as_bytes());
-                    self.literals.push(code.to_owned());
+                    self.literals.push(Arc::from(code));
                 }
             } else if let Some(name) = header_name(special) {
                 if self.names.contains(name) {
@@ -240,7 +241,7 @@ impl PageProgram {
 
     fn go_to(&mut self, (h, v): (i64, i64)) {
         let (x, y) = (h as f64 * self.dots, v as f64 * self.dots);
-        let _ = writeln!(self.code, "{x:.2} {y:.2} a");
+        let _ = writeln!(self.code, "{x:.4} {y:.4} a");
     }
 
     /// Writes code that shows a part of the text itself.

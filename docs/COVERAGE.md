@@ -127,7 +127,7 @@ the pixels of a page differ where 0.20% are allowed, and 0.20% did before. The p
 | Bookmarks that open other files or run actions | shown, but do nothing |
 | `\attachfile` | missing |
 | Fonts that Lua code makes up glyph by glyph (LuaLaTeX) | missing |
-| `\special{ps:...}` with an engine other than `latex` | missing |
+| `\special{ps:...}` in documents that XeTeX typesets | missing |
 | `\special{landscape}` | the page is not turned |
 | `glossaries` with the option `xindy`, or with `bib2gls` | the lists are missing, unless the project contains the finished files |
 | `splitidx` without its option `split`, `imakeidx` with `splitindex` | the same |
@@ -159,6 +159,11 @@ The documents above were not run again since these warnings were added.
 - PDF/UA-2 asks for structure destinations; links and bookmarks lead to pages instead. Exports have not been checked with veraPDF.
 - Bookmarks and links keep the horizontal position of the view, while `xelatex` also sets it.
 - `pdflang` is not used; the language comes from the export settings.
+- PostScript that a package writes, other than those `hlx` knows, is left out without a warning if pdfTeX typesets the document, as in
+  TeX Live. A comment like `% !TeX program = latex` helps.
+- dvips reads the headers of all pages first. `hlx` uses those up to the current page, so a `bop-hook` that a later page
+  names does not change the pages before.
+- Each page of a document for dvips may use up the time limit for PostScript, about ten seconds.
 - Variable fonts always use their default instance.
 - The TeX backend can wait forever for a worker that sends nothing.
 - CI runs on Linux only, without a real TeX, and there are no fuzz targets.

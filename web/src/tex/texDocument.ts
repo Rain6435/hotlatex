@@ -9,6 +9,7 @@ import {
   asksForXelatex,
   BEGIN_DOCUMENT,
   hasFiguresForPdf,
+  hasOtherOutput,
   isForDvips,
   PDF_OUTPUT,
   PDF_OUTPUT_RANGE,
@@ -229,13 +230,14 @@ export class TexDocument {
     if (this.#format !== 'xelatex' && asksForXelatex(log)) {
       return 'xelatex';
     }
+    const hasOther = !this.#asked && hasOtherOutput(log, this.#format);
     // XeTeX draws figures for both.
     const isForBoth = hasFiguresForPdf(reads, files);
     if (this.#format === 'pdftex-latex') {
-      return isForBoth || rejectsFigures(log) ? 'pdflatex' : null;
+      return isForBoth || rejectsFigures(log) ? 'pdflatex' : hasOther ? 'pdftex-pdflatex' : null;
     }
     if (this.#format !== 'pdftex-pdflatex' || !isForDvips(log, reads, files)) {
-      return null;
+      return hasOther && !this.#missing.has('pdftex-latex') ? 'pdftex-latex' : null;
     }
     return isForBoth || asksForHypertex(log) || this.#missing.has('pdftex-latex') ? 'pdflatex' : 'pdftex-latex';
   }
@@ -367,8 +369,12 @@ export function readTexFile(
 export function withoutPdfOutput(source: Uint8Array): Uint8Array {
   // One character per byte keeps the offsets.
   const text = new TextDecoder('latin1').decode(source.subarray(0, PDF_OUTPUT_RANGE));
-  const match = PDF_OUTPUT.exec(text);
-  return match ? source.slice().fill(0x20, match.index, match.index + match[0].length) : source;
+  const matches = [...text.matchAll(PDF_OUTPUT)];
+  const changed = matches.length ? source.slice() : source;
+  for (const { 0: match, index } of matches) {
+    changed.fill(0x20, index, index + match.length);
+  }
+  return changed;
 }
 
 function splice(source: Uint8Array, { startByte, endByte, replacement }: Utf8EditDelta): Uint8Array {

@@ -399,6 +399,14 @@ fn a_page_goes_on_behind_an_error() {
 }
 
 #[test]
+fn an_endless_page_is_cut() {
+    let page = run("0 hlx@content { } loop 1 hlx@content");
+    assert!(page.is_cut);
+    assert_eq!(page.layers.len(), 1);
+    assert!(!run("quit").is_cut);
+}
+
+#[test]
 fn code_that_redefines_show_gets_the_text() {
     let usual = "{(a) show} 0 hlx@text";
     assert_eq!(run(usual).layers.len(), 1);

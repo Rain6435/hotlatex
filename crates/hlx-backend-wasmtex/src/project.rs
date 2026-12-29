@@ -91,6 +91,11 @@ impl Project {
         })
     }
 
+    /// The main file as it is, with `\pdfoutput`.
+    pub(crate) fn main_source(&self) -> Result<Contents, VfsError> {
+        self.read_file(&self.main)
+    }
+
     /// Whether the project itself has this file.
     pub(crate) fn has_file(&self, path: &str) -> bool {
         self.vfs.resolve_path(path).is_ok_and(|file| file.is_some())

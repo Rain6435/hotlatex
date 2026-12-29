@@ -239,6 +239,9 @@ impl<'a> Interpreter<'a> {
                 self.warn(format!(
                     "the {what} is too complex; the rest of it is missing"
                 ));
+                if let Some(record) = &mut self.page {
+                    record.is_cut = true;
+                }
                 return false;
             }
             Err(Signal::Error(name)) => {
