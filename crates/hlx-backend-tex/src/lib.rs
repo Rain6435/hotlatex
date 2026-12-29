@@ -18,10 +18,12 @@ mod channel;
 #[cfg(unix)]
 mod coordinator;
 mod document;
+mod dvips;
 mod error;
 mod fonts;
 mod graphics;
 pub mod launcher;
+mod line_specials;
 mod log_parser;
 pub mod media;
 mod pdf_literal;

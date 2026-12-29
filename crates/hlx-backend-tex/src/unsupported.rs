@@ -72,10 +72,9 @@ pub(crate) fn plain_special(special: &str) -> Option<String> {
             // A colon belongs to the name, as in `src:12`.
             at + usize::from(special[at..].starts_with(':'))
         });
-    let (name, args) = special.split_at(end);
+    let name = &special[..end];
     let message = match name {
         "" => return None,
-        "background" => return background(args),
         "landscape" => LANDSCAPE,
         "ps:" | "PST:" | "PSfile" | "psfile" | "header" => POSTSCRIPT,
         "html:" => HYPERTEX,
@@ -111,7 +110,6 @@ pub(crate) fn pdf_special(command: &str, args: &str) -> Option<String> {
         "article" | "art" | "bead" | "thread" => THREADS,
         "encrypt" => ENCRYPTION,
         "fstream" => FILE_STREAMS,
-        "bgcolor" | "bgc" | "bg" => return background(args),
         _ => return unknown(&format!("pdf:{command}")),
     };
     Some(message.to_owned())
@@ -122,10 +120,12 @@ fn document_info(entries: &Entries) -> Option<String> {
     entries
         .iter()
         .any(|(key, value)| {
+            // With dvips, hyperref names the program that it expects.
             !matches!(
                 key.as_str(),
                 "Title" | "Author" | "Subject" | "Keywords" | "Creator"
-            ) && !matches!(value.as_str(), "" | "()" | "<>")
+            ) && !value.starts_with("(dvips + ")
+                && !matches!(value.as_str(), "" | "()" | "<>")
         })
         .then(|| METADATA.to_owned())
 }

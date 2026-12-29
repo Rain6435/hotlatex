@@ -16,9 +16,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
+use hlx_scene::Size;
 use hlx_vfs::{BundleProvider, ContentHash, FileId, ResolutionTier, Vfs, normalize_virtual_path};
 
 use crate::backend::TexBridgeConfig;
+use crate::dvips::PageProgram;
 use crate::fonts::{FontFiles, FontLoader, Loaded, MapEntry, OutlineFont, TexFont};
 use crate::postscript::FigureFonts;
 use crate::protocol::HandshakeMode;
@@ -307,6 +309,22 @@ impl TexAssetResolver {
         });
         self.figures.insert(asset.hash, figure.clone());
         figure
+    }
+
+    /// Runs the program of a page.
+    pub(crate) fn run_page(
+        &mut self,
+        program: &[u8],
+        page: &PageProgram,
+        size: Size,
+        vfs: &Vfs,
+    ) -> hlx_ps::Page {
+        let mut files = ResolverFontFiles {
+            resolver: self,
+            vfs,
+        };
+        let fonts = FigureFonts(RefCell::new(&mut files));
+        hlx_ps::run_page(program, [size.width, size.height], &page.fonts(&fonts))
     }
 
     /// Keeps a picture that was made from specials.

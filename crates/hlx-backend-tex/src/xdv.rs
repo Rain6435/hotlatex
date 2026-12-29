@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use hlx_ps::Layer;
 use hlx_scene::{
     Color, ContentHash, DocumentProperties, FillRule, FillStyle, FontDescriptor, FontId, FontStyle,
     GlyphRun, ImageDescriptor, ImageFormat, ImageItem, PageScene, PathCmd, PathItem, Point,
@@ -15,6 +16,9 @@ use hlx_vfs::Vfs;
 
 use crate::asset_resolver::TexAssetResolver;
 use crate::document::{DocumentRecord, has_unknown_action};
+use crate::dvips::{
+    Content, Draw, Mark, OpenBookmarks, PageProgram, Prologue, change_of, read_note, unchanged,
+};
 use crate::error::TexBridgeError;
 use crate::fonts::{OutlineFont, TexFont, TexFontShape, VfCommand, VirtualShape, scale_dimension};
 use crate::graphics::{PageGraphics, XdvWarning, scene_matrix};
@@ -34,6 +38,9 @@ const DEFAULT_DVI_TO_PT: f64 = 72.0 / (72.27 * 65536.0);
 
 /// Default page origin offset in points (`1 in = 72 pt` in standard DVI).
 const DEFAULT_ORIGIN_PT: (f64, f64) = (72.0, 72.0);
+
+/// Of files from TeX itself, which are for `dvips`. XeTeX counts on from five.
+const DVI_VERSION: u8 = 2;
 
 /// Identity matrix in PDF operand order.
 const IDENTITY_MATRIX: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
@@ -107,6 +114,14 @@ pub struct XdvTranslator {
     document: DocumentRecord,
     /// Size and bounding box of the figure that `psfig` announced.
     tex_figure: Option<[f64; 6]>,
+    /// Of the DVI file, in thousandths.
+    magnification: u32,
+    prologue: Prologue,
+    /// Set on pages that have to run as a program. Nothing is drawn until its end.
+    program: Option<PageProgram>,
+    open_bookmarks: OpenBookmarks,
+    /// The colour in which the page begins.
+    page_color: Color,
     saw_preamble: bool,
     saw_post: bool,
 }
@@ -141,6 +156,11 @@ impl XdvTranslator {
             destinations: DestinationTable::new(),
             document: DocumentRecord::default(),
             tex_figure: None,
+            magnification: 1000,
+            prologue: Prologue::default(),
+            program: None,
+            open_bookmarks: OpenBookmarks::default(),
+            page_color: Color::BLACK,
             saw_preamble: false,
             saw_post: false,
         }
@@ -445,12 +465,21 @@ impl XdvTranslator {
                     return Ok(StepOutcome::NeedMore);
                 }
                 let _ = self.take_bytes(44);
+                if self.xdv_version == DVI_VERSION {
+                    let rest = self.buf.get(self.cursor..).unwrap_or_default();
+                    if !self.ahead.read(rest, self.xdv_version) {
+                        return Ok(StepOutcome::NeedMore);
+                    }
+                    let ahead = std::mem::take(&mut self.ahead);
+                    self.begin_program(&ahead.specials, vfs.zip(resolver));
+                }
                 self.in_page = true;
                 self.regs = DviRegisters::default();
                 self.stack.clear();
                 self.current_page_size = self.default_page_size;
                 self.gfx
                     .begin_page(self.page_counter, self.current_page_size);
+                self.page_color = self.gfx.fill_color();
                 Ok(StepOutcome::Continue)
             }
             // eop
@@ -460,6 +489,9 @@ impl XdvTranslator {
                         offset: op_offset,
                         message: "EOP encountered without matching BOP".to_owned(),
                     });
+                }
+                if let Some(program) = self.program.take() {
+                    self.run_program(program, resources, vfs.zip(resolver))?;
                 }
                 self.in_page = false;
                 let page_index = self.page_counter;
@@ -656,6 +688,10 @@ impl XdvTranslator {
                     });
                 }
                 self.xdv_version = version;
+                self.magnification = mag;
+                if version == DVI_VERSION && self.default_page_size == Size::US_LETTER {
+                    self.default_page_size = Size::A4;
+                }
                 // (num / den) * (mag / 1000) gives units of 1e-7 m per DVI unit.
                 let dvi_meters = (f64::from(num) / f64::from(den)) * (f64::from(mag) / 1000.0);
                 self.dvi_to_pt = dvi_meters * 1e-7 * (72.0 / 0.0254);
@@ -731,6 +767,12 @@ impl XdvTranslator {
     /// Draws a filled rectangle whose lower-left corner is at the cursor.
     fn emit_rule(&mut self, height_dvi: i32, width_dvi: i32) -> Result<(), TexBridgeError> {
         if width_dvi <= 0 || height_dvi <= 0 {
+            return Ok(());
+        }
+        if self.set_aside(|| Content::Rule {
+            height: height_dvi,
+            width: width_dvi,
+        }) {
             return Ok(());
         }
         let origin = self.scene_cursor();
@@ -885,16 +927,27 @@ impl XdvTranslator {
     fn push_char(
         &mut self,
         font: FontId,
-        face: Option<&OutlineFont>,
+        face: Option<&Arc<OutlineFont>>,
         glyph_id: u32,
         unicode_cluster: String,
         size_dvi: i32,
         advance_dvi: i32,
     ) -> Result<(), TexBridgeError> {
+        if self.program.is_some() {
+            self.set_aside(|| Content::Char {
+                font,
+                face: face.cloned(),
+                glyph: glyph_id,
+                text: unicode_cluster,
+                size: size_dvi,
+                advance: advance_dvi,
+            });
+            return Ok(());
+        }
         let size_pt = (f64::from(size_dvi) * self.dvi_to_pt).max(0.1);
         let advance_pt = f64::from(advance_dvi) * self.dvi_to_pt;
         let origin = self.scene_cursor();
-        let (above, below) = glyph_extent(face, glyph_id);
+        let (above, below) = glyph_extent(face.map(Arc::as_ref), glyph_id);
         let bbox = Rect::new(
             canonicalize_zero(origin.x),
             canonicalize_zero(origin.y - size_pt * above),
@@ -1286,9 +1339,21 @@ impl XdvTranslator {
         special: &str,
         resources: &mut ResourceRegistry,
         vfs: Option<&Vfs>,
-        resolver: Option<&mut TexAssetResolver>,
+        mut resolver: Option<&mut TexAssetResolver>,
     ) -> Result<(), TexBridgeError> {
         let trimmed = special.trim();
+        let at = (self.regs.h, self.regs.v);
+        if self.program.is_some()
+            && self.add_to_program(trimmed, at, vfs.zip(resolver.as_deref_mut()))
+        {
+            return Ok(());
+        }
+        if self.xdv_version == DVI_VERSION
+            && (trimmed.starts_with('!') || trimmed.starts_with("header"))
+        {
+            // Read when the page began.
+            return Ok(());
+        }
         if let Some(body) = trimmed.strip_prefix("pdf:") {
             return self.handle_pdf_special(body, resources, vfs, resolver);
         }
@@ -1304,9 +1369,10 @@ impl XdvTranslator {
             return Ok(());
         }
         if let Some(figure) = FigureSpecial::parse(trimmed) {
-            return self.place_postscript(&figure.path, &|area| figure.place(area), resources, {
-                vfs.zip(resolver)
-            });
+            let for_xetex = self.xdv_version != DVI_VERSION;
+            let place = |area| figure.place(area, for_xetex);
+            let files = vfs.zip(resolver);
+            return self.place_postscript(&figure.path, &place, resources, files);
         }
         if let Some(commands) = parse_command(trimmed) {
             return self.run_postscript(commands, resources, vfs, resolver);
@@ -1315,13 +1381,249 @@ impl XdvTranslator {
             match split_command(args) {
                 ("push", spec) => self.push_color(parse_color_spec(spec), spec),
                 ("pop", _) => self.gfx.pop_color(),
+                ("", _) => {}
                 _ => match parse_color_spec(args) {
                     Some(color) => self.gfx.set_color(color),
                     None => self.gfx.warn(format!("unsupported color `{args}`")),
                 },
             }
+            if let Some(program) = &mut self.program {
+                program.set_color(self.gfx.fill_color(), at);
+            }
+        } else if let ("background", args) = split_command(trimmed) {
+            self.set_background(args);
         } else if let Some(message) = unsupported::plain_special(trimmed) {
             self.gfx.warn_once(message);
+        }
+        Ok(())
+    }
+
+    fn set_background(&mut self, color: &str) {
+        match parse_pdf_color(color) {
+            Some(color) => self.gfx.set_background(color),
+            None => self.gfx.warn(format!("unsupported color `{color}`")),
+        }
+    }
+
+    /// Keeps something for the program of the page, if it has one.
+    fn set_aside(&mut self, what: impl FnOnce() -> Content) -> bool {
+        let at = (self.regs.h, self.regs.v);
+        let Some(program) = &mut self.program else {
+            return false;
+        };
+        program.draw(Draw { at, what: what() });
+        true
+    }
+
+    /// Prepares for a page with these specials.
+    fn begin_program(
+        &mut self,
+        specials: &[Vec<u8>],
+        files: Option<(&Vfs, &mut TexAssetResolver)>,
+    ) {
+        let Some((vfs, resolver)) = files else {
+            return;
+        };
+        let mut load = |name: &str| {
+            let file = resolver.resolve_read(name, None, vfs)?;
+            Some(file.bytes)
+        };
+        for problem in self.prologue.read(specials, &mut load) {
+            self.gfx.warn_once(problem);
+        }
+        self.program = self.prologue.needs_program(specials).then(|| {
+            let captures_text = self.prologue.captures_text;
+            PageProgram::new(self.dvi_to_pt, self.magnification, captures_text)
+        });
+    }
+
+    /// Adds a special to the program of the page, and returns whether that is all to do.
+    fn add_to_program(
+        &mut self,
+        special: &str,
+        at: (i64, i64),
+        files: Option<(&Vfs, &mut TexAssetResolver)>,
+    ) -> bool {
+        let Some(program) = &mut self.program else {
+            return false;
+        };
+        let load = |path: &str| {
+            let (vfs, resolver) = files?;
+            Some(resolver.resolve_read(path, None, vfs)?.bytes)
+        };
+        if let Some(figure) =
+            FigureSpecial::parse(special).filter(|_| self.prologue.changes_figures)
+        {
+            let Some(file) = load(&figure.path) else {
+                return false;
+            };
+            program.figure(&figure.options, &file, at);
+            return true;
+        }
+        if let Some([PsCommand::PlotFile(path)]) = parse_command(special).as_deref() {
+            match load(path) {
+                Some(file) => program.file(&file, at),
+                None => self
+                    .gfx
+                    .warn_once(format!("the PostScript figure `{path}` cannot be read")),
+            }
+            return true;
+        }
+        program.special(special, at)
+    }
+
+    /// Runs the PostScript of a page, and draws what was set aside where it says.
+    fn run_program(
+        &mut self,
+        mut program: PageProgram,
+        resources: &mut ResourceRegistry,
+        files: Option<(&Vfs, &mut TexAssetResolver)>,
+    ) -> Result<(), TexBridgeError> {
+        let Some((vfs, resolver)) = files else {
+            return Ok(());
+        };
+        let size = self.current_page_size;
+        let mut load = |name: &str| {
+            let file = resolver.resolve_read(name, None, vfs)?;
+            Some(file.bytes)
+        };
+        let code = program.finish(
+            &self.prologue,
+            size,
+            (self.regs.h, self.regs.v),
+            self.page_color,
+            &mut load,
+        );
+        let page = match code {
+            Some(code) => resolver.run_page(&code, &program, size, vfs),
+            None => {
+                self.gfx
+                    .warn_once("the PostScript files of dvips are missing".to_owned());
+                hlx_ps::Page {
+                    layers: (0..program.runs.len())
+                        .map(|number| Layer::Content {
+                            number,
+                            matrix: unchanged(size.height),
+                            paint: String::new(),
+                            clips: String::new(),
+                        })
+                        .collect(),
+                    ..hlx_ps::Page::default()
+                }
+            }
+        };
+        for warning in page.warnings {
+            self.gfx.warn_once(warning);
+        }
+        for layer in page.layers {
+            match layer {
+                Layer::Operators(operators) => {
+                    let mut pictures = Pictures {
+                        resources,
+                        resolver: None,
+                    };
+                    self.gfx.begin_transform();
+                    let operators = format!("0 g 0 G {operators}");
+                    self.gfx.run_literal(&operators, None, &mut pictures)?;
+                    self.gfx.end_transform();
+                }
+                Layer::Picture(pdf) => {
+                    let hash = resolver.add_picture(pdf);
+                    let image = (ImageFormat::PdfXObject, size, hash);
+                    let corner = Point {
+                        x: 0.0,
+                        y: size.height,
+                    };
+                    let corner = self.gfx.place(corner);
+                    self.place_image_at(corner, image, 1, size, IDENTITY_MATRIX, resources)?;
+                }
+                Layer::Content {
+                    number,
+                    matrix,
+                    paint,
+                    clips,
+                } => {
+                    let run = program.runs.get(number).map_or(&[][..], Vec::as_slice);
+                    let mut operators = format!("{clips}{paint}");
+                    if let Some(change) = change_of(matrix, size.height) {
+                        for value in change {
+                            operators.push_str(&format!("{value} "));
+                        }
+                        operators.push_str("cm");
+                    }
+                    let mut pictures = Pictures {
+                        resources: &mut *resources,
+                        resolver: None,
+                    };
+                    self.gfx.begin_transform();
+                    self.gfx.run_literal(&operators, None, &mut pictures)?;
+                    for draw in run {
+                        self.draw(draw, resources)?;
+                    }
+                    self.gfx.end_transform();
+                }
+            }
+        }
+        for note in &page.notes {
+            if let Some(mark) = read_note(note, size.height, &mut self.open_bookmarks) {
+                self.apply_mark(mark)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn draw(
+        &mut self,
+        draw: &Draw,
+        resources: &mut ResourceRegistry,
+    ) -> Result<(), TexBridgeError> {
+        (self.regs.h, self.regs.v) = draw.at;
+        match &draw.what {
+            Content::Char {
+                font,
+                face,
+                glyph,
+                text,
+                size,
+                advance,
+            } => self.push_char(*font, face.as_ref(), *glyph, text.clone(), *size, *advance),
+            Content::Rule { height, width } => self.emit_rule(*height, *width),
+            Content::Image {
+                image,
+                page,
+                size,
+                matrix,
+            } => self.place_image(*image, *page, *size, *matrix, resources),
+            Content::Figure { image, placement } => {
+                self.place_figure(*image, *placement, resources)
+            }
+        }
+    }
+
+    fn apply_mark(&mut self, mark: Mark) -> Result<(), TexBridgeError> {
+        let height = self.current_page_size.height;
+        match mark {
+            Mark::Annotation([left, bottom, right, top], dictionary) => {
+                if let Some(message) = unsupported::annotation(&dictionary) {
+                    self.gfx.warn_once(message);
+                }
+                if let Some(target) = parse_link_target(&dictionary) {
+                    let rect = Rect::new(
+                        canonicalize_zero(left),
+                        canonicalize_zero(height - top),
+                        canonicalize_zero(right - left),
+                        canonicalize_zero(top - bottom),
+                    )?;
+                    let border = parse_link_border(&dictionary);
+                    self.gfx.push_link(rect, target, border);
+                }
+            }
+            Mark::Destination(name, top) => {
+                let y = canonicalize_zero((height - top).max(0.0));
+                self.destinations.insert(name, (self.page_counter, y));
+            }
+            Mark::Bookmark(arguments) => self.handle_pdf_outline(&arguments),
+            Mark::Entries(object, entries) => self.put_into(object, &entries),
         }
         Ok(())
     }
@@ -1389,8 +1691,22 @@ impl XdvTranslator {
             width: right - left,
             height: top - bottom,
         };
-        let Placement { matrix, clip } = place(figure.bounding_box);
+        let placement = place(figure.bounding_box);
         let image = (ImageFormat::PdfXObject, size, figure.hash);
+        self.place_figure(image, placement, resources)
+    }
+
+    fn place_figure(
+        &mut self,
+        image: (ImageFormat, Size, ContentHash),
+        placement: Placement,
+        resources: &mut ResourceRegistry,
+    ) -> Result<(), TexBridgeError> {
+        if self.set_aside(|| Content::Figure { image, placement }) {
+            return Ok(());
+        }
+        let Placement { matrix, clip } = placement;
+        let size = image.1;
         let Some([x0, y0, x1, y1]) = clip else {
             return self.place_image(image, 1, size, matrix, resources);
         };
@@ -1478,6 +1794,7 @@ impl XdvTranslator {
             }
             "dest" => self.handle_pdf_dest(args),
             "outline" | "out" => self.handle_pdf_outline(args),
+            "bgcolor" | "bgc" | "bg" => self.set_background(args),
             "docinfo" => self.put_into("docinfo", &parse_entries(args).unwrap_or_default()),
             // Another way to add to the catalog.
             "docview" => self.put_into("catalog", &parse_entries(args).unwrap_or_default()),
@@ -1650,6 +1967,26 @@ impl XdvTranslator {
     /// the Y-up PDF `matrix` about that corner.
     fn place_image(
         &mut self,
+        image: (ImageFormat, Size, ContentHash),
+        page: u32,
+        size: Size,
+        matrix: [f64; 6],
+        resources: &mut ResourceRegistry,
+    ) -> Result<(), TexBridgeError> {
+        if self.set_aside(|| Content::Image {
+            image,
+            page,
+            size,
+            matrix,
+        }) {
+            return Ok(());
+        }
+        self.place_image_at(self.scene_cursor(), image, page, size, matrix, resources)
+    }
+
+    fn place_image_at(
+        &mut self,
+        origin: Point,
         (format, intrinsic_size, content_hash): (ImageFormat, Size, ContentHash),
         page: u32,
         size: Size,
@@ -1666,7 +2003,6 @@ impl XdvTranslator {
             intrinsic_size,
             content_hash,
         })?;
-        let origin = self.scene_cursor();
         let dest_rect = Rect::new(
             canonicalize_zero(origin.x),
             canonicalize_zero(origin.y - size.height),

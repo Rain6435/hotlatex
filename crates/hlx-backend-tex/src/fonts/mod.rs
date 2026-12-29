@@ -86,6 +86,10 @@ impl OutlineFont {
         })
     }
 
+    pub(crate) fn file(&self) -> Arc<[u8]> {
+        Arc::clone(&self.bytes)
+    }
+
     /// The glyph at `position` in the font file, which differs for Type 1 fonts.
     pub(crate) fn glyph_at(&self, position: u32) -> u32 {
         match u32::from(self.first_glyph) {
