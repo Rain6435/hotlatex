@@ -264,8 +264,8 @@ pub(crate) struct HostState {
     tree: Arc<TexTree>,
     memory: Option<Memory>,
     pub(crate) files: FileState,
-    /// Contents of the files that were written. They only grow, so a prefix of them is an earlier
-    /// state.
+    /// Contents of the files that were written. A prefix of them is an earlier state, because
+    /// engines only go back to fill in the length of a PDF stream, never across a safe point.
     outputs: Vec<Vec<u8>>,
     output_size: usize,
     terminal: Vec<u8>,
@@ -394,6 +394,10 @@ impl HostState {
                 }
             }
         };
+        let position = match source {
+            Source::Output(index) if write => self.outputs.get(index).map_or(0, Vec::len),
+            _ => 0,
+        };
         let mut fd = 3;
         for used in self.files.descriptors.keys() {
             if *used != fd {
@@ -405,7 +409,7 @@ impl HostState {
             fd,
             Descriptor {
                 path: Arc::from(path),
-                position: 0,
+                position,
                 source,
                 writable: write,
             },
@@ -470,7 +474,7 @@ impl HostState {
         }
     }
 
-    fn append(&mut self, fd: i32, data: &[u8]) -> Result<()> {
+    fn write(&mut self, fd: i32, data: &[u8]) -> Result<()> {
         let output = match self.files.descriptors.get_mut(&fd) {
             Some(file) => match file.source {
                 Source::Output(index) if file.writable => {
@@ -489,8 +493,18 @@ impl HostState {
         if self.output_size > limit {
             return Err(fault(WasmTexError::OutputLimit { limit }));
         }
-        output.extend_from_slice(data);
-        file.position = output.len();
+        // An engine may seek anywhere, but not make the file larger than its limit by that.
+        let end = file.position.saturating_add(data.len());
+        if end > limit {
+            return Err(fault(WasmTexError::OutputLimit { limit }));
+        }
+        if end > output.len() {
+            output.resize(end, 0);
+        }
+        if let Some(target) = output.get_mut(file.position..end) {
+            target.copy_from_slice(data);
+        }
+        file.position = end;
         Ok(())
     }
 }
@@ -643,7 +657,7 @@ fn fd_write(
     let memory = memory(&mut caller)?;
     for (address, length) in parts(&mut caller, list, count)? {
         let (bytes, state) = memory.data_and_store_mut(&mut caller);
-        state.append(fd, slice(bytes, address, length)?)?;
+        state.write(fd, slice(bytes, address, length)?)?;
         total = total.saturating_add(length);
     }
     write(&mut caller, out, &total.to_le_bytes())?;

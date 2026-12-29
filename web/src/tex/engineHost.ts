@@ -3,19 +3,23 @@ import type { TexTree } from './texTree.ts';
 /** Directory of the project files, which is also the engines' working directory. */
 export const WORK = '/work';
 
-/** File that an engine is writing. It only grows, so a prefix of it is an earlier state. */
+/**
+ * File that an engine is writing. A prefix of it is an earlier state, because engines only go back
+ * to fill in the length of a PDF stream, and never do so across a safe point.
+ */
 export class OutputFile {
   #bytes = new Uint8Array(4096);
   length = 0;
 
-  append(data: Uint8Array): void {
-    const length = this.length + data.length;
+  write(position: number, data: Uint8Array): void {
+    const length = Math.max(this.length, position + data.length);
     if (length > this.#bytes.length) {
       const grown = new Uint8Array(Math.max(length, this.#bytes.length * 2));
       grown.set(this.#bytes.subarray(0, this.length));
       this.#bytes = grown;
     }
-    this.#bytes.set(data, this.length);
+    this.#bytes.fill(0, this.length, Math.max(this.length, position));
+    this.#bytes.set(data, position);
     this.length = length;
   }
 
@@ -208,7 +212,7 @@ export class EngineHost {
     while (this.files.descriptors.has(fd)) {
       fd += 1;
     }
-    this.files.descriptors.set(fd, { path, position: 0, output, contents });
+    this.files.descriptors.set(fd, { path, position: output?.length ?? 0, output, contents });
     return fd;
   }
 
@@ -292,8 +296,8 @@ export class EngineHost {
       const length = view.getUint32(list + i * 8 + 4, true);
       const part = new Uint8Array(this.memory.buffer, address, length);
       if (file?.output) {
-        file.output.append(part);
-        file.position = file.output.length;
+        file.output.write(file.position, part);
+        file.position += length;
       } else if (this.terminal.length < 100_000) {
         this.terminal += this.#decoder.decode(part);
       }
