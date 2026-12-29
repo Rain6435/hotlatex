@@ -12,7 +12,6 @@ use hlx_engine::{CompactionPolicy, EngineEvent, HotLatexEngine, Rect, RevisionPa
 
 use crate::cli::{BackendArgs, default_output_path, new_engine};
 use crate::diagnostics::print_diagnostics;
-use crate::diff::compute_minimal_utf8_edit;
 use crate::error::CliError;
 use crate::project::{ProjectWorkspace, deterministic_doc_seed, modified_time};
 
@@ -207,6 +206,7 @@ pub(crate) fn run_watch(
     engine.set_viewport(vp_idx..=vp_idx);
 
     let mut writer = PdfDiskWriter::write_initial(&output_path, &init.pdf_bytes)?;
+    print_diagnostics(&workspace.take_encoding_notes(), &workspace);
     let (init_errors, _) = print_diagnostics(&init.diagnostics, &workspace);
     let init_err_word = if init_errors == 1 { "error" } else { "errors" };
     println!(
@@ -239,6 +239,7 @@ pub(crate) fn run_watch(
         if !changed {
             continue;
         }
+        print_diagnostics(&workspace.take_encoding_notes(), &workspace);
 
         let _ = engine.compile_viewport_now()?;
         let vp_events = engine.poll_events();
@@ -361,6 +362,7 @@ fn poll_and_apply_changes(
 ) -> Result<bool, CliError> {
     let tracked = workspace.tracked_file_ids();
     let mut any_changed = false;
+    let mut any_text_changed = false;
 
     for file_id in tracked {
         let Some((disk_path, is_text, vpath, last_modified)) = workspace
@@ -387,25 +389,11 @@ fn poll_and_apply_changes(
         }
 
         if is_text {
-            let Ok(new_text) = std::str::from_utf8(&new_bytes) else {
-                eprintln!(
-                    "warning: ignoring non-UTF-8 save in `{}`",
-                    disk_path.display()
-                );
-                continue;
-            };
-            let old_text = workspace
+            any_text_changed |= workspace
                 .file(file_id)
-                .and_then(|f| f.last_text.clone())
-                .unwrap_or_default();
-            let Some((range, replacement)) = compute_minimal_utf8_edit(&old_text, new_text) else {
+                .is_some_and(|file| file.last_bytes != new_bytes);
+            if !workspace.update_text(file_id, new_bytes, engine)? {
                 continue;
-            };
-
-            let _ = engine.apply_edit(file_id, range, replacement)?;
-            if let Some(entry) = workspace.file_mut(file_id) {
-                entry.last_text = Some(new_text.to_owned());
-                entry.last_bytes = new_bytes;
             }
             workspace.discover_new_references(file_id, engine)?;
             any_changed = true;
@@ -424,6 +412,9 @@ fn poll_and_apply_changes(
         }
     }
 
+    if any_text_changed {
+        any_changed |= workspace.update_encodings(engine)?;
+    }
     Ok(any_changed)
 }
 
@@ -448,7 +439,7 @@ mod tests {
     }
 
     /// Writes a file with a modification time that differs from all others.
-    fn write(path: &Path, text: &str, seconds: u64) {
+    fn write(path: &Path, text: impl AsRef<[u8]>, seconds: u64) {
         fs::write(path, text).unwrap();
         let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + seconds);
         let file = fs::File::options().write(true).open(path).unwrap();
@@ -487,6 +478,71 @@ mod tests {
         }
         assert!(!poll_and_apply_changes(&mut workspace, &mut engine).unwrap());
         fs::remove_dir_all(base).unwrap();
+    }
+
+    /// Source in Latin-1.
+    fn latin1(text: &str) -> Vec<u8> {
+        text.chars().map(|c| u8::try_from(c).unwrap()).collect()
+    }
+
+    #[test]
+    fn edits_of_other_encodings_are_followed() {
+        // The engine gets a copy in UTF-8, except for the backend that reads bytes itself. For
+        // XeLaTeX, that copy also says that it is UTF-8.
+        for backend in [BackendArg::Rust, BackendArg::Tex, BackendArg::WasmTex] {
+            let base = directory(&format!("encodings-{backend:?}"));
+            let main = base.join("paper/main.tex");
+            let part = base.join("paper/part.tex");
+            let source = |encoding: &str, word: &str| {
+                format!("\\usepackage[{encoding}]{{inputenc}}\n\\input{{part}} {word}")
+            };
+            write(&main, latin1(&source("latin1", "é")), 1);
+            write(&part, latin1("¤é"), 1);
+
+            let mut engine = HotLatexEngine::new(EngineConfig::default()).unwrap();
+            let mut workspace = ProjectWorkspace::load_into(&main, &mut engine, backend).unwrap();
+            assert_eq!(text(&workspace, "part.tex"), Some("¤é"));
+            let keeps_bytes = backend == BackendArg::WasmTex;
+            let notes = if keeps_bytes { 0 } else { 2 };
+            assert_eq!(workspace.take_encoding_notes().len(), notes);
+
+            let mut poll = |workspace: &mut ProjectWorkspace, main_text: &str, part_text: &str| {
+                assert!(poll_and_apply_changes(workspace, &mut engine).unwrap());
+                assert!(!poll_and_apply_changes(workspace, &mut engine).unwrap());
+                for (name, expected) in [("main.tex", main_text), ("part.tex", part_text)] {
+                    assert_eq!(text(workspace, name), Some(expected), "{backend:?}");
+                    let ids = workspace.tracked_file_ids().into_iter();
+                    let file = ids.map(|id| (id, workspace.file(id).unwrap()));
+                    let (id, file) = file.into_iter().find(|(_, f)| f.vpath == name).unwrap();
+                    let length = match backend {
+                        BackendArg::WasmTex => file.last_bytes.len(),
+                        BackendArg::Rust => expected.len(),
+                        BackendArg::Tex => expected.replace("[latin", "[utf").len(),
+                    };
+                    assert_eq!(engine.line_index(id).unwrap().len(), length, "{backend:?}");
+                }
+                workspace.take_encoding_notes().len()
+            };
+
+            // Nothing new to say about an edit.
+            write(&part, latin1("¤éà"), 2);
+            let main_text = source("latin1", "é");
+            assert_eq!(poll(&mut workspace, &main_text, "¤éà"), 0);
+            // The main file decides how the other one is read.
+            write(&main, latin1(&source("latin9", "é")), 3);
+            let main_text = source("latin9", "é");
+            assert_eq!(poll(&mut workspace, &main_text, "€éà"), notes);
+            // An editor saves it as UTF-8, and then not.
+            write(&part, "é€", 4);
+            assert_eq!(poll(&mut workspace, &main_text, "é€"), 0);
+            write(&part, "é€e", 5);
+            assert_eq!(poll(&mut workspace, &main_text, "é€e"), 0);
+            write(&part, latin1("è¤"), 6);
+            assert_eq!(poll(&mut workspace, &main_text, "è€"), notes / 2);
+
+            assert_eq!(fs::read(&part).unwrap(), latin1("è¤"));
+            fs::remove_dir_all(base).unwrap();
+        }
     }
 
     #[cfg(unix)]

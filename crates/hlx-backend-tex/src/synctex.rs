@@ -349,8 +349,7 @@ impl SourceSpanStore {
         {
             return Ok(());
         }
-        let text = String::from_utf8_lossy(&resolved.bytes);
-        let line_index = LineIndex::new(&text);
+        let line_index = LineIndex::from_bytes(&resolved.bytes);
         let line_count = line_index.line_count();
         let mut ranges = Vec::with_capacity(line_count as usize);
         for line in 0..line_count {
@@ -358,9 +357,9 @@ impl SourceSpanStore {
             let end = if line + 1 < line_count {
                 line_index
                     .line_col_utf8_to_offset(line + 1, 0)
-                    .unwrap_or(text.len())
+                    .unwrap_or(line_index.len())
             } else {
-                text.len()
+                line_index.len()
             };
             ranges.push(ByteRange::new(start, end.max(start))?);
         }

@@ -6,6 +6,9 @@ use hlx_vfs::FileId;
 
 use crate::project::ProjectWorkspace;
 
+pub(crate) const NAME_THE_ENCODING: &str =
+    "save the file as UTF-8, or name its encoding, such as \\usepackage[latin1]{inputenc}";
+
 /// Formats a single [`Diagnostic`] in a rustc-style layout with `file:line:col` and help text.
 pub(crate) fn format_diagnostic<'a>(
     diag: &Diagnostic,
@@ -66,7 +69,12 @@ pub(crate) fn format_diagnostic<'a>(
         }
     }
 
-    if let Some(suggestion) = &diag.suggestion {
+    // LaTeX reads source without `inputenc` as UTF-8, and says this about any other.
+    let encoding = diag
+        .message
+        .contains("Invalid UTF-8 byte")
+        .then_some(NAME_THE_ENCODING);
+    if let Some(suggestion) = diag.suggestion.as_deref().or(encoding) {
         let _ = writeln!(out, "  = help: {suggestion}");
     }
 

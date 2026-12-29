@@ -24,6 +24,8 @@
 - Stops a document that runs in an endless loop, or needs too much memory or disk space, with an error (`--backend wasmtex`).
 - Reads only files in the folder of the main file with `--backend wasmtex`, also when a link leads elsewhere.
 - Contains the crate `option-ext` under the MPL 2.0, for the cache of the full LaTeX engine. All other crates have permissive licenses.
+- Accepts source files that are not UTF-8, such as Latin-1. Files on disk are never changed. With `--backend wasmtex`, TeX reads the bytes as they are and `inputenc` decodes them, as in pdfLaTeX. The other backends get a copy in UTF-8: `hlx` takes the encoding from `inputenc`, or else guesses Windows-1252, and says which one it used.
+- Documents for LaTeX 2.09 (`\documentstyle`) no longer fail because of the banner that LaTeX prints for them (TeX backend and `--backend wasmtex`).
 - `hlx watch` notices edits that were made while the document compiled for the first time.
 - Needs Rust 1.98 to build `hlx`.
 

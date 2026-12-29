@@ -1288,3 +1288,32 @@ Text.
     engine.drive_to_convergence().unwrap();
     assert!(image_warnings(&engine).is_empty());
 }
+
+#[test]
+fn contents_can_be_replaced_by_other_encodings() {
+    let mut engine = HotLatexEngine::new(EngineConfig {
+        enable_background_worker: false,
+        ..EngineConfig::default()
+    })
+    .unwrap();
+    let source = "\\documentclass{article}\\begin{document}é\\end{document}";
+    let root = engine
+        .mount_file("main.tex", source.as_bytes().to_vec())
+        .unwrap();
+    engine.open_root("main.tex").unwrap();
+    engine.apply_edit(root, 0..0, "% \n").unwrap();
+
+    // Also after an edit, and nothing of the old text is left.
+    let latin1 = b"\\documentclass{article}\\begin{document}\xe9\n\\end{document}";
+    let ticket = engine.replace_contents(root, latin1.to_vec()).unwrap();
+    assert!(!ticket.was_noop);
+    assert_eq!(engine.line_index(root).unwrap().len(), latin1.len());
+    assert!(engine.apply_edit(root, 0..0, "x").is_err());
+    let again = engine.replace_contents(root, latin1.to_vec()).unwrap();
+    assert!(again.was_noop);
+
+    let changed = source.replace('é', "e");
+    engine.replace_contents(root, changed.into_bytes()).unwrap();
+    engine.drive_to_convergence().unwrap();
+    assert!(engine.diagnostics().is_empty());
+}

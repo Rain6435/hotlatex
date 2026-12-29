@@ -5,6 +5,7 @@ mod cli;
 mod commands;
 mod diagnostics;
 mod diff;
+mod encoding;
 mod error;
 mod project;
 mod project_files;

@@ -13,14 +13,15 @@ document with an error, which counts as a failure.
 
 | Documents | With a reference | Command line passes | Web page passes | Built-in passes |
 | --- | --- | --- | --- | --- |
-| arXiv papers, 1999 to 2025 | 22 of 27 | 17 | 13 | 0 |
+| arXiv papers, 1999 to 2025 | 22 of 27 | 19 | 13 | 0 |
 | Everyday LaTeX | 30 of 30 | 28 | 29 | 1 |
 | Classes | 15 of 16 | 10 | 11 | 0 |
 | Packages | 29 of 31 | 21 | 22 | 0 |
 | Engine features | 6 of 11 | 1 | 2 | 0 |
 | Languages | 9 of 10 | 2 | 2 | 0 |
 
-Five arXiv papers do not compile with this TeX Live either. The small documents probe suspected gaps,
+Five arXiv papers do not compile with this TeX Live either. One of them, 1306.0216, is not UTF-8 and names
+no encoding, so LaTeX and `hlx` report the same two errors. The small documents probe suspected gaps,
 so only the arXiv row says something about real documents, and it is far too small for a rate.
 The references use another date than both engines, which explains some of the failures
 of the small documents, such as `beamer` and `german`.
@@ -35,7 +36,7 @@ documents it said nothing about the difference.
 | --- | --- |
 | 1806.00674, 1906.00274, 2506.02360 | The paper comes with a `.bbl` file and without `.bib`, as arXiv asks. That build ran BibTeX anyway and replaced the list with an empty one. Fixed since; they pass on the command line. |
 | 1806.00265 | One interlaced PNG image stopped the whole document after the first page. Fixed since; it passes on the command line. |
-| 1606.00189, hep-th/9906015 | Command line only: `hlx` refuses source files that are not UTF-8. |
+| 1606.00189, hep-th/9906015 | The source is not UTF-8, which `hlx` refused. The banner of LaTeX 2.09 documents also counted as an error. Fixed since; they pass on the command line. |
 | 2506.01282 | `microtype` cannot stretch fonts in XeTeX, so lines break elsewhere. |
 | math/9906005 | AMS-TeX, not LaTeX. |
 | 1906.01441 | `hyperref` with the option `dvipdfm` is an error in XeTeX. Whether this explains the missing page is not checked. |

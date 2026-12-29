@@ -339,6 +339,27 @@ impl HotLatexEngine {
             }
         }
 
+        Ok(self.schedule_edit(summary))
+    }
+
+    /// Replaces the whole content of `file_id`, and schedules a compile like [`Self::apply_edit`].
+    ///
+    /// The new content does not have to be UTF-8. This is the way to edit a file in another
+    /// encoding, which only the TeX backends can read.
+    pub fn replace_contents(
+        &mut self,
+        file_id: FileId,
+        bytes: impl Into<Arc<[u8]>>,
+    ) -> Result<EditTicket, EngineError> {
+        let summary = self.vfs.set_overlay(file_id, bytes)?;
+        self.tracked_files.insert(file_id);
+        if !summary.is_noop() {
+            self.refresh_live_line_index(file_id);
+        }
+        Ok(self.schedule_edit(summary))
+    }
+
+    fn schedule_edit(&mut self, summary: EditSummary) -> EditTicket {
         // Always cancel any stale in-flight compile on new keystrokes.
         self.active_cancel.cancel();
         self.active_cancel = CancelToken::new();
@@ -366,13 +387,13 @@ impl HotLatexEngine {
             self.pending_edits.push(summary.clone());
         }
 
-        Ok(EditTicket {
+        EditTicket {
             edit_revision: self.edit_revision,
-            file_id,
+            file_id: summary.file_id,
             file_revision: summary.new_revision,
             summary,
             was_noop,
-        })
+        }
     }
 
     /// Returns a clone of the current active [`CancelToken`].
@@ -757,7 +778,11 @@ impl HotLatexEngine {
     /// Returns a snapshot of the live [`LineIndex`] for `file_id`, if tracked.
     #[must_use]
     pub fn line_index(&self, file_id: FileId) -> Option<LineIndex> {
-        self.live_line_indices.get(&file_id).cloned()
+        self.live_line_indices.get(&file_id).cloned().or_else(|| {
+            // Files that are not UTF-8 are mostly images, so their lines are only looked up here.
+            let file = self.vfs.read(file_id).ok()?;
+            Some(LineIndex::from_bytes(&file.bytes))
+        })
     }
 
     fn ensure_initialized(&self) -> Result<(), EngineError> {
@@ -797,10 +822,9 @@ impl HotLatexEngine {
     }
 
     fn refresh_live_line_index(&mut self, file_id: FileId) {
-        if let Ok(resolved) = self.vfs.read(file_id)
-            && let Ok(text) = std::str::from_utf8(&resolved.bytes)
-        {
-            self.live_line_indices.insert(file_id, LineIndex::new(text));
+        if let Ok(resolved) = self.vfs.read(file_id) {
+            let line_index = LineIndex::from_bytes(&resolved.bytes);
+            self.live_line_indices.insert(file_id, line_index);
         }
     }
 
