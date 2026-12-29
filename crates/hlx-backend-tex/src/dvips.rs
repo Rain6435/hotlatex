@@ -588,14 +588,17 @@ pub(crate) fn read_note(note: &Note, height: f64, open: &mut OpenBookmarks) -> O
             Some(Mark::Bookmark(bookmark))
         }
         "DOCINFO" => Some(Mark::Entries("docinfo", note.entries.clone())),
+        "PAGE" => Some(Mark::Entries("thispage", note.entries.clone())),
         "DOCVIEW" => Some(Mark::Entries("catalog", note.entries.clone())),
         "PUT" => {
             let (_, target) = note.entries.first()?;
             let (_, value) = note.entries.get(1)?;
-            (target == "{Catalog}")
-                .then(|| parse_entries(value))
-                .flatten()
-                .map(|entries| Mark::Entries("catalog", entries))
+            let name = match target.trim() {
+                "{Catalog}" => "catalog",
+                "{ThisPage}" => "thispage",
+                _ => return None,
+            };
+            Some(Mark::Entries(name, parse_entries(value)?))
         }
         _ => None,
     }

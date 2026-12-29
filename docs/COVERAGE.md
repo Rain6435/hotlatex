@@ -84,6 +84,8 @@ little about how many real documents work.
 Among the 200 arXiv papers, 130 still pass. 0903.2161 passes now. cond-mat/0205202 no longer does: 0.21% of
 the pixels of a page differ where 0.20% are allowed, and 0.20% did before. The page looks the same.
 
+Pages that `pdflscape` turns look the same as with TeX Live with all four engines, measured on 2026-12-29 with one document.
+
 ## Why arXiv papers fail with full LaTeX
 
 | Paper | Reason |
