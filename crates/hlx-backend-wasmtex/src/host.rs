@@ -3,7 +3,7 @@
 //! Engines come from the user's TeX files and process untrusted documents, so every address and
 //! length that they pass is checked, and an engine that misbehaves gets an error instead of a panic.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,7 @@ use crate::checkpoint::{self, Pass};
 use crate::config::Limits;
 use crate::error::WasmTexError;
 use crate::project::{SharedProject, WORK, common_prefix, in_project, lock, resolve_path};
+use crate::wasi;
 
 // Error numbers of Emscripten, which are negated in results of the `hlx` functions.
 const ENOENT: i32 = 44;
@@ -29,8 +30,13 @@ const EPERM: i32 = 63;
 const ENOSYS: i32 = 52;
 const EMFILE: i32 = 33;
 
+/// Module of the functions that all programs share.
+pub(crate) const WASI: &str = "wasi_snapshot_preview1";
+
 /// Longest file name that an engine may ask for.
 const MAX_NAME: usize = 4096;
+/// Longest command that a document may give.
+const MAX_COMMAND: usize = 1 << 20;
 /// Open files. XeTeX keeps those of its fonts open.
 const MAX_DESCRIPTORS: usize = 4096;
 /// Parts of one read or write. The C library uses two.
@@ -40,6 +46,9 @@ const MAX_TERMINAL: usize = 100_000;
 const MAX_TABLE: usize = 1 << 20;
 /// Time that an engine gets to reach a safe point after its run was cancelled.
 const CANCEL_GRACE: Duration = Duration::from_millis(500);
+
+/// Empty file by which LaTeX packages tell Unix from Windows.
+const NO_FILE: &str = "/dev/null";
 
 /// Where LuaLaTeX keeps what it has read from fonts.
 const CACHE: &str = "/texmf/luatex-cache/";
@@ -155,6 +164,8 @@ pub(crate) struct FileState {
     written: BTreeMap<String, usize>,
     /// Project files that were read, or looked for.
     pub(crate) reads: BTreeMap<String, ReadRecord>,
+    /// Those of `written` that a command of the document made. Each run makes them again.
+    by_command: BTreeSet<String>,
     /// What the names of all these files count, see [`NAME_COST`].
     name_size: usize,
 }
@@ -302,6 +313,8 @@ pub(crate) struct HostState {
     pub(crate) cache: Cache,
     /// What later runs of Biber start from.
     pub(crate) loaded: Option<Loaded>,
+    /// Jobs for Pygments, by the files for their results.
+    pub(crate) requests: BTreeMap<String, String>,
 }
 
 impl HostState {
@@ -336,6 +349,7 @@ impl HostState {
             pass,
             cache: Cache::default(),
             loaded: None,
+            requests: BTreeMap::new(),
         }
     }
 
@@ -363,10 +377,11 @@ impl HostState {
             .map_or(&[], Vec::as_slice)
     }
 
-    /// Project files that this run wrote.
+    /// Project files that this run wrote, without those of commands.
     pub(crate) fn project_outputs(&self) -> impl Iterator<Item = (&str, &[u8])> {
         self.files.written.iter().filter_map(|(path, index)| {
-            Some((in_project(path)?, self.outputs.get(*index)?.as_slice()))
+            let path = in_project(path).filter(|_| !self.files.by_command.contains(path))?;
+            Some((path, self.outputs.get(*index)?.as_slice()))
         })
     }
 
@@ -414,7 +429,10 @@ impl HostState {
         for (output, length) in self.outputs.iter_mut().zip(&saved.lengths) {
             output.truncate(*length);
         }
-        self.output_size = self.outputs.iter().map(Vec::len).sum();
+        self.requests
+            .retain(|name, _| saved.state.reads.contains_key(name));
+        let requests: usize = self.requests.values().map(String::len).sum();
+        self.output_size = self.outputs.iter().map(Vec::len).sum::<usize>() + requests;
         self.saved_lengths.clone_from(&saved.lengths);
         self.files = saved.state.clone();
     }
@@ -461,7 +479,7 @@ impl HostState {
         Ok(contents)
     }
 
-    fn open(&mut self, name: &str, write: bool, append: bool) -> Result<i32> {
+    pub(crate) fn open(&mut self, name: &str, write: bool, append: bool) -> Result<i32> {
         let path = resolve_path(name);
         if self.files.descriptors.len() >= MAX_DESCRIPTORS {
             return Ok(-EMFILE);
@@ -471,6 +489,7 @@ impl HostState {
             Some(index) if !write || append => Source::Output(index),
             _ if write => {
                 self.charge_name(&path)?;
+                self.files.by_command.remove(&path);
                 let kept = match in_project(&path) {
                     _ if !append => None,
                     Some(path) => self.note_read(path)?,
@@ -483,6 +502,7 @@ impl HostState {
                 self.files.written.insert(path.clone(), index);
                 Source::Output(index)
             }
+            _ if path == NO_FILE => Source::Tree(Arc::from([])),
             _ => {
                 let source = match in_project(&path) {
                     Some(path) => self.note_read(path)?.map(|_| Source::Project),
@@ -502,7 +522,7 @@ impl HostState {
             _ => 0,
         };
         let mut fd = 3;
-        for used in self.files.descriptors.keys() {
+        for (used, _) in self.files.descriptors.range(fd..) {
             if *used != fd {
                 break;
             }
@@ -521,7 +541,7 @@ impl HostState {
     }
 
     /// Returns 0 for no file, 1 for a file and 2 for a directory, and the size of a file.
-    fn stat(&mut self, name: &str) -> Result<(i32, usize)> {
+    pub(crate) fn stat(&mut self, name: &str) -> Result<(i32, usize)> {
         let path = resolve_path(name);
         if path == WORK {
             return Ok((2, 1));
@@ -541,7 +561,7 @@ impl HostState {
             }
             return Ok((1, contents.len()));
         }
-        if self.cache.contains_key(&path) {
+        if self.cache.contains_key(&path) || path == NO_FILE {
             return Ok((1, 1));
         }
         // Files of the tree have no size here, because that would unpack them.
@@ -564,7 +584,35 @@ impl HostState {
         })
     }
 
-    fn size(&self, fd: i32) -> Result<Option<usize>> {
+    /// Puts a file with `contents` in place of the standard input.
+    pub(crate) fn set_input(&mut self, contents: &[u8]) {
+        let input = Descriptor {
+            path: Arc::from("/dev/stdin"),
+            position: 0,
+            source: Source::Tree(Arc::from(contents)),
+            writable: false,
+        };
+        self.files.descriptors.insert(0, input);
+    }
+
+    /// Path of an open file, and how far it was read or written.
+    pub(crate) fn descriptor(&self, fd: i32) -> Option<(&str, usize)> {
+        let file = self.files.descriptors.get(&fd)?;
+        Some((&file.path, file.position))
+    }
+
+    /// Opens the root directory, in which programs with folders look for all files.
+    pub(crate) fn open_root(&mut self) {
+        let root = Descriptor {
+            path: Arc::from("/"),
+            position: 0,
+            source: Source::Tree(Arc::from([])),
+            writable: false,
+        };
+        self.files.descriptors.insert(3, root);
+    }
+
+    pub(crate) fn size(&self, fd: i32) -> Result<Option<usize>> {
         match self.files.descriptors.get(&fd) {
             Some(file) => self.with_contents(file, <[u8]>::len).map(Some),
             None => Ok((0..3).contains(&fd).then_some(0)),
@@ -702,7 +750,7 @@ pub(crate) fn read_numbers(memory: &[u8], address: u32, count: usize) -> Result<
     Ok(numbers.iter().copied().map(u32::from_le_bytes).collect())
 }
 
-fn write(caller: &mut Caller<'_, HostState>, address: i32, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write(caller: &mut Caller<'_, HostState>, address: i32, bytes: &[u8]) -> Result<()> {
     let memory = memory(caller)?;
     let length = u32::try_from(bytes.len()).map_err(|_| protocol_error("a result is too long"))?;
     slice_mut(memory.data_mut(caller), address.cast_unsigned(), length)?.copy_from_slice(bytes);
@@ -710,6 +758,10 @@ fn write(caller: &mut Caller<'_, HostState>, address: i32, bytes: &[u8]) -> Resu
 }
 
 fn string(caller: &mut Caller<'_, HostState>, address: i32) -> Result<String> {
+    string_up_to(caller, address, MAX_NAME)
+}
+
+fn string_up_to(caller: &mut Caller<'_, HostState>, address: i32, limit: usize) -> Result<String> {
     let memory = memory(caller)?;
     let bytes = memory
         .data(&*caller)
@@ -717,9 +769,9 @@ fn string(caller: &mut Caller<'_, HostState>, address: i32) -> Result<String> {
         .ok_or_else(|| protocol_error("it used an address outside its memory"))?;
     let end = bytes
         .iter()
-        .take(MAX_NAME)
+        .take(limit)
         .position(|byte| *byte == 0)
-        .ok_or_else(|| protocol_error("a file name is too long"))?;
+        .ok_or_else(|| protocol_error("a file name or a command is too long"))?;
     Ok(String::from_utf8_lossy(&bytes[..end]).into_owned())
 }
 
@@ -880,6 +932,63 @@ fn position(mut caller: Caller<'_, HostState>, fd: i32, position: i32) {
     }
 }
 
+/// Carries out a command of the document. No other program starts.
+fn system(mut caller: Caller<'_, HostState>, command: i32) -> Result<i32> {
+    /// Status of a shell that does not find a program, as `system` returns it.
+    const NOT_FOUND: i32 = 127 << 8;
+    if command == 0 {
+        // Whether there is a shell.
+        return Ok(1);
+    }
+    let command = string_up_to(&mut caller, command, MAX_COMMAND)?;
+    let status = hlx_shell::run(&command, caller.data_mut())?;
+    Ok(status.map_or(NOT_FOUND, |status| status << 8))
+}
+
+/// Files for the commands of a document.
+impl hlx_shell::Files for HostState {
+    type Error = wasmtime::Error;
+
+    fn read(&mut self, name: &str) -> Result<Option<Vec<u8>>> {
+        let path = resolve_path(name);
+        if self.files.written.contains_key(&path) {
+            return Ok(Some(self.output(&path).to_vec()));
+        }
+        let contents = match in_project(&path) {
+            Some(path) => {
+                let contents = self.note_read(path)?;
+                if let Some(record) = self.files.reads.get_mut(path) {
+                    record.extent = Extent::Whole;
+                }
+                contents
+            }
+            None => self.tree.read(&path).map_err(fault)?,
+        };
+        Ok(contents.map(|bytes| bytes.to_vec()))
+    }
+
+    fn write(&mut self, name: &str, contents: &[u8]) -> Result<()> {
+        let fd = self.open(name, true, false)?;
+        let result = Self::write(self, fd, contents);
+        self.files.descriptors.remove(&fd);
+        self.files.by_command.insert(resolve_path(name));
+        result
+    }
+
+    fn remove(&mut self, name: &str) -> Result<()> {
+        self.files.written.remove(&resolve_path(name));
+        Ok(())
+    }
+
+    fn request(&mut self, result: &str, job: &str) -> Result<()> {
+        if !self.requests.contains_key(result) {
+            self.charge(job.len())?;
+            self.requests.insert(result.to_owned(), job.to_owned());
+        }
+        Ok(())
+    }
+}
+
 fn string_sizes(
     caller: &mut Caller<'_, HostState>,
     strings: &[String],
@@ -922,6 +1031,12 @@ pub(crate) fn linker(module: &Module) -> Result<Linker<HostState>> {
             continue;
         };
         let types: Vec<ValType> = function.results().collect();
+        // Only the functions of Emscripten return negative numbers for errors.
+        let error = if import.module() == WASI {
+            ENOSYS
+        } else {
+            -ENOSYS
+        };
         linker.func_new(
             import.module(),
             import.name(),
@@ -929,7 +1044,7 @@ pub(crate) fn linker(module: &Module) -> Result<Linker<HostState>> {
             move |_, _, results| {
                 for (result, kind) in results.iter_mut().zip(&types) {
                     *result = match kind {
-                        ValType::I32 => Val::I32(-ENOSYS),
+                        ValType::I32 => Val::I32(error),
                         ValType::I64 => Val::I64(-i64::from(ENOSYS)),
                         _ => return Err(protocol_error("it called an unknown function")),
                     };
@@ -981,7 +1096,6 @@ pub(crate) fn linker(module: &Module) -> Result<Linker<HostState>> {
     // The clock of the runtime ends loops that never get to a safe point.
     linker.func_wrap("hlx", "tick", || {})?;
 
-    const WASI: &str = "wasi_snapshot_preview1";
     linker.func_wrap(
         WASI,
         "args_sizes_get",
@@ -1031,7 +1145,8 @@ pub(crate) fn linker(module: &Module) -> Result<Linker<HostState>> {
         Err(Signal::Exit(status).into())
     })?;
     linker.func_wrap("env", "emscripten_notify_memory_growth", |_: i32| {})?;
-
+    linker.func_wrap("env", "_emscripten_system", system)?;
+    wasi::add_functions(&mut linker)?;
     Ok(linker)
 }
 

@@ -190,6 +190,11 @@ export function needsBiber(source: string): boolean {
   return load !== null && !/\bbackend\s*=\s*\{?\s*bibtex/.test(load[1] ?? '');
 }
 
+/** Whether LaTeX source loads a package that highlights code with Pygments. */
+export function needsPygments(source: string): boolean {
+  return /\\usepackage\s*(\[[^\]]*\])?\s*\{[^}]*\bminted\b[^}]*\}/.test(source);
+}
+
 /** Returns the file names of the classes and packages that LaTeX source loads. */
 export function loadedPackages(source: string): Set<string> {
   const names = new Set<string>(['latex.ltx', 'size10.clo', 'l3backend-xetex.def']);

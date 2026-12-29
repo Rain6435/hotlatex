@@ -50,7 +50,7 @@ and the headers of dvips, which `../xetex-wasm/pack.py` packs. Remove them to go
 
 ## Limits
 
-- The limits of the packed TeX Live apply: xindy and shell escape are missing.
+- The limits of the packed TeX Live apply: xindy and most commands of `\write18` are missing.
 - pdfTeX reads no EPS figures itself. `hlx` converts them when LaTeX asks for the result.
 - With `HLX_PAGES`, pdfTeX does not embed fonts that exist only as pictures, since `hlx` draws them.
   `run.ts compile` ends with an error for most of them, because `make-fonts.py` makes only one size.

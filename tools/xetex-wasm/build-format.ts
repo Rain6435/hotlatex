@@ -16,7 +16,7 @@ const tree = new TexTree(JSON.parse(readFileSync(join(site, 'index.json'), 'utf8
   readFileSync(join(site, 'blobs', `${blob}.gz`)),
 );
 const module = new WebAssembly.Module(readFileSync(join(site, 'xetex.wasm')));
-const sources = ['xelatex.ini', 'pdflatex.ini', 'pdftex-commands.tex', 'hlx-engine.tex'];
+const sources = ['xelatex.ini', 'pdflatex.ini', 'pdftex-commands.tex', 'hlx-latex.tex', 'hlx-engine.tex'];
 
 for (const name of process.argv.length > 3 ? process.argv.slice(3) : ['xelatex', 'pdflatex']) {
   const work = new Map(

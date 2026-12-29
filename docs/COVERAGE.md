@@ -86,6 +86,17 @@ the pixels of a page differ where 0.20% are allowed, and 0.20% did before. The p
 
 Pages that `pdflscape` turns look the same as with TeX Live with all four engines, measured on 2026-12-29 with one document.
 
+With Pygments and the new formats ([T35](tasks/T35-code-listings-and-externalized-pictures.md)), these look the same as with
+TeX Live, measured on 2026-12-29 on the command line at 80 dpi:
+
+- Code of `minted` with pdfLaTeX, XeLaTeX and LuaLaTeX: no pixel of three documents differs. With `latex` and dvips, only
+  edges of letters differ, as in the documents above. `minted` 2.9 of TeX Live 2023 was used. Version 3, which calls
+  another program, is not supported.
+- TikZ externalization: one of two documents has no different pixel, and the other two pixels of 595,000.
+
+In Chromium, six documents with `minted` or externalized pictures have no different pixel at 72 dpi. All of them were written for
+this test.
+
 ## Why arXiv papers fail with full LaTeX
 
 | Paper | Reason |
@@ -143,7 +154,7 @@ The documents above were not run again since these warnings were added.
 - **Without the format for dvips:** pictures of PSTricks, which are PostScript code.
 - **Without LuaHBTeX's files:** `luacode`, Arabic with `babel`, and all else that needs LuaLaTeX.
 - **Not XeTeX:** pdfTeX primitives and letterspacing with `microtype`, which work with pdfTeX.
-- **Missing tools:** xindy, bib2gls, `minted`, TikZ externalization.
+- **Missing tools:** xindy, bib2gls, and the programs that packages such as `svg` and `gnuplottex` call.
 - **Not LaTeX:** plain TeX and AMS-TeX documents need pdfTeX and its plain format.
 
 `svjour3` is not part of TeX Live, and the Devanagari font of the test comes from the system.

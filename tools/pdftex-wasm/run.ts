@@ -46,6 +46,7 @@ export function start(
 function makeFormat(site: string, name: string): void {
   const work: WorkFiles = new Map([
     [`/work/${name}.ini`, readFileSync(new URL(`${name}.ini`, import.meta.url))],
+    ['/work/hlx-latex.tex', readFileSync(new URL('../xetex-wasm/hlx-latex.tex', import.meta.url))],
     // Bytes above 127 go into the log and the `.aux` file as they are, as with TeX Live's format.
     ['/work/cp227.tcx', readFileSync(TRANSLATION)],
   ]);

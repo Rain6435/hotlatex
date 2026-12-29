@@ -1199,6 +1199,7 @@ dependencies = [
  "hlx-index",
  "hlx-ps",
  "hlx-scene",
+ "hlx-shell",
  "hlx-span",
  "hlx-vfs",
  "serde",
@@ -1319,6 +1320,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hlx-shell"
+version = "0.2.0"
+dependencies = [
+ "blake3",
+ "serde_json",
+]
+
+[[package]]
 name = "hlx-span"
 version = "0.2.0"
 dependencies = [
@@ -1361,6 +1370,7 @@ dependencies = [
  "hlx-ps",
  "hlx-render",
  "hlx-scene",
+ "hlx-shell",
  "hlx-spatial",
  "hlx-vfs",
  "js-sys",

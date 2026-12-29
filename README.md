@@ -44,6 +44,7 @@ crates/
 ├── hlx-span/            # Stable syntax node SpanIds + incremental line/col mapping
 ├── hlx-ps/              # PostScript interpreter for EPS figures and the pages of dvips, in pure Rust
 ├── hlx-index/           # Which indexes and glossaries MakeIndex has to sort, and how
+├── hlx-shell/           # Answers the commands of LaTeX documents, such as those of minted
 ├── hlx-scene/           # Per-page Scene IR (glyphs, paths, images, tags, spans) + page hashing
 ├── hlx-spatial/         # Per-page R*-tree spatial index + DirtyRect tile invalidation
 ├── hlx-pdf-inc/         # ISO 32000-2 §7.5.6 incremental PDF patcher + Balanced Page Tree + Compactor
