@@ -6,7 +6,7 @@ folder of static files, which any web server can host. The command line tool can
 
 ## Build
 
-This needs Ubuntu 24.04, about 6 GB of disk space, [Emscripten](https://emscripten.org) and
+This needs Ubuntu 24.04, about 12 GB of disk space, [Emscripten](https://emscripten.org) and
 Node.js 22.18 or later. TeX Live 2023 and the matching sources come from Ubuntu's archive, with
 `deb-src` enabled for the latter.
 
@@ -18,11 +18,12 @@ apt-get install dpkg-dev g++ bison flex automake libtool pkg-config fontconfig i
 apt-get install lmodern cm-super tex-gyre fonts-texgyre texlive-xetex texlive-latex-extra \
     texlive-pictures texlive-science texlive-publishers texlive-humanities texlive-bibtex-extra \
     texlive-plain-generic texlive-fonts-recommended texlive-fonts-extra texlive-fonts-extra-links \
-    texlive-lang-european texlive-lang-french texlive-lang-german texlive-lang-spanish
+    texlive-lang-all texlive-pstricks texlive-metapost
 
 site=/tmp/xetex-wasm/site
 OUT=$site ./build-engine.sh           # xetex*.wasm and bibtex*.wasm
-python3 pack.py $site                 # index.json, blobs/ and licenses/
+python3 make-fonts.py fonts           # about an hour, once; pack.py also works without it
+python3 pack.py $site fonts           # index.json, blobs/ and licenses/
 (cd ../../web && npm ci)              # build-format.ts uses modules of the web app
 node build-format.ts $site            # pdflatex.fmt.gz and xelatex.fmt.gz
 ./pack-source.sh $site                # source/, needed if you host the engines
@@ -65,6 +66,9 @@ HLX_TEX_DIR=/tmp/xetex-wasm/site hlx compile --backend wasmtex main.tex
   serve as checkpoints, so an edit only repeats what comes after it.
   A checkpoint holds only the parts that are in use, since TeX's tables are mostly empty. For this,
   XeTeX reports each write to its largest table, and `hooks.py` stops the build if one is missed.
+- TeX Live makes some fonts with Metafont when a document first needs them. `make-fonts.py` makes them
+  all before: metrics of cm-super, mostly for Cyrillic, and fonts that exist only as pictures, such as
+  `bbm`. hotlatex turns these pictures into outlines.
 - `src/fontlist.cpp` replaces Fontconfig with a list of fonts from `pack.py`.
 - `pdflatex.ini` makes a format that sets text like pdfLaTeX, with the 8-bit fonts and encodings
   that most documents expect. The web app uses it unless a document asks for XeLaTeX or loads
@@ -76,7 +80,7 @@ HLX_TEX_DIR=/tmp/xetex-wasm/site hlx compile --backend wasmtex main.tex
 - Biber, MakeIndex and shell escape (`minted`) are missing. BibTeX works, also with
   `\usepackage[backend=bibtex]{biblatex}`.
 - `microtype` stretches no fonts, so lines may break differently from pdfLaTeX.
-- Large, rare font families and Asian fonts are not packed; see `EXTRA_FAMILIES` in `pack.py`.
+- Large, rare font families are not packed; see `EXTRA_FAMILIES` in `pack.py`.
 
 ## Licences
 

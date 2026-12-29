@@ -1,6 +1,6 @@
-//! Finds out which LaTeX format a document is written for.
+//! Finds out which TeX format a document is written for.
 
-/// LaTeX of one engine.
+/// Macros of TeX for one engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TexFormat {
     /// XeTeX with 8-bit fonts, for bundles without pdfTeX. It only looks like pdfLaTeX.
@@ -8,16 +8,19 @@ pub(crate) enum TexFormat {
     XeLatex,
     /// pdfLaTeX with its own engine.
     PdfTex,
+    /// Plain TeX with pdfTeX, on which AMS-TeX and others build.
+    Plain,
 }
 
 impl TexFormat {
-    pub(crate) const ALL: [Self; 3] = [Self::PdfLatex, Self::XeLatex, Self::PdfTex];
+    pub(crate) const ALL: [Self; 4] = [Self::PdfLatex, Self::XeLatex, Self::PdfTex, Self::Plain];
 
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::PdfLatex => "pdflatex",
             Self::XeLatex => "xelatex",
             Self::PdfTex => "pdftex-pdflatex",
+            Self::Plain => "pdftex-plain",
         }
     }
 
@@ -27,12 +30,16 @@ impl TexFormat {
             Self::PdfLatex => "/web2c/pdflatex.fmt",
             Self::XeLatex => "/web2c/xelatex.fmt",
             Self::PdfTex => "/web2c/pdftex-pdflatex.fmt",
+            Self::Plain => "/web2c/pdftex-plain.fmt",
         }
     }
 
     /// The format that `source` asks for.
     pub(crate) fn of(source: &[u8]) -> Self {
         let source = String::from_utf8_lossy(source);
+        if is_plain(&source) {
+            return Self::Plain;
+        }
         let preamble = source
             .split_once("\\begin{document}")
             .map_or(&*source, |(preamble, _)| preamble);
@@ -83,6 +90,52 @@ pub(crate) fn contained_files(source: &[u8]) -> Option<String> {
         rest = after;
     }
     (!files.is_empty()).then_some(files)
+}
+
+/// Whether the source is written for plain TeX or AMS-TeX. A file that shows neither is taken for
+/// LaTeX, such as one that only has `\input`.
+fn is_plain(source: &str) -> bool {
+    let mut found = false;
+    for line in source.lines().map(without_comment) {
+        let mut before = "";
+        for (command, rest) in commands(line) {
+            // Documents define commands of their own with names that LaTeX has too, and vice versa.
+            let is_defined = matches!(before, "def" | "gdef" | "edef" | "xdef" | "let");
+            before = command;
+            if is_defined {
+                continue;
+            }
+            let argument = rest.trim_start();
+            match command {
+                "input" if argument.starts_with("amstex") => return true,
+                // AMS-TeX uses the same command as LaTeX 2.09.
+                "documentstyle" => return argument.starts_with("{amsppt}"),
+                "documentclass" | "usepackage" | "RequirePackage" => return false,
+                "begin" | "end" if argument.starts_with("{document}") => return false,
+                "end" => found |= argument.is_empty(),
+                "bye" | "magnification" | "headline" | "footline" | "beginsection" => found = true,
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
+/// Returns the names of the commands in `line`, each with what follows it.
+fn commands(line: &str) -> impl Iterator<Item = (&str, &str)> {
+    let mut rest = line;
+    std::iter::from_fn(move || {
+        let (_, after) = rest.split_once('\\')?;
+        let end = after.find(|next: char| !next.is_ascii_alphabetic());
+        // A command such as `\,` has one character.
+        let end = match end.unwrap_or(after.len()) {
+            0 => after.chars().next().map_or(0, char::len_utf8),
+            end => end,
+        };
+        let (command, next) = after.split_at(end);
+        rest = next;
+        Some((command, next))
+    })
 }
 
 /// Whether LaTeX source is written for XeLaTeX or LuaLaTeX. All else is taken for pdfLaTeX.
@@ -216,6 +269,33 @@ mod tests {
                 TexFormat::PdfLatex,
                 "{source}"
             );
+        }
+    }
+
+    #[test]
+    fn plain_tex_is_recognized() {
+        for source in [
+            "\\input amstex\n\\documentstyle{amsppt}\n\\begin{x}",
+            "Hello\n\\bye\n",
+            "\\magnification=\\magstep1\nText\n\\end",
+            "\\def\\section#1{{\\bf #1}}\n\\section{A}\n\\bye",
+            "\\def\\begin#1{}\\begin{abstract}\n\\end % done",
+        ] {
+            let format = TexFormat::of(source.as_bytes());
+            assert_eq!(format, TexFormat::Plain, "{source}");
+        }
+        for source in [
+            "Hello",
+            "% \\bye\nHello",
+            "\\input preamble\n\\begin{document}\\bye\\end{document}",
+            "\\hsize=3in\\documentstyle[12pt]{article}",
+            "\\endinput",
+            "\\input{preamble}\n\\input{body}\n\\end{document}",
+            "\\input{preamble}\n\\hsize=4in\n\\begin {document}\n\\end {document}",
+            "\\input{a}\\\\end\\let\\bye\\relax",
+        ] {
+            let format = TexFormat::of(source.as_bytes());
+            assert_eq!(format, TexFormat::PdfLatex, "{source}");
         }
     }
 

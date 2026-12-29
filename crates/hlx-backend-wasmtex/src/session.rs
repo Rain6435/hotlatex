@@ -156,7 +156,8 @@ impl Session {
         let is_figure_new = self.store.as_ref().is_some_and(|store| {
             let reads = &store.data().files.reads;
             let mut figures = touched.iter().filter(|path| is_postscript(path));
-            self.format != TexFormat::PdfTex && figures.any(|path| !reads.contains_key(path))
+            matches!(self.format, TexFormat::PdfLatex | TexFormat::XeLatex)
+                && figures.any(|path| !reads.contains_key(path))
         });
         if changes.is_empty() && !is_figure_new {
             return Ok(());
@@ -233,7 +234,7 @@ impl Session {
             self.discard();
             self.stream.rewind(0);
             let pdftex = match self.format {
-                TexFormat::PdfTex => self.runtime.pdftex()?,
+                TexFormat::PdfTex | TexFormat::Plain => self.runtime.pdftex()?,
                 TexFormat::PdfLatex | TexFormat::XeLatex => None,
             };
             let output = if pdftex.is_some() {
@@ -242,9 +243,11 @@ impl Session {
                 PageFormat::Xdv
             };
             let edit = self.last_edit.clone();
-            let pass = Pass::new(self.stream.clone(), &self.job_name, output, edit);
+            let is_plain = self.format == TexFormat::Plain;
+            let pass = Pass::new(self.stream.clone(), &self.job_name, output, is_plain, edit);
             let main = lock(&self.project).main().to_owned();
             let [program, name] = match output {
+                PageFormat::Pdf if is_plain => ["/texmf/bin/pdftex", "-progname=pdftex"],
                 PageFormat::Pdf => ["/texmf/bin/pdftex", "-progname=pdflatex"],
                 PageFormat::Xdv => ["/texmf/bin/xetex", "-progname=xelatex"],
             };
@@ -267,6 +270,14 @@ impl Session {
                 state
                     .environment
                     .extend(PDFTEX_ENVIRONMENT.map(str::to_owned));
+                if is_plain {
+                    // Some files for plain TeX have namesakes for LaTeX.
+                    let path = "TEXINPUTS=.;!!/texmf/tex/{plain,amstex,generic,latex,}//";
+                    state
+                        .environment
+                        .retain(|entry| !entry.starts_with("TEXINPUTS="));
+                    state.environment.push(path.to_owned());
+                }
             }
             let module = pdftex.unwrap_or_else(|| self.runtime.xetex());
             let (mut store, instance) = self.runtime.instantiate(module, state)?;
@@ -481,8 +492,16 @@ impl Session {
         Ok(())
     }
 
-    /// Whether the last run looked for figures that only `dvips` draws, and pdfTeX does not.
+    /// Whether the last run looked for figures that only `dvips` draws, and pdfTeX does not, or told
+    /// LaTeX that another program follows it.
     fn is_for_dvips(&self, log: &str) -> Result<bool, WasmTexError> {
+        const WRONG_DRIVER: [&str; 2] = [
+            "hyperref Error: Wrong DVI mode driver option",
+            "LaTeX Error: Backend request inconsistent with engine",
+        ];
+        if WRONG_DRIVER.iter().any(|message| log.contains(message)) {
+            return Ok(true);
+        }
         let leaves_out_specials = log.contains("Non-PDF special ignored");
         let project = lock(&self.project);
         let reads = self.store.iter();
@@ -519,11 +538,16 @@ impl Session {
         if let Some((format, _)) = &self.asked_format {
             return Ok(*format);
         }
-        let format = TexFormat::of(&self.main_source()?);
-        if format == TexFormat::PdfLatex && self.runtime.pdftex()?.is_some() {
-            return Ok(TexFormat::PdfTex);
-        }
-        Ok(format)
+        let has_pdftex = self.runtime.pdftex()?.is_some();
+        Ok(match TexFormat::of(&self.main_source()?) {
+            TexFormat::Plain if has_pdftex && self.runtime.tree.has_format(TexFormat::Plain)? => {
+                TexFormat::Plain
+            }
+            // Bundles without plain TeX say what is wrong in the words of LaTeX.
+            TexFormat::Plain | TexFormat::PdfLatex if has_pdftex => TexFormat::PdfTex,
+            TexFormat::Plain => TexFormat::PdfLatex,
+            format => format,
+        })
     }
 
     fn main_source(&self) -> Result<Arc<[u8]>, WasmTexError> {

@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use hlx_scene::{
-    GlyphRun, ImageItem, PageScene, Point, PositionedGlyph, Rect, ResourceRegistry, SceneKind,
-    Size, Transform2D,
+    FillRule, GlyphRun, GroupItem, ImageItem, PageScene, Point, PositionedGlyph, Rect,
+    ResourceRegistry, SceneItem, SceneKind, Size, Transform2D,
 };
 use hlx_vfs::Vfs;
 
@@ -250,7 +250,7 @@ impl PdfPageTranslator {
 
         let index = self.page_count;
         self.page_count = self.page_count.saturating_add(1);
-        let items = self.gfx.end_page();
+        let items = without_magnification(self.gfx.end_page());
         Ok(PageScene::new(index, size, items, to.resources)?)
     }
 
@@ -949,6 +949,78 @@ impl Word {
 
 fn canon(value: f64) -> f64 {
     if value == 0.0 { 0.0 } else { value }
+}
+
+/// Takes a page out of the group that `\magnification` puts it into, so that its words can be found
+/// and compared one by one.
+fn without_magnification(mut items: Vec<SceneItem>) -> Vec<SceneItem> {
+    let is_scale = |group: &GroupItem| {
+        let [a, b, c, d, ..] = group.transform.as_array();
+        a == d && a > 0.0 && b == 0.0 && c == 0.0 && group.clip.is_none() && group.opacity == 1.0
+    };
+    let position = items
+        .iter()
+        .position(|item| !matches!(item.kind, SceneKind::LinkAnnotation(_)));
+    let Some(position) = position else {
+        return items;
+    };
+    if !matches!(&items[position].kind, SceneKind::Group(group) if is_scale(group)) {
+        return items;
+    }
+    let item = items.remove(position);
+    let magnified = match item.kind {
+        SceneKind::Group(group) => {
+            let transform = group.transform;
+            let children = group.children.into_iter();
+            children.map(|child| magnify(child, transform)).collect()
+        }
+        kind => vec![SceneItem { kind, ..item }],
+    };
+    items.splice(position..position, magnified);
+    items
+}
+
+/// Applies a `transform` that only scales and moves to `item`.
+fn magnify(mut item: SceneItem, transform: Transform2D) -> SceneItem {
+    let scale = transform.a();
+    let point = |x: f64, y: f64| Point {
+        x: canon(scale * x + transform.e()),
+        y: canon(scale * y + transform.f()),
+    };
+    let corner = point(item.bbox.x, item.bbox.y);
+    let bbox = Rect {
+        x: corner.x,
+        y: corner.y,
+        width: scale * item.bbox.width,
+        height: scale * item.bbox.height,
+    };
+    if let SceneKind::GlyphRun(run) = &mut item.kind {
+        run.origin = point(run.origin.x, run.origin.y);
+        run.font_size_pt = (f64::from(run.font_size_pt) * scale) as f32;
+        for glyph in &mut run.glyphs {
+            for length in [
+                &mut glyph.x_advance,
+                &mut glyph.x_offset,
+                &mut glyph.y_offset,
+            ] {
+                *length = (f64::from(*length) * scale) as f32;
+            }
+        }
+        return SceneItem { bbox, ..item };
+    }
+    let group = GroupItem {
+        transform,
+        clip: None,
+        clip_rule: FillRule::NonZero,
+        opacity: 1.0,
+        children: vec![item.clone()],
+    };
+    SceneItem {
+        bbox,
+        struct_tag: None,
+        kind: SceneKind::Group(group),
+        ..item
+    }
 }
 
 /// Moves the origin of the matrix `[a, b, c, d, e, f]` by `x` and `y` in its own coordinates.

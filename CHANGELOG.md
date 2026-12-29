@@ -23,6 +23,9 @@
 - Typesets with full LaTeX without an installed TeX: `--backend wasmtex` runs the same XeTeX as the web editor, inside a sandbox. `hlx watch` repeats only what follows an edit. The TeX files are built separately and named with `--tex-dir` or `HLX_TEX_DIR`; see [`tools/xetex-wasm`](tools/xetex-wasm/README.md).
 - Stops a document that runs in an endless loop, or needs too much memory or disk space, with an error (`--backend wasmtex`).
 - Typesets pdfLaTeX documents with real pdfTeX with `--backend wasmtex`, if [its files](tools/pdftex-wasm/README.md) are in the TeX directory. `microtype` can then stretch fonts, and packages that ask for pdfTeX work. Documents for XeLaTeX still use XeTeX.
+- Typesets plain TeX and AMS-TeX documents with `--backend wasmtex`, if pdfTeX and its plain format are in the TeX directory.
+- Finds more of TeX Live with `--backend wasmtex`, once the [TeX files](tools/xetex-wasm/README.md) are built again: Chinese, Japanese, Korean, Arabic, Hebrew, Russian, Vietnamese and other languages, and fonts that exist only as pictures, such as `bbm`.
+- Accepts the options `dvips`, `ps2pdf` and `dvipdfm` of `hyperref` with `--backend wasmtex`.
 - Reads only files in the folder of the main file with `--backend wasmtex`, also when a link leads elsewhere.
 - Contains the crate `option-ext` under the MPL 2.0, for the cache of the full LaTeX engine. All other crates have permissive licenses.
 - Documents written for `latex` with dvips, which pdfLaTeX cannot typeset because of their `.ps` figures, use XeTeX with `--backend wasmtex`.
@@ -61,10 +64,10 @@
 
 Full LaTeX on the command line (`--backend wasmtex`):
 
-- The TeX files, about 730 MB, are not part of the release and are not downloaded on their own.
+- The TeX files, about 1 GB, are not part of the release and are not downloaded on their own.
 - It is tested on Linux only.
 - An edit that moves all later pages takes longer to settle than in the browser: about 240 ms in an 83-page book, although the edited page is ready after about 11 ms.
-- Biber, MakeIndex, `minted` and LuaLaTeX documents don't work, and some languages are missing, such as Chinese and Arabic.
+- Biber, MakeIndex, `minted`, pictures of PSTricks and LuaLaTeX documents don't work.
 - `\today` prints 1 January 2024 unless `SOURCE_DATE_EPOCH` is set, so that results don't depend on the day.
 - A document with errors gives no PDF.
 - A few things in PostScript figures are not drawn, with a warning: triangle shadings with their points in an array, clips along the outline of a line, and filters that read from a procedure.
