@@ -11,47 +11,44 @@
  "summary": {
   "documents": 200,
   "with_reference": 141,
-  "pass": 88,
-  "error": 21,
+  "pass": 118,
+  "error": 12,
   "position": 2,
-  "graphics": 30
+  "graphics": 9
  },
  "by_year": {
   "1995-1999": {
    "documents": 35,
    "with_reference": 22,
-   "pass": 11,
-   "error": 6,
-   "graphics": 5
+   "pass": 16,
+   "error": 6
   },
   "2000-2004": {
    "documents": 35,
    "with_reference": 19,
-   "pass": 9,
-   "error": 3,
-   "graphics": 7
+   "pass": 17,
+   "graphics": 2
   },
   "2005-2009": {
    "documents": 33,
    "with_reference": 22,
-   "pass": 9,
-   "error": 6,
-   "graphics": 7
+   "pass": 16,
+   "error": 2,
+   "graphics": 4
   },
   "2010-2014": {
    "documents": 30,
    "with_reference": 21,
-   "pass": 11,
-   "error": 4,
-   "position": 1,
-   "graphics": 5
+   "pass": 18,
+   "error": 2,
+   "position": 1
   },
   "2015-2019": {
    "documents": 30,
    "with_reference": 24,
-   "pass": 19,
+   "pass": 22,
    "position": 1,
-   "graphics": 4
+   "graphics": 1
   },
   "2020-2024": {
    "documents": 30,
@@ -70,24 +67,22 @@
   "astro-ph": {
    "documents": 16,
    "with_reference": 8,
-   "pass": 4,
+   "pass": 6,
    "error": 1,
-   "position": 1,
-   "graphics": 2
+   "position": 1
   },
   "cond-mat": {
    "documents": 23,
    "with_reference": 14,
-   "pass": 5,
-   "error": 6,
-   "graphics": 3
+   "pass": 11,
+   "error": 2,
+   "graphics": 1
   },
   "cs": {
    "documents": 16,
    "with_reference": 11,
-   "pass": 9,
-   "error": 1,
-   "graphics": 1
+   "pass": 10,
+   "error": 1
   },
   "econ": {
    "documents": 1,
@@ -109,9 +104,7 @@
   "hep-ex": {
    "documents": 5,
    "with_reference": 3,
-   "pass": 0,
-   "error": 1,
-   "graphics": 2
+   "pass": 3
   },
   "hep-lat": {
    "documents": 3,
@@ -122,21 +115,19 @@
   "hep-ph": {
    "documents": 15,
    "with_reference": 12,
-   "pass": 7,
-   "error": 1,
-   "graphics": 4
+   "pass": 11,
+   "graphics": 1
   },
   "hep-th": {
    "documents": 12,
    "with_reference": 12,
-   "pass": 10,
-   "graphics": 2
+   "pass": 12
   },
   "math": {
    "documents": 39,
    "with_reference": 34,
-   "pass": 25,
-   "error": 8,
+   "pass": 26,
+   "error": 7,
    "position": 1
   },
   "math-ph": {
@@ -147,28 +138,24 @@
   "nlin": {
    "documents": 13,
    "with_reference": 10,
-   "pass": 8,
-   "error": 1,
-   "graphics": 1
+   "pass": 10
   },
   "nucl-ex": {
    "documents": 4,
    "with_reference": 2,
-   "pass": 0,
-   "graphics": 2
+   "pass": 2
   },
   "nucl-th": {
    "documents": 7,
    "with_reference": 4,
-   "pass": 2,
-   "graphics": 2
+   "pass": 3,
+   "graphics": 1
   },
   "physics": {
    "documents": 12,
    "with_reference": 8,
-   "pass": 2,
-   "error": 1,
-   "graphics": 5
+   "pass": 5,
+   "graphics": 3
   },
   "q-bio": {
    "documents": 3,
@@ -178,8 +165,8 @@
   "quant-ph": {
    "documents": 13,
    "with_reference": 8,
-   "pass": 4,
-   "graphics": 4
+   "pass": 7,
+   "graphics": 1
   },
   "stat": {
    "documents": 4,
@@ -218,8 +205,25 @@
    "category": "math.PR",
    "year": 2007,
    "reference": "dvips",
-   "result": "error",
-   "message": "error: LaTeX Error: File `figures/standard_block' not found."
+   "result": "pass",
+   "pages": [
+    16,
+    16
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 14,
+   "graphics": 0.0003
   },
   {
    "id": "0706.1771v1",
@@ -305,8 +309,26 @@
    "category": "physics.soc-ph",
    "year": 2008,
    "reference": "dvips",
-   "result": "error",
-   "message": "error: LaTeX Error: Unknown graphics extension: .ps."
+   "result": "graphics",
+   "pages": [
+    18,
+    18
+   ],
+   "text": 0.998,
+   "place": 0.995,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 9,
+   "graphics": 0.0026,
+   "reported": []
   },
   {
    "id": "0805.3343v3",
@@ -320,13 +342,13 @@
    "category": "nucl-th",
    "year": 2008,
    "reference": "dvips",
-   "result": "graphics",
+   "result": "pass",
    "pages": [
     11,
     11
    ],
-   "text": 0.993,
-   "place": 0.993,
+   "text": 1.0,
+   "place": 0.998,
    "links": [
     [
      0,
@@ -338,8 +360,7 @@
     ]
    ],
    "worst_page": 5,
-   "graphics": 0.0316,
-   "reported": []
+   "graphics": 0.0015
   },
   {
    "id": "0810.4160v1",
@@ -396,8 +417,30 @@
    "category": "hep-ph",
    "year": 2009,
    "reference": "dvips",
-   "result": "error",
-   "message": "error: LaTeX Error: Unknown graphics extension: .ps."
+   "result": "graphics",
+   "pages": [
+    22,
+    22
+   ],
+   "text": 0.999,
+   "place": 0.995,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 17,
+   "graphics": 0.0227,
+   "reported": [
+    "figure `fig4.ps`: font   is not part of the figure; its text looks different",
+    "figure `fig5.ps`: font   is not part of the figure; its text looks different",
+    "figure `fig6.ps`: font   is not part of the figure; its text looks different"
+   ]
   },
   {
    "id": "0904.1346v3",
@@ -530,7 +573,7 @@
    "category": "astro-ph.GA",
    "year": 2010,
    "reference": "dvips",
-   "result": "graphics",
+   "result": "pass",
    "pages": [
     51,
     51
@@ -547,9 +590,8 @@
      0
     ]
    ],
-   "worst_page": 49,
-   "graphics": 0.0267,
-   "reported": []
+   "worst_page": 16,
+   "graphics": 0.0002
   },
   {
    "id": "1102.0060v1",
@@ -563,7 +605,7 @@
    "category": "cond-mat.mtrl-sci",
    "year": 2011,
    "reference": "dvips",
-   "result": "graphics",
+   "result": "pass",
    "pages": [
     11,
     11
@@ -580,9 +622,8 @@
      0
     ]
    ],
-   "worst_page": 8,
-   "graphics": 0.0639,
-   "reported": []
+   "worst_page": 4,
+   "graphics": 0.0001
   },
   {
    "id": "1105.2964v1",
@@ -597,13 +638,13 @@
    "category": "physics.flu-dyn",
    "year": 2011,
    "reference": "dvips",
-   "result": "graphics",
+   "result": "pass",
    "pages": [
     17,
     17
    ],
-   "text": 0.991,
-   "place": 0.991,
+   "text": 1.0,
+   "place": 1.0,
    "links": [
     [
      0,
@@ -614,9 +655,8 @@
      0
     ]
    ],
-   "worst_page": 12,
-   "graphics": 0.0517,
-   "reported": []
+   "worst_page": 14,
+   "graphics": 0.0017
   },
   {
    "id": "1107.4556v2",
@@ -648,8 +688,25 @@
    "category": "hep-ex",
    "year": 2011,
    "reference": "dvips",
-   "result": "error",
-   "message": "error: Undefined control sequence."
+   "result": "pass",
+   "pages": [
+    15,
+    15
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 8,
+   "graphics": 0.0006
   },
   {
    "id": "1201.0315v2",
@@ -681,8 +738,25 @@
    "category": "cond-mat.mes-hall",
    "year": 2012,
    "reference": "dvips",
-   "result": "error",
-   "message": "error: Package pdftex.def Error: File `Stackmagnetization1-eps-converted-to.pdf' not found: using draft setting."
+   "result": "pass",
+   "pages": [
+    8,
+    8
+   ],
+   "text": 0.999,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     122
+    ],
+    [
+     0,
+     122
+    ]
+   ],
+   "worst_page": 6,
+   "graphics": 0.0008
   },
   {
    "id": "1207.0452v1",
@@ -760,13 +834,13 @@
    "category": "astro-ph.GA",
    "year": 2013,
    "reference": "dvips",
-   "result": "graphics",
+   "result": "pass",
    "pages": [
     21,
     21
    ],
-   "text": 0.986,
-   "place": 0.986,
+   "text": 1.0,
+   "place": 0.998,
    "links": [
     [
      0,
@@ -778,8 +852,7 @@
     ]
    ],
    "worst_page": 3,
-   "graphics": 0.0949,
-   "reported": []
+   "graphics": 0.0006
   },
   {
    "id": "1306.0160v2",
@@ -875,7 +948,7 @@
    "category": "cond-mat.supr-con",
    "year": 2014,
    "reference": "dvips",
-   "result": "graphics",
+   "result": "pass",
    "pages": [
     5,
     5
@@ -892,9 +965,8 @@
      0
     ]
    ],
-   "worst_page": 4,
-   "graphics": 0.0353,
-   "reported": []
+   "worst_page": 3,
+   "graphics": 0.0011
   },
   {
    "id": "1405.0492v1",
@@ -991,7 +1063,7 @@
    "category": "physics.comp-ph",
    "year": 2015,
    "reference": "dvips",
-   "result": "graphics",
+   "result": "pass",
    "pages": [
     9,
     9
@@ -1009,8 +1081,7 @@
     ]
    ],
    "worst_page": 7,
-   "graphics": 0.009,
-   "reported": []
+   "graphics": 0.0
   },
   {
    "id": "1504.01553v2",
@@ -1179,8 +1250,8 @@
     16,
     16
    ],
-   "text": 0.972,
-   "place": 0.972,
+   "text": 1.0,
+   "place": 0.986,
    "links": [
     [
      0,
@@ -1191,8 +1262,8 @@
      0
     ]
    ],
-   "worst_page": 4,
-   "graphics": 0.022,
+   "worst_page": 15,
+   "graphics": 0.0032,
    "reported": []
   },
   {
@@ -1287,8 +1358,8 @@
     38,
     38
    ],
-   "text": 0.974,
-   "place": 0.921,
+   "text": 0.996,
+   "place": 0.943,
    "links": [
     [
      0,
@@ -1299,8 +1370,8 @@
      367
     ]
    ],
-   "worst_page": 20,
-   "graphics": 0.0316,
+   "worst_page": 7,
+   "graphics": 0.0183,
    "reported": []
   },
   {
@@ -1358,13 +1429,13 @@
    "category": "hep-ex",
    "year": 2017,
    "reference": "dvips",
-   "result": "graphics",
+   "result": "pass",
    "pages": [
     8,
     8
    ],
-   "text": 0.986,
-   "place": 0.982,
+   "text": 1.0,
+   "place": 0.996,
    "links": [
     [
      0,
@@ -1375,9 +1446,8 @@
      54
     ]
    ],
-   "worst_page": 4,
-   "graphics": 0.0363,
-   "reported": []
+   "worst_page": 6,
+   "graphics": 0.0018
   },
   {
    "id": "1803.04320v1",
@@ -1466,13 +1536,13 @@
    "category": "nucl-ex",
    "year": 2018,
    "reference": "dvips",
-   "result": "graphics",
+   "result": "pass",
    "pages": [
     6,
     6
    ],
-   "text": 0.996,
-   "place": 0.996,
+   "text": 0.999,
+   "place": 0.997,
    "links": [
     [
      0,
@@ -1484,8 +1554,7 @@
     ]
    ],
    "worst_page": 5,
-   "graphics": 0.0258,
-   "reported": []
+   "graphics": 0.0004
   },
   {
    "id": "1812.00282v1",
@@ -2049,8 +2118,8 @@
     17,
     17
    ],
-   "text": 0.982,
-   "place": 0.982,
+   "text": 0.994,
+   "place": 0.994,
    "links": [
     [
      0,
@@ -2061,8 +2130,8 @@
      0
     ]
    ],
-   "worst_page": 11,
-   "graphics": 0.0464,
+   "worst_page": 8,
+   "graphics": 0.0028,
    "reported": []
   },
   {
@@ -2552,7 +2621,7 @@
    "category": "nlin.CD",
    "year": 1998,
    "reference": "dvips",
-   "result": "graphics",
+   "result": "pass",
    "pages": [
     15,
     15
@@ -2570,21 +2639,20 @@
     ]
    ],
    "worst_page": 9,
-   "graphics": 0.0642,
-   "reported": []
+   "graphics": 0.0008
   },
   {
    "id": "cmp-lg/9606030v1",
    "category": "cs.CL",
    "year": 1996,
    "reference": "dvips",
-   "result": "graphics",
+   "result": "pass",
    "pages": [
     9,
     9
    ],
-   "text": 0.979,
-   "place": 0.979,
+   "text": 1.0,
+   "place": 0.997,
    "links": [
     [
      0,
@@ -2596,8 +2664,7 @@
     ]
    ],
    "worst_page": 6,
-   "graphics": 0.0211,
-   "reported": []
+   "graphics": 0.0016
   },
   {
    "id": "cond-mat/0006480v1",
@@ -2618,8 +2685,25 @@
    "category": "cond-mat.mtrl-sci",
    "year": 2002,
    "reference": "dvips",
-   "result": "error",
-   "message": "error: LaTeX Error: Unknown graphics extension: .ps."
+   "result": "pass",
+   "pages": [
+    4,
+    4
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 2,
+   "graphics": 0.002
   },
   {
    "id": "cond-mat/0404646v1",
@@ -2643,24 +2727,59 @@
      25
     ]
    ],
-   "worst_page": 1,
-   "graphics": 0.0
+   "worst_page": 3,
+   "graphics": 0.0007
   },
   {
    "id": "cond-mat/0407655v2",
    "category": "cond-mat.mes-hall",
    "year": 2004,
    "reference": "dvips",
-   "result": "error",
-   "message": "error: LaTeX Error: File `ep2' not found."
+   "result": "pass",
+   "pages": [
+    10,
+    10
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     73
+    ],
+    [
+     0,
+     73
+    ]
+   ],
+   "worst_page": 8,
+   "graphics": 0.0009
   },
   {
    "id": "cond-mat/0501369v1",
    "category": "cond-mat.mtrl-sci",
    "year": 2005,
    "reference": "dvips",
-   "result": "error",
-   "message": "error: LaTeX Error: File `fig1' not found."
+   "result": "graphics",
+   "pages": [
+    11,
+    11
+   ],
+   "text": 1.0,
+   "place": 0.994,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 8,
+   "graphics": 0.0024,
+   "reported": []
   },
   {
    "id": "cond-mat/0606033v1",
@@ -2674,7 +2793,7 @@
    "category": "cond-mat.other",
    "year": 2006,
    "reference": "dvips",
-   "result": "graphics",
+   "result": "pass",
    "pages": [
     8,
     8
@@ -2691,9 +2810,8 @@
      0
     ]
    ],
-   "worst_page": 3,
-   "graphics": 0.1049,
-   "reported": []
+   "worst_page": 6,
+   "graphics": 0.0001
   },
   {
    "id": "cs/0308044v1",
@@ -2753,8 +2871,8 @@
     19,
     19
    ],
-   "text": 0.997,
-   "place": 0.997,
+   "text": 1.0,
+   "place": 1.0,
    "links": [
     [
      0,
@@ -2765,8 +2883,8 @@
      0
     ]
    ],
-   "worst_page": 12,
-   "graphics": 0.0195,
+   "worst_page": 13,
+   "graphics": 0.0022,
    "reported": []
   },
   {
@@ -2795,12 +2913,12 @@
    "category": "hep-ex",
    "year": 2005,
    "reference": "dvips",
-   "result": "graphics",
+   "result": "pass",
    "pages": [
     5,
     5
    ],
-   "text": 0.997,
+   "text": 1.0,
    "place": 0.997,
    "links": [
     [
@@ -2813,8 +2931,7 @@
     ]
    ],
    "worst_page": 5,
-   "graphics": 0.0284,
-   "reported": []
+   "graphics": 0.0003
   },
   {
    "id": "hep-ex/9707036v1",
@@ -2857,7 +2974,7 @@
    "category": "hep-ph",
    "year": 2000,
    "reference": "dvips",
-   "result": "graphics",
+   "result": "pass",
    "pages": [
     21,
     21
@@ -2874,9 +2991,8 @@
      0
     ]
    ],
-   "worst_page": 14,
-   "graphics": 0.0134,
-   "reported": []
+   "worst_page": 15,
+   "graphics": 0.0001
   },
   {
    "id": "hep-ph/0111269v2",
@@ -2890,7 +3006,7 @@
    "category": "hep-ph",
    "year": 2003,
    "reference": "dvips",
-   "result": "graphics",
+   "result": "pass",
    "pages": [
     4,
     4
@@ -2908,8 +3024,7 @@
     ]
    ],
    "worst_page": 3,
-   "graphics": 0.0075,
-   "reported": []
+   "graphics": 0.0003
   },
   {
    "id": "hep-ph/0411368v1",
@@ -2955,7 +3070,7 @@
    "category": "hep-ph",
    "year": 1998,
    "reference": "dvips",
-   "result": "graphics",
+   "result": "pass",
    "pages": [
     20,
     20
@@ -2972,22 +3087,21 @@
      0
     ]
    ],
-   "worst_page": 15,
-   "graphics": 0.017,
-   "reported": []
+   "worst_page": 3,
+   "graphics": 0.0001
   },
   {
    "id": "hep-ph/9906203v1",
    "category": "hep-ph",
    "year": 1999,
    "reference": "dvips",
-   "result": "graphics",
+   "result": "pass",
    "pages": [
     3,
     3
    ],
-   "text": 0.991,
-   "place": 0.991,
+   "text": 0.994,
+   "place": 0.994,
    "links": [
     [
      0,
@@ -2999,8 +3113,7 @@
     ]
    ],
    "worst_page": 3,
-   "graphics": 0.0117,
-   "reported": []
+   "graphics": 0.0005
   },
   {
    "id": "hep-th/0009202v1",
@@ -3032,7 +3145,7 @@
    "category": "hep-th",
    "year": 2004,
    "reference": "dvips",
-   "result": "graphics",
+   "result": "pass",
    "pages": [
     11,
     11
@@ -3050,8 +3163,7 @@
     ]
    ],
    "worst_page": 5,
-   "graphics": 0.0061,
-   "reported": []
+   "graphics": 0.0001
   },
   {
    "id": "hep-th/0606007v3",
@@ -3133,7 +3245,7 @@
    "category": "hep-th",
    "year": 1999,
    "reference": "dvips",
-   "result": "graphics",
+   "result": "pass",
    "pages": [
     23,
     23
@@ -3150,9 +3262,8 @@
      0
     ]
    ],
-   "worst_page": 23,
-   "graphics": 0.0418,
-   "reported": []
+   "worst_page": 17,
+   "graphics": 0.0001
   },
   {
    "id": "math-ph/0011017v1",
@@ -3371,8 +3482,25 @@
    "category": "nlin.PS",
    "year": 2004,
    "reference": "dvips",
-   "result": "error",
-   "message": "error: LaTeX Error: Unknown graphics extension: .ps."
+   "result": "pass",
+   "pages": [
+    4,
+    4
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 3,
+   "graphics": 0.0011
   },
   {
    "id": "nlin/0603060v2",
@@ -3411,13 +3539,13 @@
    "category": "nucl-ex",
    "year": 2002,
    "reference": "dvips",
-   "result": "graphics",
+   "result": "pass",
    "pages": [
     14,
     14
    ],
-   "text": 0.991,
-   "place": 0.991,
+   "text": 0.999,
+   "place": 0.998,
    "links": [
     [
      0,
@@ -3428,9 +3556,8 @@
      0
     ]
    ],
-   "worst_page": 7,
-   "graphics": 0.0425,
-   "reported": []
+   "worst_page": 10,
+   "graphics": 0.0011
   },
   {
    "id": "nucl-ex/0505015v1",
@@ -3462,7 +3589,7 @@
     ]
    ],
    "worst_page": 17,
-   "graphics": 0.0122,
+   "graphics": 0.0031,
    "reported": []
   },
   {
@@ -3521,8 +3648,8 @@
     18,
     18
    ],
-   "text": 0.976,
-   "place": 0.976,
+   "text": 1.0,
+   "place": 0.992,
    "links": [
     [
      0,
@@ -3533,8 +3660,8 @@
      0
     ]
    ],
-   "worst_page": 11,
-   "graphics": 0.0871,
+   "worst_page": 14,
+   "graphics": 0.0033,
    "reported": []
   },
   {
@@ -3542,13 +3669,13 @@
    "category": "physics.flu-dyn",
    "year": 2005,
    "reference": "dvips",
-   "result": "graphics",
+   "result": "pass",
    "pages": [
     4,
     4
    ],
-   "text": 0.993,
-   "place": 0.993,
+   "text": 1.0,
+   "place": 1.0,
    "links": [
     [
      0,
@@ -3560,8 +3687,7 @@
     ]
    ],
    "worst_page": 1,
-   "graphics": 0.036,
-   "reported": []
+   "graphics": 0.0006
   },
   {
    "id": "physics/0604217v1",
@@ -3599,8 +3725,8 @@
      0
     ]
    ],
-   "worst_page": 7,
-   "graphics": 0.0007
+   "worst_page": 2,
+   "graphics": 0.0001
   },
   {
    "id": "quant-ph/0009051v3",
@@ -3621,7 +3747,7 @@
    "category": "quant-ph",
    "year": 2004,
    "reference": "dvips",
-   "result": "graphics",
+   "result": "pass",
    "pages": [
     5,
     5
@@ -3638,22 +3764,21 @@
      0
     ]
    ],
-   "worst_page": 3,
-   "graphics": 0.0831,
-   "reported": []
+   "worst_page": 2,
+   "graphics": 0.0001
   },
   {
    "id": "quant-ph/0506062v2",
    "category": "quant-ph",
    "year": 2005,
    "reference": "dvips",
-   "result": "graphics",
+   "result": "pass",
    "pages": [
     6,
     6
    ],
-   "text": 0.999,
-   "place": 0.999,
+   "text": 1.0,
+   "place": 1.0,
    "links": [
     [
      0,
@@ -3664,22 +3789,21 @@
      0
     ]
    ],
-   "worst_page": 4,
-   "graphics": 0.0138,
-   "reported": []
+   "worst_page": 5,
+   "graphics": 0.0005
   },
   {
    "id": "quant-ph/0606005v1",
    "category": "quant-ph",
    "year": 2006,
    "reference": "dvips",
-   "result": "graphics",
+   "result": "pass",
    "pages": [
     41,
     41
    ],
-   "text": 0.996,
-   "place": 0.996,
+   "text": 0.999,
+   "place": 0.997,
    "links": [
     [
      0,
@@ -3690,9 +3814,8 @@
      0
     ]
    ],
-   "worst_page": 13,
-   "graphics": 0.0126,
-   "reported": []
+   "worst_page": 22,
+   "graphics": 0.0007
   },
   {
    "id": "quant-ph/9707004v1",

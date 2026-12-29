@@ -4,8 +4,8 @@ Usage: python3 -I reference.py DOCUMENTS OUTPUT [PATTERN [ENGINE]]
 
 The engine comes from the `% !TEX program` comment or the packages. Papers that pdfLaTeX cannot set,
 or that have PostScript figures, are tried with latex, dvips and ps2pdf.
-Folders hold papers from strangers: their programs run in the sandbox of `sandbox.py`, without
-shell access. The small documents of this repository can use TeX Live's own short list of programs.
+Folders hold papers from strangers: their programs run in the sandbox of `sandbox.py`, and TeX itself
+runs only TeX Live's own short list of programs, such as the one that converts EPS figures.
 `OUTPUT/reference.json` has the engine of each document, or the reason why there is no reference.
 
 With ENGINE, such as `dvips` or `xelatex`, that one is used for all documents, and the PDFs go to
@@ -54,7 +54,8 @@ class Job:
             (self.folder / (self.stem + extension)).unlink(missing_ok=True)
         dvi = engine.startswith("dvips")
         program = {"dvips": "latex", "dvips-plain": "tex"}.get(engine, engine)
-        shell = [] if self.trusted else ["-no-shell-escape"]
+        # Without any programs, pdfLaTeX draws an empty frame for each EPS figure, and no error.
+        shell = [] if self.trusted else ["-shell-restricted"]
         command = [program, *shell, "-interaction=nonstopmode", self.main]
         clean = self.run(*command)
         if not self.text(".log"):

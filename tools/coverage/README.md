@@ -36,8 +36,9 @@ python3 -I scoreboard.py check results/arxiv-200.json new.json
 The three runners take a pattern as the next argument to run only some papers. The others keep their result.
 
 The papers come from strangers. `arxiv_fetch.py` writes only plain files below one folder for each paper.
-`sandbox.py` runs TeX and `hlx` without network, shell access or files outside of that folder, for a
-limited time, and as the user `nobody` if it is started as root. Use `python3 -I`, and do not start
+`sandbox.py` runs TeX and `hlx` without network or files outside of that folder, for a limited time, and
+as the user `nobody` if it is started as root. TeX itself runs only the programs that TeX Live allows by
+default, such as the one that converts EPS figures; without it, those figures are empty frames. Use `python3 -I`, and do not start
 programs from inside a paper's folder. `run.mjs` runs them in the browser's own sandbox.
 
 What counts as a pass is at the top of `scoreboard.py`. To see how much is chance, compare two references:
@@ -46,14 +47,15 @@ What counts as a pass is at the top of `scoreboard.py`. To see how much is chanc
 ### Result
 
 `results/arxiv-200.json` is from 2026-12-29, with pdfTeX for pdfLaTeX documents. 141 of the 200 papers
-compile with TeX Live 2023; most of the others need classes that it no longer has. 88 of the 141 pass:
+compile with TeX Live 2023; most of the others need classes that it no longer has. 118 of the 141 pass,
+measured with PostScript figures (task T27); before those, 88 did.
 
 | Result | Papers | Main reasons |
 | --- | --- | --- |
-| pass | 88 | |
-| graphics | 30 | almost always EPS or PostScript figures, which are missing |
-| error | 21 | `.ps` figures or figures without an extension in documents for dvips (8), AMS-TeX (4), driver options of dvips (2), missing files such as `pstricks.sty` and `cp1251.def` |
+| pass | 118 | |
+| error | 12 | AMS-TeX (4), driver options of dvips (2), missing files such as `pstricks.sty` and `cp1251.def` |
+| graphics | 9 | in seven of them, less than 0.4% of the pixels of the worst page differ |
 | position | 2 | not looked into yet |
 
-Papers from 2020 on pass in 29 of 33 cases, those before 2010 in 29 of 63. Years count equally here,
+Papers from 2020 on pass in 29 of 33 cases, those before 2010 in 49 of 63. Years count equally here,
 so this is not the rate for all of arXiv.
