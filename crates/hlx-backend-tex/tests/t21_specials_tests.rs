@@ -1141,6 +1141,7 @@ fn left_out_specials_and_annotations_are_reported_once() {
             "PDF layers are not supported; all layers are always shown",
             "page background colours are not drawn yet",
             "PostScript specials, as used by PSTricks, are not supported",
+            "the PostScript figure `figure.eps` cannot be read",
             "links of hyperref's `hypertex` driver are not supported",
             "the `landscape` special is not supported; the page is not turned",
             "emTeX and tpic line drawing specials, as used by eepic, are not drawn",

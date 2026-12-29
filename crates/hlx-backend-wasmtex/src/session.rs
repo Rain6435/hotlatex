@@ -12,8 +12,9 @@ use crate::bibliography;
 use crate::checkpoint::{self, PageFormat, Pass};
 use crate::config::WasmTexConfig;
 use crate::error::WasmTexError;
+use crate::figures::{Figures, converted_name};
 use crate::format::{TexFormat, asks_for_xelatex};
-use crate::host::{HostState, ReadRecord};
+use crate::host::{HostState, ReadRecord, is_source};
 use crate::project::{Change, Project, SharedProject, WORK, lock};
 use crate::runtime::{self, Outcome, Runtime};
 
@@ -57,8 +58,8 @@ pub(crate) struct Session {
     project: SharedProject,
     stream: TexPageStream,
     format: TexFormat,
-    /// What another engine had read when the document turned out to need XeLaTeX.
-    needs_xelatex: Option<Vec<(String, ReadRecord)>>,
+    /// The format that a run with another one asked for, and what that run had read.
+    asked_format: Option<(TexFormat, Vec<(String, ReadRecord)>)>,
     job_name: String,
     /// The engine of the current pass.
     store: Option<Store<HostState>>,
@@ -91,13 +92,15 @@ impl Session {
             Some((stem, _)) if !stem.is_empty() => stem,
             _ => name,
         };
+        let figures = Arc::new(Figures::new(Arc::clone(&runtime.tree)));
+        let project = Project::new(vfs.clone(), main.to_owned(), figures);
         let mut session = Self {
             runtime,
             config,
-            project: Arc::new(Mutex::new(Project::new(vfs.clone(), main.to_owned()))),
+            project: Arc::new(Mutex::new(project)),
             stream,
             format: TexFormat::PdfLatex,
-            needs_xelatex: None,
+            asked_format: None,
             job_name: job_name.to_owned(),
             store: None,
             state: State::Start,
@@ -149,12 +152,18 @@ impl Session {
         touched: &BTreeSet<String>,
     ) -> Result<(), WasmTexError> {
         let mut changes = lock(&self.project).update(vfs, touched)?;
-        if changes.is_empty() {
+        // Specials name figures that TeX itself never opens, so no checkpoint depends on them.
+        let is_figure_new = self.store.as_ref().is_some_and(|store| {
+            let reads = &store.data().files.reads;
+            let mut figures = touched.iter().filter(|path| is_postscript(path));
+            self.format != TexFormat::PdfTex && figures.any(|path| !reads.contains_key(path))
+        });
+        if changes.is_empty() && !is_figure_new {
             return Ok(());
         }
         self.passes = 0;
         self.restart_reason = None;
-        self.forget_xelatex()?;
+        self.forget_asked_format()?;
         let format = self.wanted_format()?;
         // LaTeX does not write a file from `filecontents` again if it exists, so changes there need
         // a fresh start.
@@ -163,6 +172,10 @@ impl Session {
             return Ok(());
         }
         self.last_edit = changes.pop();
+        if is_figure_new {
+            self.discard();
+            return Ok(());
+        }
         self.rewind()
     }
 
@@ -242,9 +255,12 @@ impl Session {
                 "-interaction=nonstopmode".to_owned(),
                 "-synctex=-1".to_owned(),
             ];
-            if output == PageFormat::Xdv {
-                arguments.push("-no-pdf".to_owned());
-            }
+            arguments.push(match output {
+                // LaTeX only looks for converted figures if it could convert them itself. No
+                // command is allowed, and there is none to run.
+                PageFormat::Pdf => "-shell-restricted".to_owned(),
+                PageFormat::Xdv => "-no-pdf".to_owned(),
+            });
             arguments.extend([format!("-jobname={}", self.job_name), main]);
             let mut state = self.host_state(arguments, Some(pass));
             if output == PageFormat::Pdf {
@@ -291,10 +307,17 @@ impl Session {
     fn finish_pass(&mut self, status: i32) -> Result<(), WasmTexError> {
         self.passes += 1;
         let mut log = self.log();
-        if self.format != TexFormat::XeLatex && asks_for_xelatex(&log) {
-            self.needs_xelatex = Some(self.own_reads()?);
+        let asked = if self.format != TexFormat::XeLatex && asks_for_xelatex(&log) {
+            Some(TexFormat::XeLatex)
+        } else if self.format == TexFormat::PdfTex && self.is_for_dvips(&log)? {
+            Some(TexFormat::PdfLatex)
+        } else {
+            None
+        };
+        if let Some(format) = asked {
+            self.asked_format = Some((format, self.own_reads()?));
             let vfs = lock(&self.project).vfs().clone();
-            self.use_format(TexFormat::XeLatex, &vfs);
+            self.use_format(format, &vfs);
             return Ok(());
         }
         if let Some(store) = &self.store {
@@ -325,14 +348,11 @@ impl Session {
                     project.write(path, bytes);
                 }
             }
-            // pdfTeX leaves these to Ghostscript, and says nothing if it may not run that.
             if self.format == TexFormat::PdfTex {
-                let reads = store.data().files.reads.iter();
-                let reads = reads.filter(|(_, record)| record.contents.is_some());
-                for (path, _) in reads.filter(|(path, _)| is_postscript(path)) {
-                    log.push_str(&format!(
-                        "\nLaTeX Warning: PostScript figure `{path}' is not drawn.\n\n"
-                    ));
+                for path in store.data().files.reads.keys() {
+                    for warning in project.figures().warnings(path) {
+                        log.push_str(&format!("\nLaTeX Warning: Figure `{path}': {warning}.\n\n"));
+                    }
                 }
             }
         }
@@ -443,21 +463,61 @@ impl Session {
     }
 
     /// Gives the other engines another chance if what they had read has changed.
-    fn forget_xelatex(&mut self) -> Result<(), WasmTexError> {
+    /// Edits in the text do not count, as each would cost a run of an engine that cannot be used.
+    fn forget_asked_format(&mut self) -> Result<(), WasmTexError> {
         let project = lock(&self.project);
-        for (path, record) in self.needs_xelatex.iter().flatten() {
-            if !record.allows(project.read_vfs(path)?.as_ref()) {
+        for (path, record) in self.asked_format.iter().flat_map(|(_, reads)| reads) {
+            let contents = project.read_vfs(path)?;
+            let is_same = match (&record.contents, &contents) {
+                (Some(old), Some(new)) if is_source(path) => setup_lines(old).eq(setup_lines(new)),
+                _ => false,
+            };
+            if !is_same && !record.allows(contents.as_ref()) {
                 drop(project);
-                self.needs_xelatex = None;
+                self.asked_format = None;
                 break;
             }
         }
         Ok(())
     }
 
+    /// Whether the last run looked for figures that only `dvips` draws, and pdfTeX does not.
+    fn is_for_dvips(&self, log: &str) -> Result<bool, WasmTexError> {
+        let leaves_out_specials = log.contains("Non-PDF special ignored");
+        let project = lock(&self.project);
+        let reads = self.store.iter();
+        let reads: Vec<_> = reads.flat_map(|store| &store.data().files.reads).collect();
+        for (path, record) in &reads {
+            let is_found = record.contents.is_some();
+            // Packages such as epsfig read the bounding box and leave the rest to dvips.
+            let is_lost = is_found
+                && match converted_name(path) {
+                    Some(name) => !reads.iter().any(|(read, _)| **read == name),
+                    None => is_postscript(path),
+                };
+            // pdfLaTeX tries this extension last, and dvips has one more.
+            let other = path.strip_suffix(".eps").filter(|_| !is_found);
+            let has_other = match other {
+                Some(stem) => project.read_vfs(&format!("{stem}.ps"))?.is_some(),
+                None => false,
+            };
+            // Handwritten specials, which pdfTeX leaves out.
+            let has_special = leaves_out_specials
+                && is_source(path)
+                && record.contents.as_deref().is_some_and(|source| {
+                    let mut words = source.windows(8);
+                    words.any(|word| word == b"{PSfile=" || word == b"{psfile=")
+                });
+            if is_lost || has_other || has_special {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn wanted_format(&self) -> Result<TexFormat, WasmTexError> {
-        if self.needs_xelatex.is_some() {
-            return Ok(TexFormat::XeLatex);
+        if let Some((format, _)) = &self.asked_format {
+            return Ok(*format);
         }
         let format = TexFormat::of(&self.main_source()?);
         if format == TexFormat::PdfLatex && self.runtime.pdftex()?.is_some() {
@@ -480,7 +540,8 @@ impl Session {
         self.bibliography_input = None;
         let mut project = lock(&self.project);
         let main = project.main().to_owned();
-        *project = Project::new(vfs.clone(), main);
+        let figures = Arc::clone(project.figures());
+        *project = Project::new(vfs.clone(), main, figures);
         drop(project);
         self.discard();
     }
@@ -573,6 +634,29 @@ fn is_postscript(path: &str) -> bool {
 fn is_broken_off(log: &str) -> bool {
     log.lines().any(|line| {
         line.trim_end().ends_with("Emergency stop.") || line.contains("==> Fatal error occurred")
+    })
+}
+
+/// Lines of a source file that may decide which engine can typeset the document.
+fn setup_lines(source: &[u8]) -> impl Iterator<Item = &[u8]> {
+    const WORDS: [&str; 13] = [
+        "\\document",
+        "{document}",
+        "package",
+        "Package",
+        "\\input",
+        "\\include",
+        "\\def",
+        "command",
+        "\\if",
+        "\\fi",
+        "\\special",
+        "psf",
+        "PSf",
+    ];
+    source.split(|byte| *byte == b'\n').filter(|line| {
+        let has = |word: &&str| line.windows(word.len()).any(|part| part == word.as_bytes());
+        WORDS.iter().any(has)
     })
 }
 

@@ -15,6 +15,7 @@ mod bundle;
 mod checkpoint;
 mod config;
 mod error;
+mod figures;
 mod format;
 mod host;
 mod project;

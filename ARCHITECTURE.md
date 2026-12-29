@@ -46,6 +46,7 @@ flowchart TD
     Backend --> TexBack["hlx-backend-tex (Checkpointed XeTeX)"]
     Backend --> WasmBack["hlx-backend-wasmtex (XeTeX in Wasmtime)"]
     WasmBack --> TexBack
+    TexBack --> Ps["hlx-ps (PostScript Figures to PDF)"]
     RustBack --> Scene["hlx-scene (PageScene IR + Content Hashes + PageDiff)"]
     TexBack --> Scene
     Scene --> Spatial["hlx-spatial (Per-Page R*-Tree + DirtyRects)"]

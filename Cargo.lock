@@ -1176,6 +1176,7 @@ dependencies = [
  "hayro-syntax",
  "hlx-backend",
  "hlx-pdf-inc",
+ "hlx-ps",
  "hlx-render",
  "hlx-scene",
  "hlx-span",
@@ -1195,6 +1196,7 @@ dependencies = [
  "flate2",
  "hlx-backend",
  "hlx-backend-tex",
+ "hlx-ps",
  "hlx-scene",
  "hlx-span",
  "hlx-vfs",
@@ -1275,6 +1277,17 @@ dependencies = [
  "subsetter",
  "thiserror",
  "ttf-parser",
+]
+
+[[package]]
+name = "hlx-ps"
+version = "0.2.0"
+dependencies = [
+ "hayro-ccitt",
+ "miniz_oxide 0.9.1",
+ "thiserror",
+ "ttf-parser",
+ "zune-jpeg",
 ]
 
 [[package]]

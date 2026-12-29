@@ -221,3 +221,18 @@ fn the_end_of_the_terminal_output_is_kept() {
     state.print(b"\nfatal: the reason\n");
     assert_eq!(state.last_words(), "fatal: the reason");
 }
+
+#[test]
+fn text_does_not_decide_about_the_engine() {
+    let lines = |source: &'static str| setup_lines(source.as_bytes()).collect::<Vec<_>>();
+    let document = "\\documentclass{article}\nOne word.\n\\epsfig{file=a.ps}\n";
+    assert_eq!(lines(document).len(), 2);
+    assert_eq!(
+        lines(document),
+        lines("\\documentclass{article}\nTwo\nwords.\n\\epsfig{file=a.ps}\n")
+    );
+    assert_ne!(
+        lines(document),
+        lines("\\documentclass{article}\nOne word.\n%\\epsfig{file=a.ps}\n")
+    );
+}

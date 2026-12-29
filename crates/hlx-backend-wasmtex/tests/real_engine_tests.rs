@@ -655,15 +655,53 @@ fn pictures_do_not_depend_on_what_was_edited_before() {
 
 #[test]
 #[ignore = "needs HLX_TEX_DIR"]
-fn postscript_figures_are_reported() {
-    let mut document = Document::text(
-        "\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\n\
-         \\includegraphics{figure.eps}\n\\end{document}\n",
-    );
-    let figure = "%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 50 50\n0 0 50 50 rectfill\n";
-    document.mount("figure.eps", figure);
+fn postscript_figures_are_drawn() {
+    // A square that a figure of its own names by a word of its own.
+    let figure = |size: u32| {
+        format!(
+            "%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 10 10 {0} {0}\n\
+             /square {{ 10 10 40 40 rectfill }} def\nsquare\n",
+            size + 10
+        )
+    };
+    let source = |body: &str| {
+        format!(
+            "\\documentclass{{article}}\n\\usepackage{{graphicx,epsfig}}\n\
+             \\begin{{document}}\n{body}\n\\end{{document}}\n"
+        )
+    };
+    let widths = |output: &CompileOutput| -> Vec<f64> {
+        let items = output.pages.iter().flat_map(|page| &page.items);
+        let pictures = items.filter(|item| matches!(item.kind, SceneKind::Image(_)));
+        pictures.map(|item| item.bbox.width.round()).collect()
+    };
+    for body in [
+        "\\includegraphics{part/figure.eps}",
+        "\\includegraphics{part/figure}",
+        // Only `dvips` takes these.
+        "\\includegraphics{old.ps}",
+        "\\includegraphics{old}",
+        "\\mbox{\\special{PSfile=old.ps}}",
+        "\\epsfig{file=old.ps}",
+    ] {
+        let mut document = Document::text(&source(body));
+        document.mount("part/figure.eps", &figure(50));
+        document.mount("old.ps", &figure(50));
+        let output = document.converge();
+        assert_eq!(messages(&output), "", "{body}");
+        assert_eq!(widths(&output), [50.0], "{body}");
+        for path in ["part/figure.eps", "old.ps"] {
+            document.mount(path, &figure(70));
+        }
+        let output = document.converge();
+        assert_eq!(widths(&output), [70.0], "{body}");
+    }
+
+    // What a figure lacks is a warning.
+    let mut document = Document::text(&source("\\includegraphics{part/figure.eps}"));
+    document.mount("part/figure.eps", &(figure(50) + "unknownword\n"));
     let messages = messages(&document.converge());
-    assert!(messages.contains("PostScript"), "{messages}");
+    assert!(messages.contains("unknownword"), "{messages}");
 }
 
 /// Bundle in which one kind of file is damaged.

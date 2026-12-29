@@ -52,12 +52,14 @@ pub(crate) fn missing_sources(log: &str) -> impl Iterator<Item = &str> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use hlx_vfs::Vfs;
 
     use super::*;
 
     fn project(files: &[(&str, &str)]) -> Project {
-        let mut project = Project::new(Vfs::new(), "main.tex".to_owned());
+        let mut project = Project::new(Vfs::new(), "main.tex".to_owned(), Arc::default());
         for (path, text) in files {
             project.write(path, text.as_bytes());
         }

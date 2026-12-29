@@ -7,6 +7,7 @@ use hlx_vfs::{BundleEntry, BundleProvider, ContentHash, Vfs, VfsError};
 
 use crate::bundle::{TREE_ROOT, TexTree};
 use crate::error::WasmTexError;
+use crate::figures::{Figures, converted_name, original_of};
 use crate::format::{contained_files, without_pdf_output};
 
 /// Directory of the project files, which is also the engines' working directory.
@@ -24,6 +25,7 @@ pub(crate) struct Project {
     seen: HashMap<String, Contents>,
     /// Whether a file seems to ask for the sizes of other files, which few documents do.
     uses_sizes: bool,
+    figures: Arc<Figures>,
 }
 
 /// File that is not what it was, and the first byte that differs.
@@ -36,18 +38,23 @@ pub(crate) struct Change {
 }
 
 impl Project {
-    pub(crate) fn new(vfs: Vfs, main: String) -> Self {
+    pub(crate) fn new(vfs: Vfs, main: String, figures: Arc<Figures>) -> Self {
         Self {
             vfs,
             main,
             generated: HashMap::new(),
             seen: HashMap::new(),
             uses_sizes: false,
+            figures,
         }
     }
 
     pub(crate) fn vfs(&self) -> &Vfs {
         &self.vfs
+    }
+
+    pub(crate) const fn figures(&self) -> &Arc<Figures> {
+        &self.figures
     }
 
     pub(crate) fn main(&self) -> &str {
@@ -69,18 +76,28 @@ impl Project {
 
     /// Reads the project's own version of a file.
     pub(crate) fn read_vfs(&self, path: &str) -> Result<Contents, VfsError> {
-        let contents = match self.vfs.resolve_path(path) {
-            Ok(file) => file.map(|file| file.bytes),
-            // TeX looks for names that cannot be files of the project.
-            Err(VfsError::PathTraversal { .. } | VfsError::InvalidPath { .. }) => None,
-            Err(error) => return Err(error),
-        };
+        let contents = self.read_file(path)?;
+        if contents.is_none()
+            && let Some(original) = original_of(path)
+            && let Some(source) = self.read_file(&original)?
+        {
+            return Ok(self.figures.convert(&original, source));
+        }
         Ok(match contents {
             Some(bytes) if path == self.main => {
                 Some(without_pdf_output(&bytes).map_or(bytes, Arc::from))
             }
             contents => contents,
         })
+    }
+
+    fn read_file(&self, path: &str) -> Result<Contents, VfsError> {
+        match self.vfs.resolve_path(path) {
+            Ok(file) => Ok(file.map(|file| file.bytes)),
+            // TeX looks for names that cannot be files of the project.
+            Err(VfsError::PathTraversal { .. } | VfsError::InvalidPath { .. }) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     pub(crate) fn uses_sizes(&self) -> bool {
@@ -107,6 +124,7 @@ impl Project {
         let missing = self.seen.iter().filter(|(_, contents)| contents.is_none());
         let mut paths: BTreeSet<String> = missing.map(|(path, _)| path.clone()).collect();
         paths.extend(touched.iter().cloned());
+        paths.extend(touched.iter().filter_map(|path| converted_name(path)));
 
         let mut changes = Vec::new();
         for path in paths {
@@ -277,7 +295,10 @@ mod tests {
         for (path, text) in files {
             vfs.mount_file(path, text.as_bytes().to_vec()).unwrap();
         }
-        (vfs.clone(), Project::new(vfs, "main.tex".to_owned()))
+        (
+            vfs.clone(),
+            Project::new(vfs, "main.tex".to_owned(), Arc::default()),
+        )
     }
 
     fn touched(path: &str) -> BTreeSet<String> {
@@ -378,6 +399,28 @@ mod tests {
             let changes = project.update(&vfs, &touched("part.tex")).unwrap();
             assert_eq!(changes[0].in_contained_file, expected);
         }
+    }
+
+    #[test]
+    fn figures_follow_their_postscript() {
+        let eps = |size: u32| format!("%!PS\n%%BoundingBox: 0 0 {size} 9\n");
+        let (mut vfs, mut project) = project(&[("a/b.eps", &eps(5)), ("c.eps", "GIF")]);
+        let converted = "a/b-eps-converted-to.pdf";
+        let first = project.read(converted).unwrap().unwrap();
+        assert!(first.starts_with(b"%PDF"));
+        assert_eq!(project.read("c-eps-converted-to.pdf").unwrap(), None);
+        assert_eq!(project.read("d-eps-converted-to.pdf").unwrap(), None);
+
+        vfs.mount_file("a/b.eps", eps(6).into_bytes()).unwrap();
+        let changes = project.update(&vfs, &touched("a/b.eps")).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].path, converted);
+        assert_ne!(project.read(converted).unwrap().unwrap(), first);
+
+        // The project's own file counts more.
+        vfs.mount_file(converted, b"own".to_vec()).unwrap();
+        project.update(&vfs, &touched(converted)).unwrap();
+        assert_eq!(project.read(converted).unwrap().unwrap()[..], *b"own");
     }
 
     #[test]

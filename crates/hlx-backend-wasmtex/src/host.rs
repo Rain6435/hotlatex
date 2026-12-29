@@ -509,7 +509,7 @@ impl HostState {
     }
 }
 
-fn is_source(path: &str) -> bool {
+pub(crate) fn is_source(path: &str) -> bool {
     path.ends_with(".tex") || path.ends_with(".ltx")
 }
 

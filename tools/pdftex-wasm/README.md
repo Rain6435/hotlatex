@@ -48,7 +48,7 @@ directory, and XeTeX for documents that need it. Remove them to go back to XeTeX
 
 - The limits of the packed TeX Live apply: Biber, MakeIndex and shell escape are missing, and
   so are some languages.
-- EPS figures are not drawn, since pdfTeX leaves them to Ghostscript.
+- pdfTeX reads no EPS figures itself. `hlx` converts them when LaTeX asks for the result.
 - Fonts without outlines need `mktexpk`, which is missing.
 
 ## Licence

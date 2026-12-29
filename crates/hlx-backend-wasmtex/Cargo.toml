@@ -12,6 +12,7 @@ repository.workspace = true
 flate2.workspace = true
 hlx-backend = { workspace = true, default-features = false }
 hlx-backend-tex.workspace = true
+hlx-ps.workspace = true
 hlx-span.workspace = true
 hlx-vfs.workspace = true
 serde.workspace = true
