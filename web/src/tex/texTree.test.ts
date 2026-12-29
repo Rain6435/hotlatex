@@ -46,6 +46,20 @@ function newTree(): { tree: TexTree; fetched: string[] } {
 }
 
 describe('TexTree', () => {
+  it('prefetches what LuaLaTeX always reads', async () => {
+    const files = { files: ['luaotfload.lua'], blob: 2 };
+    const tree = new TexTree({ ...INDEX, directories: { lua: files } }, () => new Uint8Array());
+    const fetched: string[] = [];
+    const download = async (name: string) => {
+      fetched.push(name);
+      return BLOBS[name]!;
+    };
+    await tree.prefetch('\\usepackage{fontspec}', download);
+    expect(fetched).toEqual([]);
+    await tree.prefetch('\\usepackage{luacode}', download);
+    expect(fetched).toEqual(['third']);
+  });
+
   it('fetches a blob once, when one of its files is first read', () => {
     const { tree, fetched } = newTree();
     expect(tree.stat('/texmf/tex/a/a.sty')).toBe('file');

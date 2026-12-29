@@ -1,0 +1,13 @@
+% !TeX program = lualatex
+\documentclass{article}
+\usepackage{fontspec}
+\newfontfamily\deva{Shobhika}[Script=Devanagari,Renderer=HarfBuzz]
+\newfontfamily\arab{Amiri}[Script=Arabic,Renderer=HarfBuzz]
+\setmainfont{Libertinus Serif}[Renderer=HarfBuzz]
+\begin{document}
+HarfBuzz sets ``office'' and AVATAR with kerning.
+
+{\deva नमस्ते दुनिया, यह हिन्दी में एक वाक्य है। क्षत्रिय}
+
+{\arab\textdir TRT السلام عليكم}
+\end{document}

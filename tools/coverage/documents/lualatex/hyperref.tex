@@ -1,0 +1,13 @@
+% !TeX program = lualatex
+\documentclass{article}
+\usepackage[colorlinks]{hyperref}
+\usepackage{bookmark}
+\hypersetup{pdftitle={Ein Titel mit Ümläuten},pdfauthor={A. Autor}}
+\begin{document}
+\tableofcontents
+\section{First section}\label{a}
+See section~\ref{b} on page~\pageref{b}, \url{https://example.org/a_b} and \href{https://example.com}{a link}.\footnote{A note.}
+\newpage
+\section{Second: äöü}\label{b}
+Back to \hyperlink{x}{the target} and \autoref{a}. \hypertarget{x}{Target.}
+\end{document}

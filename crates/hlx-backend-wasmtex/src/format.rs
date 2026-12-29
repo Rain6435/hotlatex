@@ -8,18 +8,27 @@ pub(crate) enum TexFormat {
     XeLatex,
     /// pdfLaTeX with its own engine.
     PdfTex,
+    /// LuaLaTeX with LuaHBTeX.
+    LuaLatex,
     /// Plain TeX with pdfTeX, on which AMS-TeX and others build.
     Plain,
 }
 
 impl TexFormat {
-    pub(crate) const ALL: [Self; 4] = [Self::PdfLatex, Self::XeLatex, Self::PdfTex, Self::Plain];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::PdfLatex,
+        Self::XeLatex,
+        Self::PdfTex,
+        Self::LuaLatex,
+        Self::Plain,
+    ];
 
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::PdfLatex => "pdflatex",
             Self::XeLatex => "xelatex",
             Self::PdfTex => "pdftex-pdflatex",
+            Self::LuaLatex => "luahbtex-lualatex",
             Self::Plain => "pdftex-plain",
         }
     }
@@ -30,6 +39,7 @@ impl TexFormat {
             Self::PdfLatex => "/web2c/pdflatex.fmt",
             Self::XeLatex => "/web2c/xelatex.fmt",
             Self::PdfTex => "/web2c/pdftex-pdflatex.fmt",
+            Self::LuaLatex => "/web2c/luahbtex-lualatex.fmt",
             Self::Plain => "/web2c/pdftex-plain.fmt",
         }
     }
@@ -43,11 +53,7 @@ impl TexFormat {
         let preamble = source
             .split_once("\\begin{document}")
             .map_or(&*source, |(preamble, _)| preamble);
-        if needs_xelatex(preamble) {
-            Self::XeLatex
-        } else {
-            Self::PdfLatex
-        }
+        engine_of(preamble)
     }
 }
 
@@ -61,6 +67,67 @@ const FONTSPEC_ERROR: &str = "The fontspec package requires either XeTeX or";
 pub(crate) fn asks_for_xelatex(log: &str) -> bool {
     log.contains(NEEDS_XELATEX) || log.contains(FONTSPEC_ERROR)
 }
+
+/// Returns the log from each error on. Errors begin with `! `, or with the file and the line.
+fn error_messages(log: &str) -> impl Iterator<Item = &str> {
+    let starts = std::iter::once(0).chain(log.match_indices('\n').map(|(at, _)| at + 1));
+    starts.filter_map(|start| {
+        let rest = &log[start..];
+        if let Some(message) = rest.strip_prefix("! ") {
+            return Some(message);
+        }
+        let line = rest.lines().next()?;
+        let (before, _) = line.split_once(": ")?;
+        let (file, number) = before.rsplit_once(':')?;
+        let is_place = !file.is_empty() && number.parse::<u32>().is_ok();
+        is_place.then(|| &rest[before.len() + 2..])
+    })
+}
+
+/// Whether the log of another format says that the document needs LuaLaTeX, and that XeLaTeX would
+/// not do.
+pub(crate) fn asks_for_lualatex(log: &str) -> bool {
+    error_messages(log).any(|error| {
+        if let Some(context) = error.strip_prefix("Undefined control sequence.\n") {
+            let line = context.lines().next().unwrap_or_default().trim_end();
+            return ["\\directlua", "\\latelua", "\\luafunction"]
+                .iter()
+                .any(|command| line.ends_with(command));
+        }
+        // What follows the first sentence are hints.
+        let end = [".\n", ". ", "\n\n"]
+            .iter()
+            .filter_map(|end| error.find(end));
+        let message = &error[..end.min().unwrap_or(error.len())];
+        let words: Vec<&str> = message.split_whitespace().collect();
+        let message = words.join(" ").to_ascii_lowercase();
+        let names = |names: &[&str]| names.iter().any(|name| message.contains(name));
+        names(&["luatex", "lualatex", "luahbtex"])
+            && !names(&["xetex", "xelatex", "xe/lua"])
+            // `hyperref` says so about options for dvips.
+            && !names(&["pdftex or luatex is running"])
+    })
+}
+
+/// Packages that say little or nothing about why they do not work with another engine.
+const LUALATEX_PACKAGES: [&str; 13] = [
+    "chickenize",
+    "emoji",
+    "lua-ul",
+    "luacode",
+    "luacolor",
+    "lualatex-math",
+    "luamplib",
+    "luaotfload",
+    "luatexbase",
+    "luatexja",
+    "luatexja-fontspec",
+    "luatexja-preset",
+    "luatextra",
+];
+
+/// Starts of the names of classes that only work with LuaLaTeX.
+const LUALATEX_CLASSES: [&str; 4] = ["ltjs", "ltjt", "letgut", "novel"];
 
 const XELATEX_PACKAGES: [&str; 6] = [
     "fontspec",
@@ -138,27 +205,41 @@ fn commands(line: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
-/// Whether LaTeX source is written for XeLaTeX or LuaLaTeX. All else is taken for pdfLaTeX.
-fn needs_xelatex(preamble: &str) -> bool {
-    if preamble.lines().any(is_magic_comment) {
-        return true;
+/// The format for LaTeX source. What shows neither XeLaTeX nor LuaLaTeX is taken for pdfLaTeX.
+fn engine_of(preamble: &str) -> TexFormat {
+    if let Some(format) = preamble.lines().find_map(magic_comment) {
+        return format;
     }
     let code: Vec<&str> = preamble.lines().map(without_comment).collect();
     let code = code.join("\n");
-    let loads = |command: &str| {
-        arguments(&code, command).any(|list| {
-            list.split(',')
-                .any(|item| XELATEX_PACKAGES.contains(&item.trim()))
-        })
+    let loads = |packages: &[&str]| {
+        ["\\usepackage", "\\RequirePackage"]
+            .iter()
+            .flat_map(|command| arguments(&code, command))
+            .flat_map(|list| list.split(','))
+            .any(|item| packages.contains(&item.trim()))
     };
-    loads("\\usepackage")
-        || loads("\\RequirePackage")
-        || code.contains("\\setmainfont")
-        || arguments(&code, "\\documentclass").any(|class| class.trim().starts_with("ctex"))
+    let has_class = |starts: &[&str]| {
+        arguments(&code, "\\documentclass")
+            .any(|class| starts.iter().any(|start| class.trim().starts_with(start)))
+    };
+    // Documents for several engines ask which one it is before they load such packages.
+    let is_for_several = ["\\ifluatex", "\\ifLuaTeX", "\\ifluahbtex", "\\ifLuaHBTeX"]
+        .iter()
+        .any(|test| code.contains(test));
+    if !is_for_several && (loads(&LUALATEX_PACKAGES) || code.contains("\\directlua"))
+        || has_class(&LUALATEX_CLASSES)
+    {
+        TexFormat::LuaLatex
+    } else if loads(&XELATEX_PACKAGES) || code.contains("\\setmainfont") || has_class(&["ctex"]) {
+        TexFormat::XeLatex
+    } else {
+        TexFormat::PdfLatex
+    }
 }
 
-/// Recognizes `% !TeX program = xelatex`, as editors do.
-fn is_magic_comment(line: &str) -> bool {
+/// Reads `% !TeX program = xelatex`, as editors do.
+fn magic_comment(line: &str) -> Option<TexFormat> {
     let program = || {
         let line = line.strip_prefix('%')?.trim_start().strip_prefix('!')?;
         let line = line.trim_start().to_ascii_lowercase();
@@ -167,11 +248,13 @@ fn is_magic_comment(line: &str) -> bool {
         let line = line.strip_prefix("program")?.trim_start();
         Some(line.strip_prefix('=')?.trim_start().to_owned())
     };
-    program().is_some_and(|name| {
-        ["xelatex", "xetex", "lualatex", "luatex"]
-            .iter()
-            .any(|known| name.starts_with(known))
-    })
+    let name = program()?;
+    let is = |known: &[&str]| known.iter().any(|known| name.starts_with(known));
+    if is(&["xelatex", "xetex"]) {
+        Some(TexFormat::XeLatex)
+    } else {
+        is(&["lualatex", "luatex", "luahbtex"]).then_some(TexFormat::LuaLatex)
+    }
 }
 
 fn without_comment(line: &str) -> &str {
@@ -242,7 +325,6 @@ mod tests {
     fn documents_with_opentype_fonts_get_xelatex() {
         for source in [
             "% !TeX program = xelatex\n\\documentclass{article}",
-            "%!TEX TS-program = LuaLaTeX\n",
             "\\usepackage{amsmath, fontspec}",
             "\\RequirePackage[math-style=ISO]{unicode-math}\n",
             "\\documentclass[a4paper]{ctexart}",
@@ -252,6 +334,61 @@ mod tests {
                 TexFormat::XeLatex,
                 "{source}"
             );
+        }
+    }
+
+    #[test]
+    fn documents_with_lua_get_lualatex() {
+        for source in [
+            "%!TEX TS-program = LuaLaTeX\n\\usepackage{fontspec}",
+            "\\usepackage{fontspec}\\usepackage{amsmath, luacode}",
+            "\\documentclass{ltjsarticle}",
+            "\\newcommand\\x{\\directlua{tex.print(1)}}",
+        ] {
+            let format = TexFormat::of(source.as_bytes());
+            assert_eq!(format, TexFormat::LuaLatex, "{source}");
+        }
+        for (source, expected) in [
+            (
+                "% !TeX program = xelatex\n\\usepackage{luacode}",
+                TexFormat::XeLatex,
+            ),
+            (
+                "\\usepackage{iftex}\\ifLuaTeX\\directlua{x()}\\fi",
+                TexFormat::PdfLatex,
+            ),
+            (
+                "\\ifluatex\\usepackage{luatexja}\\else\\usepackage{xeCJK}\\fi",
+                TexFormat::XeLatex,
+            ),
+        ] {
+            assert_eq!(TexFormat::of(source.as_bytes()), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn errors_that_ask_for_lualatex_are_recognized() {
+        for log in [
+            "x\n! Package luacode Error: LuaTeX is required for this package. Aborting.\n\nSee",
+            "\n! Package luaquotes Error: This package only works\n(luaquotes)   with LuaTeX.\n",
+            "\n! Package a Error: It requires LuaLaTeX.\n\nInstead of XeLaTeX.",
+            "\n! Undefined control sequence.\nl.4 \\directlua\n              {x}",
+            "x\n./a b.tex:4: Undefined control sequence.\nl.4 \\directlua\n    {x}",
+            "x\n./a.tex:12: Package a Error: It requires LuaLaTeX.\n\nSee",
+        ] {
+            assert!(asks_for_lualatex(log), "{log}");
+        }
+        for log in [
+            "LuaTeX is required",
+            "\n! The fontspec package requires either XeTeX or\n(fontspec) LuaTeX.\n",
+            "\n! Undefined control sequence.\nl.4 \\foo\n  \\directlua",
+            "\n! Package hyperref Error: Wrong DVI mode driver option `ps2pdf',\n\
+             (hyperref)                because pdfTeX or LuaTeX is running in PDF mode.\n",
+            "\n! Missing $ inserted.\nl.4 LuaTeX",
+            "\n./a.tex:4: Missing $ inserted.\nl.4 LuaTeX",
+            "\nPackage: a 1.0 (x:3): LuaTeX",
+        ] {
+            assert!(!asks_for_lualatex(log), "{log}");
         }
     }
 

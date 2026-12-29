@@ -18,6 +18,8 @@ pub(crate) struct ConvertedFont {
     pub(crate) glyph_names: Vec<String>,
     /// Glyph per character code in the font's own encoding; 0 where there is none.
     pub(crate) encoding: Vec<u16>,
+    /// Glyph that was the first one in the file. It changed places with `.notdef`.
+    pub(crate) first_glyph: u16,
 }
 
 /// Converts a Type 1 font (PFA or PFB) to OpenType with CFF outlines, sheared by `slant` and
@@ -89,6 +91,11 @@ pub(crate) fn from_type1(data: &[u8], slant: f32, extend: f32) -> Option<Convert
         bytes: glyphs.sfnt(&ps_name, units_per_em, &unicode, name_table, post_table),
         glyph_names: glyphs.names,
         encoding,
+        first_glyph: u16::try_from(
+            font.remapped_gid(read_fonts::types::GlyphId::NOTDEF)
+                .to_u32(),
+        )
+        .unwrap_or(0),
     })
 }
 
@@ -125,6 +132,7 @@ pub(crate) fn from_pk(data: &[u8], name: &str) -> Option<ConvertedFont> {
         ),
         glyph_names: glyphs.names,
         encoding,
+        first_glyph: 0,
     })
 }
 

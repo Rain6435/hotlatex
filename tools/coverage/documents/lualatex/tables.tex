@@ -1,0 +1,10 @@
+% !TeX program = lualatex
+\documentclass{article}
+\usepackage{booktabs,longtable,tabularray,siunitx,tcolorbox}
+\begin{document}
+\begin{tabular}{lS[table-format=3.2]}\toprule Name & {Value}\\\midrule One & 1.5\\ Two & 123.45\\\bottomrule\end{tabular}
+
+\begin{tblr}{hlines,vlines,colspec={X[1]X[2]},row{1}={bg=azure8}} Head & Head\\ a & \SetCell[r=2]{c} merged\\ b & \end{tblr}
+
+\begin{tcolorbox}[title=Box]Text in a box, \qty{3.5}{\metre\per\second}.\end{tcolorbox}
+\end{document}

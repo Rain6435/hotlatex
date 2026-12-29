@@ -13,7 +13,7 @@ import type { TexInstallation } from './loadTex.ts';
 import type { IndexPlan, IndexPlanner } from './indexes.ts';
 import type { ConvertedFigure } from './projectFiles.ts';
 import { TexDocument } from './texDocument.ts';
-import { usesPdftex, type TexFormat } from './texFormat.ts';
+import { engineOf, type TexFormat } from './texFormat.ts';
 import { TexTree, TREE_ROOT } from './texTree.ts';
 
 const site = process.env.HLX_TEX_DIR ?? '';
@@ -27,7 +27,11 @@ function install(missing: TexFormat[] = []): TexInstallation {
   const bibtex = compile('bibtex.wasm');
   const makeindex = compile('makeindex.wasm');
   const biber = compile('biber.wasm');
-  const engines = { pdftex: compile('pdftex.wasm'), xetex: compile('xetex.wasm') };
+  const engines = {
+    pdftex: compile('pdftex.wasm'),
+    luahbtex: compile('luahbtex.wasm'),
+    xetex: compile('xetex.wasm'),
+  };
   const added = new Set<TexFormat>();
   return {
     tree,
@@ -39,7 +43,7 @@ function install(missing: TexFormat[] = []): TexInstallation {
         added.add(format);
         tree.add(`${TREE_ROOT}/web2c/${format}.fmt`, gunzipSync(read(`${format}.fmt.gz`)));
       }
-      const tex = usesPdftex(format) ? engines.pdftex : engines.xetex;
+      const tex = engines[engineOf(format)];
       return { tex, bibtex, makeindex, biber: () => biber };
     },
     prefetch: async () => undefined,
@@ -147,6 +151,10 @@ describe.skipIf(site === '')('TexDocument', { timeout: 120_000 }, () => {
     ['pdftex-pdflatex', latex('', 'First\\newpage\nSecond\\newpage\nThird')],
     ['pdftex-plain', 'First\\vfill\\eject\nSecond\\vfill\\eject\nThird\n\\bye\n'],
     ['xelatex', latex('\\usepackage{fontspec}', 'First\\newpage\nSecond\\newpage\nThird')],
+    [
+      'luahbtex-lualatex',
+      latex('\\usepackage{fontspec,luacode}', 'First\\newpage\nSecond\\newpage\nThird'),
+    ],
   ])('continues with %s before an edit', async (format, source) => {
     const { document, receiver } = await typeset(source);
     expect(document.format).toBe(format);
@@ -284,6 +292,66 @@ describe.skipIf(site === '')('TexDocument', { timeout: 120_000 }, () => {
     const { document, receiver } = await typeset(latex('\\usepackage{own}', 'Text'), [style]);
     expect(document.format).toBe('xelatex');
     expect(receiver.log).toContain('Output written on');
+  });
+
+  it('goes over to LuaLaTeX if only that will do', async () => {
+    const source = latex('', '\\directlua{tex.print("Lua")}');
+    const { document, receiver } = await typeset(source);
+    expect(document.format).toBe('luahbtex-lualatex');
+    expect(receiver.log).toContain('Output written on');
+    const without = await typeset(source, [], ['luahbtex-lualatex']);
+    expect(without.document.format).toBe('pdftex-pdflatex');
+    expect(without.receiver.log).toContain('Undefined control sequence');
+  });
+
+  it('keeps what LuaLaTeX prepares for the fonts of a project', async () => {
+    const font = install().tree.read(`${TREE_ROOT}/fonts/opentype/public/lm/lmroman10-bold.otf`)!;
+    const cached = `${TREE_ROOT}/luatex-cache/generic/fonts/otl/own.luc`;
+    const source = latex(
+      `\\directlua{texio.write_nl("cached " .. tostring(lfs.isfile("${cached}")))}\n` +
+        '\\usepackage{fontspec}\\setmainfont{own.otf}',
+      '\\directlua{local f = io.open("a.txt", "w") f:write("a", "b") f:close()\n' +
+        'texio.write_nl("read " .. io.open("a.txt"):read("*a"))}\n' +
+        'Text\\label{a}\\ref{a}',
+    );
+    const { document, receiver } = await typeset(source, [{ path: 'own.otf', bytes: font }]);
+    expect(document.format).toBe('luahbtex-lualatex');
+    expect(receiver.log).toContain('read ab');
+    expect(receiver.log).toContain('cached false');
+
+    const startByte = source.indexOf('{article}');
+    await document.edit([{ startByte, endByte: startByte, replacement: '[12pt]' }], 0);
+    await finish(document);
+    expect(receiver.log).toContain('cached true');
+    expect(receiver.pages).toHaveLength(1);
+  });
+
+  it('takes back what Lua has changed in files', async () => {
+    const setup =
+      '\\usepackage{luacode}\n\\begin{luacode*}\nlocal f = io.open("count.txt", "w+")\nf:write("0    ")\n' +
+      'function count() f:seek("set", 0) return f:read("n") end\n' +
+      'function step() local n = count() f:seek("set", 0) f:write(n + 1) f:flush() end\n' +
+      'function finish() texio.write_nl("total " .. count() .. " end") os.remove("own.txt")\n' +
+      'texio.write_nl("own " .. tostring(io.open("none.txt", "r+")) .. io.open("own.txt", "r+"):read("a")) end\n' +
+      '\\end{luacode*}';
+    const steps = '\\directlua{step()}Some words for a paragraph.\n\n'.repeat(1500);
+    const source = latex(setup, `${steps}\\label{a}\\ref{a}\\directlua{finish()}`);
+    const files = [{ path: 'own.txt', bytes: new TextEncoder().encode('Text') }];
+    const { document, receiver } = await typeset(source, files);
+    expect(receiver.checkpoints).toBeGreaterThan(2);
+    expect(receiver.log).toContain('total 1500 end');
+    expect(receiver.log).toContain('own nilText');
+    const startByte = source.indexOf('words', source.length / 2);
+    await document.edit([{ startByte, endByte: startByte + 5, replacement: 'letters' }], 0);
+    await finish(document);
+    expect(receiver.log).toContain('total 1500 end');
+  });
+
+  it('puts LuaLaTeX documents into XeLaTeX if there is no LuaHBTeX', async () => {
+    const source = latex('\\usepackage{fontspec,luacolor}', 'Text');
+    const { document, receiver } = await typeset(source, [], ['luahbtex-lualatex']);
+    expect(document.format).toBe('xelatex');
+    expect(receiver.pages).toHaveLength(1);
   });
 
   it('works without pdfTeX', async () => {

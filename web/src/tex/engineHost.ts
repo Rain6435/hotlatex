@@ -4,12 +4,20 @@ import type { TexTree } from './texTree.ts';
 export const WORK = '/work';
 
 /**
- * File that an engine is writing. A prefix of it is an earlier state, because engines only go back
- * to fill in the length of a PDF stream, and never do so across a safe point.
+ * File that an engine is writing. A prefix of it is an earlier state: a program that changes what a
+ * saved state needs goes on with a copy of the file.
  */
 export class OutputFile {
   #bytes = new Uint8Array(4096);
   length = 0;
+  /** Length in the last saved state. */
+  savedLength = 0;
+
+  static of(contents: Uint8Array): OutputFile {
+    const file = new OutputFile();
+    file.write(0, contents);
+    return file;
+  }
 
   write(position: number, data: Uint8Array): void {
     const length = Math.max(this.length, position + data.length);
@@ -44,7 +52,9 @@ export interface ReadRecord {
 interface Descriptor {
   path: string;
   position: number;
+  /** Set for files that this run wrote. */
   output: OutputFile | null;
+  writable: boolean;
   /** Set for files of the TeX tree. */
   contents: Uint8Array | null;
 }
@@ -73,12 +83,16 @@ export class EngineExit extends Error {
 
 const ENOENT = 44;
 const EBADF = 8;
+const EPERM = 63;
 
 /** Runs one instance of an engine and gives it files. */
 export class EngineHost {
   readonly instance: WebAssembly.Instance;
   readonly memory: WebAssembly.Memory;
-  /** Project files that the engine reads; replaced contents show up in open files too. */
+  /**
+   * Project files that the engine reads; replaced contents show up in open files too. Files that
+   * earlier runs wrote elsewhere, which are caches, take the place of those in the tree.
+   */
   readonly work: WorkFiles;
   files: FileState = { descriptors: new Map(), outputs: new Map(), reads: new Map() };
   terminal = '';
@@ -96,7 +110,8 @@ export class EngineHost {
   ) {
     this.#tree = tree;
     this.work = work;
-    const environment = ['TEXMFCNF=/texmf/web2c', ...variables];
+    // Programs take the first value of a variable.
+    const environment = [...variables, 'TEXMFCNF=/texmf/web2c'];
     const imports: Record<string, Record<string, unknown>> = {
       hlx: {
         open: (path: number, write: number, append: number) =>
@@ -108,7 +123,8 @@ export class EngineHost {
         },
         unlink: (path: number) => {
           const name = resolvePath(this.#string(path));
-          return this.files.outputs.delete(name) || this.work.delete(name) ? 0 : -ENOENT;
+          // The project's own files stay.
+          return this.files.outputs.delete(name) ? 0 : -EPERM;
         },
         watched: (fd: number) =>
           isSource(this.files.descriptors.get(fd)?.path ?? '') ? 1 : 0,
@@ -173,6 +189,14 @@ export class EngineHost {
   /** Returns a copy of the file state that later writes do not change. */
   saveFiles(): FileState {
     const { descriptors, outputs, reads } = this.files;
+    for (const { file } of outputs.values()) {
+      file.savedLength = file.length;
+    }
+    for (const { output } of descriptors.values()) {
+      if (output) {
+        output.savedLength = output.length;
+      }
+    }
     return {
       descriptors: new Map([...descriptors].map(([fd, file]) => [fd, { ...file }])),
       outputs: new Map([...outputs].map(([path, { file }]) => [path, { file, length: file.length }])),
@@ -199,15 +223,24 @@ export class EngineHost {
     let contents: Uint8Array | null = null;
     if (write) {
       const existing = append ? this.files.outputs.get(path)?.file : undefined;
-      output = existing ?? new OutputFile();
+      if (existing) {
+        output = existing;
+      } else {
+        const isProject = path.startsWith(`${WORK}/`);
+        const kept = append && (!isProject || this.#noteRead(path)) ? this.work.get(path) : null;
+        output = OutputFile.of(kept ?? new Uint8Array());
+      }
       this.files.outputs.set(path, { file: output, length: output.length });
     } else {
-      if (path.startsWith(`${WORK}/`)) {
-        if (!this.files.outputs.has(path) && !this.#noteRead(path)) {
+      output = this.files.outputs.get(path)?.file ?? null;
+      if (output) {
+        // Written earlier in this run.
+      } else if (path.startsWith(`${WORK}/`)) {
+        if (!this.#noteRead(path)) {
           return -ENOENT;
         }
       } else {
-        contents = this.#tree.read(path);
+        contents = this.work.get(path) ?? this.#tree.read(path);
         if (!contents) {
           return -ENOENT;
         }
@@ -217,7 +250,8 @@ export class EngineHost {
     while (this.files.descriptors.has(fd)) {
       fd += 1;
     }
-    this.files.descriptors.set(fd, { path, position: output?.length ?? 0, output, contents });
+    const position = write ? (output?.length ?? 0) : 0;
+    this.files.descriptors.set(fd, { path, position, output, writable: write, contents });
     return fd;
   }
 
@@ -233,19 +267,19 @@ export class EngineHost {
     const path = resolvePath(name);
     let kind = 0;
     let length = 1;
+    const output = this.files.outputs.get(path);
     if (path === WORK) {
       kind = 2;
+    } else if (output) {
+      kind = 1;
+      length = output.file.length;
     } else if (path.startsWith(`${WORK}/`)) {
-      const output = this.files.outputs.get(path);
-      if (output) {
-        kind = 1;
-        length = output.file.length;
-      } else if (this.#noteRead(path)) {
+      if (this.#noteRead(path)) {
         kind = 1;
         length = this.work.get(path)!.length;
       }
     } else {
-      const found = this.#tree.stat(path);
+      const found = this.work.has(path) ? 'file' : this.#tree.stat(path);
       kind = found === 'file' ? 1 : found === 'directory' ? 2 : 0;
     }
     this.#view().setInt32(size, length, true);
@@ -256,12 +290,7 @@ export class EngineHost {
     if (file.contents) {
       return file.contents;
     }
-    const written = file.output ?? this.files.outputs.get(file.path)?.file;
-    // A file that was opened before it was overwritten keeps its old contents.
-    if (written && (file.output || !this.files.reads.has(file.path))) {
-      return written.view();
-    }
-    return this.work.get(file.path) ?? new Uint8Array();
+    return file.output?.view() ?? this.work.get(file.path) ?? new Uint8Array();
   }
 
   #read(fd: number, list: number, count: number, out: number): number {
@@ -300,7 +329,8 @@ export class EngineHost {
       const address = view.getUint32(list + i * 8, true);
       const length = view.getUint32(list + i * 8 + 4, true);
       const part = new Uint8Array(this.memory.buffer, address, length);
-      if (file?.output) {
+      if (file?.output && file.writable) {
+        this.#keepSavedContents(file.output, file.position);
         file.output.write(file.position, part);
         file.position += length;
       } else if (this.terminal.length < 100_000) {
@@ -310,6 +340,24 @@ export class EngineHost {
     }
     view.setUint32(out, total, true);
     return 0;
+  }
+
+  /** Replaces `output` by a copy if a write at `position` would change what a saved state needs. */
+  #keepSavedContents(output: OutputFile, position: number): void {
+    if (position >= output.savedLength) {
+      return;
+    }
+    const copy = OutputFile.of(output.view());
+    for (const file of this.files.descriptors.values()) {
+      if (file.output === output) {
+        file.output = copy;
+      }
+    }
+    for (const entry of this.files.outputs.values()) {
+      if (entry.file === output) {
+        entry.file = copy;
+      }
+    }
   }
 
   #seek(fd: number, offset: number, whence: number, out: number): number {

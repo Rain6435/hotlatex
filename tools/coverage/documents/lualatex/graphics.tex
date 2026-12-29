@@ -1,0 +1,17 @@
+% !TeX program = lualatex
+\documentclass{article}
+\usepackage{graphicx,tikz,xcolor}
+\usetikzlibrary{shadings,patterns,decorations.pathmorphing}
+\begin{document}
+\includegraphics[width=3cm]{example-image-a.pdf}
+\includegraphics[width=3cm]{example-image-b.png}
+\includegraphics[width=2cm,angle=30]{example-image-c.jpg}
+
+\begin{tikzpicture}
+\shade[ball color=blue] (0,0) circle (1);
+\shade[left color=red,right color=yellow] (1.5,-1) rectangle (3.5,1);
+\fill[opacity=.5,green] (1,0) circle (.8);
+\draw[pattern=north east lines] (4,-1) rectangle (6,1);
+\draw[decorate,decoration=snake] (0,-1.5) -- (6,-1.5);
+\end{tikzpicture}
+\end{document}

@@ -60,6 +60,16 @@ pdfTeX ([T29](tasks/T29-pdftex-in-the-web-page.md)), passes on the same 130. The
 | 9 | A page looks different, though all words are there. In seven of them less than 0.4% of the pixels differ |
 | 2 | Words are in other places |
 
+### LuaLaTeX
+
+With LuaHBTeX ([T33](tasks/T33-luahbtex.md)), the 25 documents in `documents/lualatex` look the same as with TeX Live's
+`lualatex`, on the command line and in Chromium, measured on 2026-12-29: on every page, less than 0.03% of the pixels
+differ clearly at 72 dpi. They cover Lua code, node callbacks, `fontspec`, `unicode-math`, `babel`, `polyglossia`,
+Arabic, Hebrew, Devanagari, `ctex`, `luatexja`, emoji, `luamplib`, `pgfplots`, `beamer`, `microtype` and
+`selnolig`. Copied text is the same as well, except for a few large symbols in three documents, for which TeX Live's
+text has a stray character. They were written for this test, so they say little about how many real documents work.
+None of the 200 arXiv papers runs Lua code, so they do not test it.
+
 ## Why arXiv papers fail with full LaTeX
 
 | Paper | Reason |
@@ -102,6 +112,7 @@ pdfTeX ([T29](tasks/T29-pdftex-in-the-web-page.md)), passes on the same 130. The
 | `pdfproducer`, PDF dates and custom entries of `pdfinfo` | missing |
 | Bookmarks that open other files or run actions | shown, but do nothing |
 | `\attachfile` | missing |
+| Fonts that Lua code makes up glyph by glyph (LuaLaTeX) | missing |
 | `\special{ps:...}` | missing |
 | `glossaries` with the option `xindy`, or with `bib2gls` | the lists are missing, unless the project contains the finished files |
 | `splitidx` without its option `split`, `imakeidx` with `splitindex` | the same |
@@ -113,8 +124,8 @@ The documents above were not run again since these warnings were added.
 ### Full LaTeX, with an error
 
 - **Not drawn:** pictures of PSTricks, which are PostScript code.
-- **LuaLaTeX only:** `luacode` and Arabic with `babel`. Arabic with `polyglossia` works.
-- **Not XeTeX:** pdfTeX primitives and letterspacing with `microtype`, which work with pdfTeX, and `\directlua`.
+- **Without LuaHBTeX's files:** `luacode`, Arabic with `babel`, and all else that needs LuaLaTeX.
+- **Not XeTeX:** pdfTeX primitives and letterspacing with `microtype`, which work with pdfTeX.
 - **Missing tools:** xindy, bib2gls, `minted`, TikZ externalization.
 - **Not LaTeX:** plain TeX and AMS-TeX documents need pdfTeX and its plain format.
 
@@ -127,6 +138,8 @@ The documents above were not run again since these warnings were added.
 - An index is sorted with the default style if its own is only named on the user's command line for
   MakeIndex. `imakeidx`, `glossaries`, `nomencl` and `doc` name theirs in the document. A sorted `.ind` file that comes with a project is
   replaced if the document writes index entries.
+- Vertical text of `luatexja` is set at the right places, but its glyphs are not turned.
+- An `/ActualText` that covers several pieces of text, such as a formula with `accsupp`, is ignored. The glyphs keep their own texts.
 - A named link without a target is written although it leads nowhere.
 - PDF/UA-2 asks for structure destinations; links and bookmarks lead to pages instead. Exports have not been checked with veraPDF.
 - Bookmarks and links keep the horizontal position of the view, while `xelatex` also sets it.

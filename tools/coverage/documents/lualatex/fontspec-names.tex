@@ -1,0 +1,14 @@
+% !TeX program = lualatex
+\documentclass{article}
+\usepackage{fontspec}
+\setmainfont{TeX Gyre Pagella}
+\setsansfont{Libertinus Sans}[Scale=MatchLowercase]
+\setmonofont{Latin Modern Mono}
+\newfontfamily\old{TeX Gyre Termes}[Numbers=OldStyle,Letters=SmallCaps,Color=884422]
+\begin{document}
+Office waffle: fi fl ffi. {\sffamily Sans text} and \texttt{mono -- text}.
+
+{\old Small Capitals 0123456789}
+
+\textbf{Bold} \textit{italic} \textbf{\textit{both}} \addfontfeature{LetterSpace=8}Spaced words.
+\end{document}

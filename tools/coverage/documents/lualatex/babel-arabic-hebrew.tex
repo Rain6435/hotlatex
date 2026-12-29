@@ -1,0 +1,19 @@
+% !TeX program = lualatex
+\documentclass{article}
+\usepackage[bidi=basic,english]{babel}
+\babelprovide[import]{arabic}
+\babelprovide[import]{hebrew}
+\babelfont[arabic]{rm}{Amiri-Regular.ttf}
+\babelfont[hebrew]{rm}{NewCM10-Regular.otf}
+\babelfont{rm}{NewCM10-Regular.otf}
+\begin{document}
+English with \foreignlanguage{arabic}{السلام عليكم ١٢٣} inside.
+
+\begin{otherlanguage}{arabic}
+هذا نص عربي قصير مع كلمة English في الوسط.
+\end{otherlanguage}
+
+\begin{otherlanguage}{hebrew}
+זהו טקסט קצר בעברית עם 123 מספרים.
+\end{otherlanguage}
+\end{document}

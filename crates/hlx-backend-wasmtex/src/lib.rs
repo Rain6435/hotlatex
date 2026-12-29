@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Full LaTeX without an installed TeX: XeTeX compiled to WebAssembly, run in Wasmtime.
+//! Full LaTeX without an installed TeX: pdfTeX, LuaHBTeX and XeTeX compiled to WebAssembly, run in Wasmtime.
 //!
 //! [`WasmTexBackend`] implements `hlx_backend::CompilerBackend`. The engines, formats and packages
 //! are built by `tools/xetex-wasm` and read at run time through a [`BundleSource`]; they have

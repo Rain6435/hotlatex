@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest';
 
 import type { ReadRecord } from './engineHost.ts';
 import {
+  asksForLualatex,
   asksForXelatex,
   isForDvips,
   isPlain,
-  needsXelatex,
   setupLines,
   texFormatOf,
 } from './texFormat.ts';
@@ -18,16 +18,27 @@ it('takes the format from the preamble', () => {
   expect(texFormatOf(`\\usepackage{fontspec}${body}`)).toBe('xelatex');
 });
 
-describe('needsXelatex', () => {
+describe('texFormatOf', () => {
   it.each([
     '% !TEX program = xelatex\n\\documentclass{article}',
-    '%!TeX TS-program = lualatex\n',
     '\\usepackage{fontspec}',
     '\\usepackage[math-style=ISO]{amsmath, unicode-math}',
     '\\documentclass[a4paper]{ctexart}',
     '\\setmainfont{TeX Gyre Pagella}',
+    '% !TeX program = xelatex\n\\usepackage{luacode}',
+    '\\ifluatex\\usepackage{luatexja}\\else\\usepackage{xeCJK}\\fi',
   ])('finds a XeLaTeX document in %j', (source) => {
-    expect(needsXelatex(source)).toBe(true);
+    expect(texFormatOf(source)).toBe('xelatex');
+  });
+
+  it.each([
+    '%!TeX TS-program = lualatex\n',
+    '%!TEX program = LuaHBLaTeX\n\\usepackage{fontspec}',
+    '\\usepackage{fontspec}\\usepackage{amsmath, luacode}',
+    '\\documentclass{ltjsarticle}',
+    '\\newcommand\\x{\\directlua{tex.print(1)}}',
+  ])('finds a LuaLaTeX document in %j', (source) => {
+    expect(texFormatOf(source)).toBe('luahbtex-lualatex');
   });
 
   it.each([
@@ -35,8 +46,35 @@ describe('needsXelatex', () => {
     '% \\usepackage{fontspec}\n\\usepackage[T1]{fontenc}',
     '% !TEX program = pdflatex\n',
     '\\verb|\\%| \\\\% \\usepackage{fontspec}',
+    '\\usepackage{iftex}\\ifLuaTeX\\directlua{x()}\\fi',
   ])('takes %j for pdfLaTeX', (source) => {
-    expect(needsXelatex(source)).toBe(false);
+    expect(texFormatOf(source)).toBe('pdftex-pdflatex');
+  });
+});
+
+describe('asksForLualatex', () => {
+  it.each([
+    'x\n! Package luacode Error: LuaTeX is required for this package. Aborting.\n\nSee',
+    '\n! Package luaquotes Error: This package only works\n(luaquotes)   with LuaTeX.\n',
+    '\n! Package a Error: It requires LuaLaTeX.\n\nInstead of XeLaTeX.',
+    '\n! Undefined control sequence.\nl.4 \\directlua\n              {x}',
+    'x\n./a b.tex:4: Undefined control sequence.\nl.4 \\directlua\n    {x}',
+    '\n! Undefined control sequence.\nl.3 \\foo\n\n! It requires LuaLaTeX.\n',
+  ])('finds the error in %j', (log) => {
+    expect(asksForLualatex(log)).toBe(true);
+  });
+
+  it.each([
+    'LuaTeX is required',
+    '\n! The fontspec package requires either XeTeX or\n(fontspec) LuaTeX.\n',
+    '\n! Undefined control sequence.\nl.4 \\foo\n  \\directlua',
+    "\n! Package hyperref Error: Wrong DVI mode driver option `ps2pdf',\n" +
+      '(hyperref)                because pdfTeX or LuaTeX is running in PDF mode.\n',
+    '\n! Missing $ inserted.\nl.4 LuaTeX',
+    '\n./a.tex:4: Missing $ inserted.\nl.4 LuaTeX',
+    '\nPackage: a 1.0 (x:3): LuaTeX',
+  ])('finds none in %j', (log) => {
+    expect(asksForLualatex(log)).toBe(false);
   });
 });
 

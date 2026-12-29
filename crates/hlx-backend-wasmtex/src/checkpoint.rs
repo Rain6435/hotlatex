@@ -1,15 +1,16 @@
-//! Pages and checkpoints of a running XeTeX or pdfTeX.
+//! Pages and checkpoints of a running XeTeX, pdfTeX or LuaHBTeX.
 //!
 //! TeX keeps its whole state in linear memory, and between two commands it holds nothing on the
 //! WebAssembly stack. A copy of the memory from such a safe point is therefore a checkpoint. The
 //! first one is a full copy, which lives in the engine's own memory above its heap; the others
 //! hold the pages of memory that differ from it. See `tools/xetex-wasm/src/host.c`.
 
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use hlx_backend::CancelToken;
 use hlx_backend_tex::TexPageStream;
-use wasmtime::{Caller, Instance, Memory, Store, TypedFunc};
+use wasmtime::{AsContextMut, Caller, Instance, Memory, Store, TypedFunc};
 
 use crate::biber;
 use crate::error::WasmTexError;
@@ -23,10 +24,15 @@ type Result<T, E = wasmtime::Error> = std::result::Result<T, E>;
 /// Bits of the `events` argument of the engine's safe points.
 const EVENT_LINE: i32 = 1;
 const EVENT_PAGE: i32 = 2;
+/// LuaTeX finished a page in the middle of a command, where it can neither pause nor be copied.
+const EVENT_PAGE_ONLY: i32 = 4;
 
 /// Typesetting time between two automatic checkpoints.
 const CHECKPOINT_INTERVAL: Duration = Duration::from_millis(100);
 const MAX_CHECKPOINTS: usize = 32;
+/// Size from which a checkpoint takes the place of the full copy, because later ones would have the
+/// same differences from it. LuaTeX fills most of its memory only after `\begin{document}`.
+const LARGE_CHECKPOINT: usize = 8 << 20;
 /// Room for the engine to grow after the first checkpoint, before the copy of its memory.
 const HEAP_HEADROOM: u32 = 96 << 20;
 /// Space for lists of ranges and pages, after the copy of the memory.
@@ -50,10 +56,13 @@ struct Functions {
     heap_end: TypedFunc<(), i32>,
     pending_dvi: TypedFunc<i32, ()>,
     keep_copy: TypedFunc<i32, ()>,
+    /// Older engines cannot move the copy.
+    copy_address: Option<TypedFunc<(), i32>>,
+    copy_moved: Option<TypedFunc<i32, ()>>,
     used_ranges: TypedFunc<(i32, i32), i32>,
     changed_pages: TypedFunc<(i32, i32, i32), i32>,
     written_pages: TypedFunc<i32, i32>,
-    /// Only pdfTeX has this.
+    /// Only pdfTeX and LuaHBTeX have this.
     page_info: Option<TypedFunc<(i32, i32), i32>>,
 }
 
@@ -74,16 +83,76 @@ impl PageFormat {
     }
 }
 
+/// Pages of the memory with their contents.
+#[derive(Default)]
+struct Pages {
+    addresses: Vec<u32>,
+    contents: Vec<u8>,
+}
+
+impl Pages {
+    /// Copies the pages at `addresses`, each `offset` bytes further on.
+    fn read(memory: &[u8], addresses: Vec<u32>, offset: u32) -> Result<Self> {
+        let mut contents = Vec::with_capacity(addresses.len() * PAGE as usize);
+        for page in &addresses {
+            contents.extend_from_slice(slice(memory, page.saturating_add(offset), PAGE)?);
+        }
+        Ok(Self {
+            addresses,
+            contents,
+        })
+    }
+
+    fn is_empty(&self) -> bool {
+        self.addresses.is_empty()
+    }
+
+    /// Takes over the pages of `other`, in place of its own ones at the same addresses.
+    fn overwrite(&mut self, mut other: Self) {
+        if other.is_empty() {
+            return;
+        }
+        let known: BTreeSet<u32> = other.addresses.iter().copied().collect();
+        let (contents, _) = self.contents.as_chunks::<{ PAGE as usize }>();
+        for (page, contents) in self.addresses.iter().zip(contents) {
+            if !known.contains(page) {
+                other.addresses.push(*page);
+                other.contents.extend_from_slice(contents);
+            }
+        }
+        *self = other;
+    }
+
+    fn write(&self, memory: &mut [u8], offset: u32) -> Result<()> {
+        let (contents, _) = self.contents.as_chunks::<{ PAGE as usize }>();
+        for (page, contents) in self.addresses.iter().zip(contents) {
+            slice_mut(memory, page.saturating_add(offset), PAGE)?.copy_from_slice(contents);
+        }
+        Ok(())
+    }
+}
+
 struct Checkpoint {
     /// Start and end of each part of the memory that was in use.
     ranges: Vec<[u32; 2]>,
-    /// Pages that differ from the full copy, with their contents.
-    pages: Vec<u32>,
-    contents: Vec<u8>,
+    /// Pages that differ from the full copy.
+    pages: Pages,
+    /// What was in the full copy before this checkpoint became the new one. Earlier checkpoints
+    /// need that.
+    replaced: Pages,
+    /// Whether the last edit was in the next line.
+    is_at_edit: bool,
     files: SavedFiles,
     shipped: usize,
     output_end: usize,
     synctex_end: usize,
+}
+
+impl Checkpoint {
+    /// Bytes of memory that it takes, without small things.
+    fn size(&self) -> usize {
+        self.pages.contents.len() + self.replaced.contents.len()
+    }
 }
 
 /// One run of TeX over the document, or what an edit left of it.
@@ -173,6 +242,10 @@ pub(crate) fn connect(store: &mut Store<HostState>, instance: &Instance) -> Resu
         heap_end: function!("hlx_heap_end"),
         pending_dvi: function!("hlx_pending_dvi"),
         keep_copy: function!("hlx_keep_copy"),
+        copy_address: instance
+            .get_typed_func(&mut *store, "hlx_copy_address")
+            .ok(),
+        copy_moved: instance.get_typed_func(&mut *store, "hlx_copy_moved").ok(),
         used_ranges: function!("hlx_used_ranges"),
         changed_pages: function!("hlx_changed_pages"),
         written_pages: function!("hlx_written_pages"),
@@ -203,8 +276,14 @@ pub(crate) fn safe_point(mut caller: Caller<'_, HostState>, events: i32) -> Resu
     if caller.data().pass.is_none() {
         return biber::keep(&mut caller);
     }
+    // The engine got here, so it could do without the memory that it was denied.
+    caller.data_mut().limiter.denied = false;
     let now = Instant::now();
     let functions = pass(caller.data_mut())?.functions()?;
+    if events == EVENT_PAGE_ONLY {
+        caller.data_mut().watchdog.progress(now);
+        return ship(&mut caller, &functions);
+    }
     if pass(caller.data_mut())?.stack.is_none() {
         let stack = functions.stack.call(&mut caller, ())?;
         pass(caller.data_mut())?.stack = Some(stack);
@@ -215,9 +294,9 @@ pub(crate) fn safe_point(mut caller: Caller<'_, HostState>, events: i32) -> Resu
             ship(&mut caller, &functions)?;
         }
         if pass(caller.data_mut())?.checkpointing
-            && wants_checkpoint(&mut caller, &functions, events, now)?
+            && let Some(place) = checkpoint_place(&mut caller, &functions, events, now)?
         {
-            take_checkpoint(&mut caller, &functions)?;
+            take_checkpoint(&mut caller, &functions, place)?;
         }
     }
     let pass = pass(caller.data_mut())?;
@@ -237,7 +316,11 @@ fn ship(caller: &mut Caller<'_, HostState>, functions: &Functions) -> Result<()>
         return Err(Signal::Fault(WasmTexError::PageLimit { limit }).into());
     }
     functions.flush.call(&mut *caller, ())?;
-    let list = functions.heap_end.call(&mut *caller, ())?;
+    // The space between the heap and the copy of the memory may be too small.
+    let list = match find_copy(&mut *caller, functions)? {
+        Some(copy_address) => lists(copy_address).cast_signed(),
+        None => functions.heap_end.call(&mut *caller, ())?,
+    };
     let end = list.cast_unsigned().saturating_add(16);
     let memory = engine_memory(&mut *caller)?;
     if !reserve(caller, memory, end)? {
@@ -279,7 +362,7 @@ fn ship(caller: &mut Caller<'_, HostState>, functions: &Functions) -> Result<()>
     Ok(())
 }
 
-/// Asks pdfTeX about the page. The space from `address` is free up to the copy of the memory.
+/// Asks an engine that writes PDF about the page. The space from `address` is free.
 fn page_info(
     caller: &mut Caller<'_, HostState>,
     functions: &Functions,
@@ -289,12 +372,10 @@ fn page_info(
     let Some(page_info) = &functions.page_info else {
         return Ok(None);
     };
-    let copy_address = pass(caller.data_mut())?.copy_address;
     let mut capacity = FIRST_INFO_SPACE;
     loop {
         let end = address.saturating_add(capacity);
-        let is_free = copy_address.is_none_or(|copy| end <= copy);
-        if !is_free || !reserve(caller, memory, end)? {
+        if !reserve(caller, memory, end)? {
             return Err(protocol_error("there is no room to describe a page"));
         }
         let arguments = (address.cast_signed(), capacity.cast_signed());
@@ -312,7 +393,7 @@ fn page_info(
     }
 }
 
-/// Hands over what pdfTeX wrote after its last page.
+/// Hands over what an engine wrote to its PDF file after the last page.
 pub(crate) fn finish(state: &HostState) {
     if let Some(pass) = &state.pass
         && pass.format == PageFormat::Pdf
@@ -325,22 +406,33 @@ pub(crate) fn finish(state: &HostState) {
 
 // --- Checkpoints ----------------------------------------------------------------------------------
 
-fn wants_checkpoint(
+/// Why a checkpoint is useful.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// Everything that depends on the `.aux` file starts here.
+    Start,
+    /// The next line has the last edit, and more are likely there.
+    Edit,
+    /// Some time after the last one.
+    Later,
+}
+
+fn checkpoint_place(
     caller: &mut Caller<'_, HostState>,
     functions: &Functions,
     events: i32,
     now: Instant,
-) -> Result<bool> {
+) -> Result<Option<Place>> {
     let pass = pass(caller.data_mut())?;
     let is_due = now.duration_since(pass.last_checkpoint) >= CHECKPOINT_INTERVAL;
     if events & EVENT_LINE == 0 && !is_due {
-        return Ok(false);
+        return Ok(None);
     }
     functions.positions.call(&mut *caller, ())?;
 
     let state = caller.data();
     let Some(pass) = &state.pass else {
-        return Ok(false);
+        return Ok(None);
     };
     let mut project = lock(&state.project);
     for (path, position) in state.files.open_sources() {
@@ -348,9 +440,8 @@ fn wants_checkpoint(
             continue;
         };
         let rest = source.get(position..).unwrap_or_default();
-        // Everything that depends on the `.aux` file starts here.
         if begins_document(rest) || pass.is_plain && pass.checkpoints.is_empty() {
-            return Ok(true);
+            return Ok(Some(Place::Start));
         }
         let is_edited = pass.last_edit.as_ref().is_some_and(|edit| {
             let line = rest.iter().position(|byte| *byte == b'\n');
@@ -358,10 +449,10 @@ fn wants_checkpoint(
             edit.path == path && (position..end).contains(&edit.offset)
         });
         if is_edited && !pass.checkpoints.is_empty() {
-            return Ok(true);
+            return Ok(Some(Place::Edit));
         }
     }
-    Ok(is_due && !pass.checkpoints.is_empty())
+    Ok((is_due && !pass.checkpoints.is_empty()).then_some(Place::Later))
 }
 
 fn begins_document(line: &[u8]) -> bool {
@@ -370,13 +461,21 @@ fn begins_document(line: &[u8]) -> bool {
         .is_some_and(|rest| rest.trim_ascii_start().starts_with(b"{document}"))
 }
 
-fn take_checkpoint(caller: &mut Caller<'_, HostState>, functions: &Functions) -> Result<()> {
+fn take_checkpoint(
+    caller: &mut Caller<'_, HostState>,
+    functions: &Functions,
+    place: Place,
+) -> Result<()> {
     functions.flush.call(&mut *caller, ())?;
     let heap_end = functions.heap_end.call(&mut *caller, ())?.cast_unsigned();
     let heap_end = heap_end.next_multiple_of(PAGE);
     let memory = engine_memory(&mut *caller)?;
 
-    let (ranges, pages) = match pass(caller.data_mut())?.copy_address {
+    let copy_address = find_copy(&mut *caller, functions)?;
+    if !pass(caller.data_mut())?.checkpointing {
+        return Ok(());
+    }
+    let (ranges, pages, replaced) = match copy_address {
         None => {
             let address = heap_end.saturating_add(HEAP_HEADROOM);
             let end = address.saturating_mul(2).saturating_add(LIST_SPACE);
@@ -393,7 +492,7 @@ fn take_checkpoint(caller: &mut Caller<'_, HostState>, functions: &Functions) ->
             for [start, end] in &ranges {
                 copy(bytes, *start, address + start, end.saturating_sub(*start))?;
             }
-            (ranges, Vec::new())
+            (ranges, Pages::default(), Pages::default())
         }
         Some(address) => {
             let ranges = used_ranges(caller, functions, memory, address, heap_end)?;
@@ -408,22 +507,22 @@ fn take_checkpoint(caller: &mut Caller<'_, HostState>, functions: &Functions) ->
             let count = functions.changed_pages.call(&mut *caller, arguments)?;
             let count = list_length(count, 1)?;
             let pages = read_numbers(memory.data(&*caller), list + SECOND_LIST, count)?;
-            (ranges, pages)
+            let bytes = memory.data_mut(&mut *caller);
+            let (pages, replaced) = compare(bytes, address, pages, LARGE_CHECKPOINT)?;
+            (ranges, pages, replaced)
         }
     };
 
-    let mut contents = Vec::with_capacity(pages.len() * PAGE as usize);
-    for page in &pages {
-        contents.extend_from_slice(slice(memory.data(&*caller), *page, PAGE)?);
-    }
     let budget = caller.data().limits.checkpoints;
-    let files = caller.data().save_files();
+    let files = caller.data_mut().save_files();
     let pass = pass(caller.data_mut())?;
-    make_space(&mut pass.checkpoints, contents.len(), budget);
+    let added = pages.contents.len() + replaced.contents.len();
+    make_space(&mut pass.checkpoints, added, budget);
     pass.checkpoints.push(Checkpoint {
         ranges,
         pages,
-        contents,
+        replaced,
+        is_at_edit: place == Place::Edit,
         files,
         shipped: pass.shipped,
         output_end: pass.output_end,
@@ -432,6 +531,28 @@ fn take_checkpoint(caller: &mut Caller<'_, HostState>, functions: &Functions) ->
     pass.stream.checkpoint();
     pass.last_checkpoint = Instant::now();
     Ok(())
+}
+
+/// Returns where the copy of the memory is. The engine moves it when its heap gets there, and gives it
+/// up if there is no room, with which all checkpoints are lost.
+fn find_copy(
+    mut context: impl AsContextMut<Data = HostState>,
+    functions: &Functions,
+) -> Result<Option<u32>> {
+    let known = pass(context.as_context_mut().data_mut())?.copy_address;
+    let (Some(_), Some(copy_address)) = (known, &functions.copy_address) else {
+        return Ok(known);
+    };
+    let address = copy_address.call(&mut context, ())?.cast_unsigned();
+    let found = (address != 0).then_some(address);
+    let mut context = context.as_context_mut();
+    let pass = pass(context.data_mut())?;
+    pass.copy_address = found;
+    if found.is_none() {
+        pass.checkpoints.clear();
+        pass.checkpointing = false;
+    }
+    Ok(found)
 }
 
 fn used_ranges(
@@ -471,14 +592,49 @@ fn copy(memory: &mut [u8], from: u32, to: u32, length: u32) -> Result<()> {
     Ok(())
 }
 
+/// Saves the pages that differ from the full copy at `address`. If they take `large` bytes, they go
+/// there instead, and what was there is returned second.
+fn compare(
+    memory: &mut [u8],
+    address: u32,
+    pages: Vec<u32>,
+    large: usize,
+) -> Result<(Pages, Pages)> {
+    let pages = Pages::read(memory, pages, 0)?;
+    if pages.contents.len() < large {
+        return Ok((pages, Pages::default()));
+    }
+    let replaced = Pages::read(memory, pages.addresses.clone(), address)?;
+    pages.write(memory, address)?;
+    Ok((Pages::default(), replaced))
+}
+
 /// Drops the checkpoints that are closest to their neighbours until `added` bytes have space.
 fn make_space(checkpoints: &mut Vec<Checkpoint>, added: usize, budget: usize) {
-    let used: usize = checkpoints.iter().map(|saved| saved.contents.len()).sum();
-    let mut bytes = used + added;
-    while checkpoints.len() > 2 && (checkpoints.len() >= MAX_CHECKPOINTS || bytes > budget) {
+    let mut bytes = added + checkpoints.iter().map(Checkpoint::size).sum::<usize>();
+    let mut edited = checkpoints.iter().rposition(|saved| saved.is_at_edit);
+    while checkpoints.len() >= MAX_CHECKPOINTS || bytes > budget {
         let gap = |index: &usize| checkpoints[index + 1].shipped - checkpoints[index - 1].shipped;
-        let victim = (1..checkpoints.len() - 1).min_by_key(gap).unwrap_or(1);
-        bytes -= checkpoints.remove(victim).contents.len();
+        // Those that still follow need the full copy that one of them brought.
+        let is_free = |index: &usize| {
+            Some(*index) != edited
+                && (checkpoints[*index].replaced.is_empty()
+                    || !checkpoints[index + 1].replaced.is_empty())
+        };
+        let victim = (1..checkpoints.len().saturating_sub(1))
+            .filter(is_free)
+            .min_by_key(gap);
+        let Some(victim) = victim else {
+            return;
+        };
+        let dropped = checkpoints.remove(victim);
+        bytes -= dropped.size();
+        edited = edited.map(|index| index - usize::from(victim < index));
+        if let Some(next) = checkpoints.get_mut(victim) {
+            bytes -= next.size();
+            next.replaced.overwrite(dropped.replaced);
+            bytes += next.size();
+        }
     }
 }
 
@@ -490,6 +646,8 @@ pub(crate) fn rewind(store: &mut Store<HostState>, edit: Option<Change>) -> Resu
     // The user may have looked at the pages for a long time, which does not count.
     store.data_mut().watchdog.resume(&CancelToken::new());
     store.set_epoch_deadline(1);
+    let functions = pass(store.data_mut())?.functions()?;
+    find_copy(&mut *store, &functions)?;
     let state = store.data_mut();
     let Some(pass) = state.pass.as_mut() else {
         return Ok(false);
@@ -498,6 +656,7 @@ pub(crate) fn rewind(store: &mut Store<HostState>, edit: Option<Change>) -> Resu
         pass.last_edit = edit;
     }
     let mut project = lock(&state.project);
+    let mut replaced = Vec::new();
     while let Some(checkpoint) = pass.checkpoints.last() {
         let mut valid = true;
         for (path, record) in &checkpoint.files.state.reads {
@@ -511,14 +670,21 @@ pub(crate) fn rewind(store: &mut Store<HostState>, edit: Option<Change>) -> Resu
         if valid {
             break;
         }
-        pass.checkpoints.pop();
+        replaced.extend(pass.checkpoints.pop().map(|checkpoint| checkpoint.replaced));
     }
     drop(project);
     let (Some(address), Some(checkpoint)) = (pass.copy_address, pass.checkpoints.pop()) else {
         return Ok(false);
     };
-    let functions = pass.functions()?;
+    let memory = engine_memory(&mut *store)?;
+    for pages in replaced {
+        pages.write(memory.data_mut(&mut *store), address)?;
+    }
     restore(store, &functions, address, &checkpoint)?;
+    // The memory may be from before the engine moved the copy.
+    if let Some(copy_moved) = &functions.copy_moved {
+        copy_moved.call(&mut *store, address.cast_signed())?;
+    }
 
     let state = store.data_mut();
     state.restore_files(&checkpoint.files);
@@ -563,10 +729,7 @@ fn restore(
     for (start, length) in ranges.chain(written.into_iter().map(|page| (page, PAGE))) {
         copy(bytes, copy_address.saturating_add(start), start, length)?;
     }
-    let (contents, _) = checkpoint.contents.as_chunks::<{ PAGE as usize }>();
-    for (page, contents) in checkpoint.pages.iter().zip(contents) {
-        slice_mut(bytes, *page, PAGE)?.copy_from_slice(contents);
-    }
+    checkpoint.pages.write(bytes, 0)?;
     Ok(())
 }
 
@@ -600,5 +763,67 @@ mod tests {
         assert!(list_length(i32::MAX, 1).is_err());
         assert!(copy(&mut [0; 16], 8, 0, 9).is_err());
         assert!(copy(&mut [0; 16], 0, u32::MAX, 1).is_err());
+    }
+    /// Memory of eight pages with a full copy behind it.
+    const COPY: u32 = 8 * PAGE;
+
+    fn set(memory: &mut [u8], page: usize, value: u8) {
+        memory[page * PAGE as usize..][..PAGE as usize].fill(value);
+    }
+
+    fn values(memory: &[u8]) -> Vec<u8> {
+        let pages = memory[..COPY as usize].chunks(PAGE as usize);
+        pages.map(|page| page[7]).collect()
+    }
+
+    fn checkpoint(memory: &mut [u8], shipped: usize, large: usize) -> Checkpoint {
+        let changed = |page: &u32| {
+            let start = *page as usize;
+            memory[start] != memory[start + COPY as usize]
+        };
+        let pages: Vec<u32> = (0..8).map(|page| page * PAGE).filter(changed).collect();
+        let (pages, replaced) = compare(memory, COPY, pages, large).unwrap();
+        Checkpoint {
+            ranges: Vec::new(),
+            pages,
+            replaced,
+            is_at_edit: shipped == 3,
+            files: SavedFiles::default(),
+            shipped,
+            output_end: 0,
+            synctex_end: 0,
+        }
+    }
+
+    #[test]
+    fn any_checkpoint_can_be_restored_after_others_became_the_full_copy() {
+        for budget in [4, 9, 14, 100] {
+            let mut memory = vec![0; 2 * COPY as usize];
+            let mut checkpoints = Vec::new();
+            let mut states = Vec::new();
+            // Some change few pages, others many.
+            for (step, pages) in [0..0, 0..1, 0..6, 6..7, 2..8, 5..6, 0..7, 3..4, 0..1]
+                .into_iter()
+                .enumerate()
+            {
+                for page in pages {
+                    set(&mut memory, page, step as u8 * 10 + page as u8);
+                }
+                let saved = checkpoint(&mut memory, step, 4 * PAGE as usize);
+                make_space(&mut checkpoints, saved.size(), budget * PAGE as usize);
+                checkpoints.push(saved);
+                states.push(values(&memory));
+            }
+            let kept: Vec<usize> = checkpoints.iter().map(|saved| saved.shipped).collect();
+            assert!(kept.starts_with(&[0]) && kept.ends_with(&[8]), "{kept:?}");
+            assert!(kept.contains(&3), "the one at the edit is lost: {kept:?}");
+            assert_eq!(kept.len() == 9, budget == 100, "{kept:?}");
+            while let Some(saved) = checkpoints.pop() {
+                memory.copy_within(COPY as usize.., 0);
+                saved.pages.write(&mut memory, 0).unwrap();
+                assert_eq!(values(&memory), states[saved.shipped], "{budget} {kept:?}");
+                saved.replaced.write(&mut memory, COPY).unwrap();
+            }
+        }
     }
 }

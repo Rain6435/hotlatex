@@ -6,7 +6,7 @@ export interface WasmEngineConfig {
   tileCacheBudgetMiB?: number;
 }
 
-/** `builtin` is this project's own fast typesetter, `xetex` a complete LaTeX with pdfTeX or XeTeX. */
+/** `builtin` is this project's own fast typesetter, `xetex` a complete LaTeX with pdfTeX, LuaHBTeX or XeTeX. */
 export type TypesettingEngine = 'builtin' | 'xetex';
 
 export interface WasmPageSize {

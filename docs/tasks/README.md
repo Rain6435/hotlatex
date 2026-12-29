@@ -105,6 +105,7 @@ The order and the owners are in the [plan](M7-plan.md). The choice of engine is 
 | **T30** | [T30-transparency-groups.md](T30-transparency-groups.md) | `hlx-scene`, `hlx-pdf-inc`, `hlx-backend-tex` | T21, T26 |
 | **T31** | [T31-indexes-and-glossaries.md](T31-indexes-and-glossaries.md) | `hlx-index` (new), `hlx-backend-wasmtex`, `hlx-wasm`, `web/`, `tools/xetex-wasm` | T26, T28, T29 |
 | **T32** | [T32-biber.md](T32-biber.md) | `hlx-backend-wasmtex`, `web/`, `tools/biber-wasm` (new), `tools/xetex-wasm` | T26, T28, T29, T31 |
+| **T33** | [T33-luahbtex.md](T33-luahbtex.md) | `hlx-backend-wasmtex`, `hlx-backend-tex`, `hlx-pdf-inc`, `web/`, `tools/luatex-wasm` (new), `tools/xetex-wasm` | T26, T28, T29, T32 |
 
 
 ## Agent Execution Protocol

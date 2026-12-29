@@ -1,0 +1,12 @@
+% !TeX program = lualatex
+\documentclass{article}
+\usepackage{embedfile,pdfpages}
+\begin{filecontents*}[noheader,overwrite]{note.txt}
+attached
+\end{filecontents*}
+\embedfile{note.txt}
+\begin{document}
+Before.
+\includepdf[pages=1,scale=.5]{example-image-a4.pdf}
+After.
+\end{document}

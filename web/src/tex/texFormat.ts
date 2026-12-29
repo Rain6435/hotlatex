@@ -2,14 +2,24 @@ import { isSource, type ReadRecord, type WorkFiles } from './engineHost.ts';
 import { convertedName } from './projectFiles.ts';
 
 /**
- * Macros of TeX for one engine: LaTeX or plain TeX for pdfTeX, or LaTeX for XeTeX. `pdflatex` is
- * XeTeX with 8-bit fonts, which only looks like pdfLaTeX. It is for documents that pdfTeX cannot
- * typeset, and for servers without pdfTeX.
+ * Macros of TeX for one engine: LaTeX or plain TeX for pdfTeX, or LaTeX for LuaHBTeX or XeTeX.
+ * `pdflatex` is XeTeX with 8-bit fonts, which only looks like pdfLaTeX. It is for documents that
+ * pdfTeX cannot typeset, and for servers without pdfTeX.
  */
-export type TexFormat = 'pdftex-pdflatex' | 'pdftex-plain' | 'pdflatex' | 'xelatex';
+export type TexFormat =
+  | 'pdftex-pdflatex'
+  | 'pdftex-plain'
+  | 'luahbtex-lualatex'
+  | 'pdflatex'
+  | 'xelatex';
 
-export function usesPdftex(format: TexFormat): boolean {
-  return format.startsWith('pdftex-');
+export type TexEngine = 'pdftex' | 'luahbtex' | 'xetex';
+
+export function engineOf(format: TexFormat): TexEngine {
+  if (format === 'luahbtex-lualatex') {
+    return 'luahbtex';
+  }
+  return format.startsWith('pdftex-') ? 'pdftex' : 'xetex';
 }
 
 export const BEGIN_DOCUMENT = '\\begin{document}';
@@ -26,7 +36,7 @@ export function texFormatOf(source: string): TexFormat {
   if (isPlain(source)) {
     return 'pdftex-plain';
   }
-  return needsXelatex(preambleOf(source)) ? 'xelatex' : 'pdftex-pdflatex';
+  return latexFormatOf(preambleOf(source));
 }
 
 /**
@@ -82,17 +92,56 @@ export function isPlain(source: string): boolean {
   return found;
 }
 
-/** Whether LaTeX source is written for XeLaTeX or LuaLaTeX. All else is taken for pdfLaTeX. */
-export function needsXelatex(source: string): boolean {
-  if (/^%\s*!\s*T[Ee]X\s+(TS-)?program\s*=\s*(xe|lua)(la)?tex/im.test(source)) {
-    return true;
+/** Packages that say little or nothing about why they do not work with another engine. */
+const LUALATEX_PACKAGES = new Set([
+  'chickenize',
+  'emoji',
+  'lua-ul',
+  'luacode',
+  'luacolor',
+  'lualatex-math',
+  'luamplib',
+  'luaotfload',
+  'luatexbase',
+  'luatexja',
+  'luatexja-fontspec',
+  'luatexja-preset',
+  'luatextra',
+]);
+const XELATEX_PACKAGES = new Set([
+  'fontspec',
+  'unicode-math',
+  'polyglossia',
+  'xeCJK',
+  'mathspec',
+  'xltxtra',
+]);
+
+/** The format for a LaTeX preamble. What shows neither XeLaTeX nor LuaLaTeX is for pdfLaTeX. */
+function latexFormatOf(preamble: string): TexFormat {
+  // Editors read this as well.
+  const program = /^%\s*!\s*TEX\s+(?:TS-)?program\s*=\s*(xe|lua)(?:hb)?(?:la)?tex/im.exec(preamble);
+  if (program) {
+    return program[1]!.toLowerCase() === 'xe' ? 'xelatex' : 'luahbtex-lualatex';
   }
-  const code = source.split('\n').map(withoutComment).join('\n');
-  return (
-    /\\(usepackage|RequirePackage)\s*(\[[^\]]*\])?\s*\{[^}]*\b(fontspec|unicode-math|polyglossia|xeCJK|mathspec|xltxtra)\b/.test(
-      code,
-    ) || /\\(setmainfont|documentclass\s*(\[[^\]]*\])?\s*\{ctex)/.test(code)
-  );
+  const code = preamble.split('\n').map(withoutComment).join('\n');
+  const packages = [
+    ...code.matchAll(/\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}/g),
+  ].flatMap(([, list]) => list!.split(',').map((name) => name.trim()));
+  const documentClass =
+    /\\documentclass\s*(?:\[[^\]]*\])?\s*\{\s*([^}]*)\}/.exec(code)?.[1] ?? '';
+  // Documents for several engines ask which one it is before they load such packages.
+  const isForSeveral = /\\if(luatex|LuaTeX|luahbtex|LuaHBTeX)/.test(code);
+  const hasLua =
+    packages.some((name) => LUALATEX_PACKAGES.has(name)) || code.includes('\\directlua');
+  if ((hasLua && !isForSeveral) || /^(ltjs|ltjt|letgut|novel)/.test(documentClass)) {
+    return 'luahbtex-lualatex';
+  }
+  const hasXelatex =
+    packages.some((name) => XELATEX_PACKAGES.has(name)) ||
+    code.includes('\\setmainfont') ||
+    documentClass.startsWith('ctex');
+  return hasXelatex ? 'xelatex' : 'pdftex-pdflatex';
 }
 
 function withoutComment(line: string): string {
@@ -108,6 +157,34 @@ export function asksForXelatex(log: string): boolean {
     log.includes('The fontspec package requires either XeTeX or')
   );
 }
+
+/**
+ * Whether the log of another format says that the document needs LuaLaTeX, and that XeLaTeX would
+ * not do.
+ */
+export function asksForLualatex(log: string): boolean {
+  // Errors begin with `! `, or with the file and the line.
+  for (const { 0: start, index } of log.matchAll(/^(?:! |[^\n]+?:\d+: )/gm)) {
+    const error = log.slice(index + start.length, index + start.length + LONGEST_ERROR);
+    const undefinedCommand = /^Undefined control sequence\.\n([^\n]*)/.exec(error);
+    if (undefinedCommand) {
+      if (/\\(directlua|latelua|luafunction)\s*$/.test(undefinedCommand[1]!)) {
+        return true;
+      }
+      continue;
+    }
+    // What follows the first sentence are hints.
+    const message = error.split(/\.\s|\n\n/, 1)[0]!.replace(/\s+/g, ' ');
+    // `hyperref` says the last one about options for dvips.
+    const isForOthers = /xetex|xelatex|xe\/lua|pdftex or luatex is running/i.test(message);
+    if (/luatex|lualatex|luahbtex/i.test(message) && !isForOthers) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const LONGEST_ERROR = 1000;
 
 /**
  * Whether a run of pdfTeX looked for figures that only `dvips` draws, and pdfTeX does not, or told

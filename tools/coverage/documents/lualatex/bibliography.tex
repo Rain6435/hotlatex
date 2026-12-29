@@ -1,0 +1,12 @@
+% !TeX program = lualatex
+\documentclass{article}
+\begin{filecontents*}[overwrite]{refs.bib}
+@book{knuth, author={Donald E. Knuth}, title={The {\TeX}book}, publisher={Addison-Wesley}, year=1984}
+@article{müller, author={Müller, Jörg}, title={Über Schrift}, journal={Zeitschrift}, year=2001, volume=3}
+\end{filecontents*}
+\usepackage[style=authoryear]{biblatex}
+\addbibresource{refs.bib}
+\begin{document}
+See \textcite{knuth} and \parencite{müller}.
+\printbibliography
+\end{document}

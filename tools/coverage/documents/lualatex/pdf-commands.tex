@@ -1,0 +1,13 @@
+% !TeX program = lualatex
+\documentclass{article}
+\begin{document}
+\newsavebox\stampbox
+\savebox\stampbox{Stamp}
+\saveboxresource\stampbox \edef\stamp{\the\lastsavedboxresourceindex}
+\useboxresource\stamp \qquad \useboxresource\stamp
+
+\pdfextension literal{q 0 0 1 RG 2 w 0 0 m 50 20 l S Q}\hspace{60pt}
+\pdfextension colorstack 0 push{1 0 0 rg}Red\pdfextension colorstack 0 pop{} black.
+\pdfextension save\pdfextension setmatrix{0.8 0.6 -0.6 0.8}\rlap{turned}\pdfextension restore\hspace{50pt}
+
+\end{document}
