@@ -557,6 +557,7 @@ impl RustIncrementalBackend {
             pages: final_pages,
             updated_pages,
             resources: resources_arc,
+            properties: Arc::default(),
             diagnostics,
             converged,
             metrics,

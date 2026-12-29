@@ -76,7 +76,8 @@ documents it said nothing about the difference.
 | --- | --- |
 | `fontspec` with `FakeSlant`, `FakeBold`, `FakeStretch` | drawn without them, with a stray letter in front of two of the words |
 | `\TextField` and other form fields | missing |
-| PDF bookmarks, title, author and page labels from `hyperref` | missing |
+| `pdfproducer`, PDF dates and custom entries of `pdfinfo` | missing |
+| Bookmarks that open other files or run actions | shown, but do nothing |
 | `\attachfile` | missing |
 | `\special{ps:...}` | missing |
 
@@ -94,7 +95,10 @@ The documents above were not run again since these warnings were added.
 ## Limits found in the code, not run
 
 - Group opacity replaces the opacity inside the group (`crates/hlx-pdf-inc/src/content.rs`).
-- A named link without a target is written although the file has no table of names.
+- A named link without a target is written although it leads nowhere.
+- PDF/UA-2 asks for structure destinations; links and bookmarks lead to pages instead. Exports have not been checked with veraPDF.
+- Bookmarks and links keep the horizontal position of the view, while `xelatex` also sets it.
+- `pdflang` is not used; the language comes from the export settings.
 - Variable fonts always use their default instance.
 - The TeX backend can wait forever for a worker that sends nothing.
 - CI runs on Linux only, without a real TeX, and there are no fuzz targets.

@@ -32,7 +32,6 @@ use crate::pdf_objects::{
     split_reference, write_entries,
 };
 use crate::specials::{dim_option, parse_transform_options, rgb_floats_to_color};
-use crate::unsupported;
 
 /// Maximum depth of the graphics-state, colour and coordinate stacks.
 pub(crate) const MAX_STACK_DEPTH: usize = 128;
@@ -729,25 +728,6 @@ impl PageGraphics {
     ) -> Result<bool, SceneError> {
         match command {
             "obj" | "object" => self.objects.define(args),
-            "put" => {
-                if let Some((name, entries)) = self.objects.put(args) {
-                    if name == "resources" {
-                        merge_entries(&mut self.pdf_resources, entries);
-                    } else {
-                        for message in unsupported::put_into(&name, &entries) {
-                            self.warn_once(message);
-                        }
-                    }
-                }
-            }
-            // Another way to add to the catalog.
-            "docview" => {
-                for message in
-                    unsupported::put_into("catalog", &parse_entries(args).unwrap_or_default())
-                {
-                    self.warn_once(message);
-                }
-            }
             "stream" => self.objects.define_stream(args),
             "bxobj" | "beginxobj" => {
                 if let Some((name, options)) = split_reference(args) {
@@ -770,6 +750,22 @@ impl PageGraphics {
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    /// `pdf:put @name <<...>>`; returns the entries if they are for an object that the file has by
+    /// itself, such as `@catalog`.
+    pub(crate) fn put_object(&mut self, args: &str) -> Option<(String, Entries)> {
+        let (name, entries) = self.objects.put(args)?;
+        if name == "resources" {
+            merge_entries(&mut self.pdf_resources, entries);
+            return None;
+        }
+        Some((name, entries))
+    }
+
+    /// Reads a dictionary, given in place or by reference to an object.
+    pub(crate) fn dictionary(&self, value: &str) -> Option<Entries> {
+        self.objects.entries(value)
     }
 
     fn begin_form(&mut self, name: String, bounds: FormBox, cursor: Point) {

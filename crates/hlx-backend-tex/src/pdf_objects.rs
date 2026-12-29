@@ -353,6 +353,23 @@ pub(crate) fn write_entries(entries: &Entries) -> String {
         .collect()
 }
 
+/// Reads the pairs in the array of a number tree: `[0 <<..>> 4 @name]`. A number without a value
+/// has an empty one, and a number that is too large ends the array.
+pub(crate) fn numbered_values(array: &str) -> impl Iterator<Item = (u32, &str)> {
+    let array = array.trim();
+    let array = array.strip_prefix('[').unwrap_or_default();
+    let mut rest = array.strip_suffix(']').unwrap_or_default();
+    std::iter::from_fn(move || {
+        rest = rest.trim_start();
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let number = rest[..digits].parse().ok()?;
+        rest = rest[digits..].trim_start();
+        let (value, tail) = rest.split_at(value_end(rest));
+        rest = tail;
+        Some((number, value))
+    })
+}
+
 /// Returns the length of the PDF value at the start of `source`.
 fn value_end(source: &str) -> usize {
     let bytes = source.as_bytes();

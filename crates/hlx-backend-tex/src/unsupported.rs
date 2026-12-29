@@ -6,16 +6,16 @@
 
 #![forbid(unsafe_code)]
 
-use crate::pdf_objects::{Entries, find_entry, parse_entries, write_entries};
+use crate::pdf_objects::{Entries, find_entry};
 use crate::specials::{name_value, parse_link_target, string_value};
 
 const FORMS: &str = "form fields are not supported yet";
 const COMMENTS: &str = "PDF comments and notes are not supported yet";
 const ATTACHMENTS: &str = "attached files are not embedded";
 const MEDIA: &str = "embedded audio, video and 3D content are not supported";
-const LINK_ACTIONS: &str = "links that open other files or run actions are not clickable";
-const BOOKMARKS: &str = "PDF bookmarks are not written yet";
-const METADATA: &str = "the PDF title, author and other document information are not written yet";
+pub(crate) const LINK_ACTIONS: &str =
+    "links and bookmarks that open other files or run actions are not clickable";
+const METADATA: &str = "of the PDF document information, only the title, author, subject, keywords and creator are written";
 const BACKGROUND: &str = "page background colours are not drawn yet";
 const POSTSCRIPT: &str = "PostScript specials, as used by PSTricks, are not supported";
 const TPIC: &str = "emTeX and tpic line drawing specials, as used by eepic, are not drawn";
@@ -25,7 +25,8 @@ const ROTATION: &str = "page rotation, as from pdflscape, is not applied";
 const BOXES: &str = "page boxes such as the crop box are not applied";
 const TRANSITIONS: &str = "page transitions are not supported";
 const LAYERS: &str = "PDF layers are not supported; all layers are always shown";
-const PAGE_LABELS: &str = "PDF page labels are not written; viewers number the pages from 1";
+pub(crate) const PAGE_LABELS: &str =
+    "PDF page labels in an unknown form are not written; viewers number the pages from 1";
 const SCRIPTS: &str = "PDF JavaScript and page actions are not supported";
 const THREADS: &str = "article threads are not supported";
 const ENCRYPTION: &str = "PDF encryption and permissions are not applied";
@@ -103,8 +104,6 @@ pub(crate) fn xetex_special(command: &str, args: &str) -> Option<String> {
 /// For a `pdf:` special that is not handled.
 pub(crate) fn pdf_special(command: &str, args: &str) -> Option<String> {
     let message = match command {
-        "outline" | "out" => BOOKMARKS,
-        "docinfo" => return document_info(&parse_entries(args)?),
         "names" if args.contains("/EmbeddedFiles") => ATTACHMENTS,
         "names" if args.contains("/JavaScript") => SCRIPTS,
         // Other name trees are only looked up by features that have their own warning.
@@ -118,19 +117,23 @@ pub(crate) fn pdf_special(command: &str, args: &str) -> Option<String> {
     Some(message.to_owned())
 }
 
-/// `hyperref` always writes this dictionary, mostly with nothing that the user set.
+/// Entries that the user added or set, such as `pdfproducer` and `pdfcreationdate`.
 fn document_info(entries: &Entries) -> Option<String> {
-    let dictionary = write_entries(entries);
-    ["Title", "Author", "Subject", "Keywords"]
+    entries
         .iter()
-        .any(|key| string_value(&dictionary, key).is_some_and(|value| !value.is_empty()))
+        .any(|(key, value)| {
+            !matches!(
+                key.as_str(),
+                "Title" | "Author" | "Subject" | "Keywords" | "Creator"
+            ) && !matches!(value.as_str(), "" | "()" | "<>")
+        })
         .then(|| METADATA.to_owned())
 }
 
 /// For `pdf:put` into an object that the file has by itself, such as `@catalog` or `@thispage`.
 ///
 /// Entries that are not listed here say how a viewer shows the file or describe it to other
-/// programs, such as `/PageMode`, `/Lang` or XMP `/Metadata`.
+/// programs, such as `/Lang` or XMP `/Metadata`.
 pub(crate) fn put_into(name: &str, entries: &Entries) -> Vec<String> {
     if name == "docinfo" {
         return document_info(entries).into_iter().collect();
@@ -148,7 +151,6 @@ pub(crate) fn put_into(name: &str, entries: &Entries) -> Vec<String> {
                 "AA" => SCRIPTS,
                 "AcroForm" if name == "catalog" => FORMS,
                 "OCProperties" if name == "catalog" => LAYERS,
-                "PageLabels" if name == "catalog" && !counts_from_one(value) => PAGE_LABELS,
                 "EmbeddedFiles" if name == "names" => ATTACHMENTS,
                 "JavaScript" if name == "names" => SCRIPTS,
                 "Names" if find_entry(entries, key)?.contains("/EmbeddedFiles") => ATTACHMENTS,
@@ -157,13 +159,6 @@ pub(crate) fn put_into(name: &str, entries: &Entries) -> Vec<String> {
         })
         .map(str::to_owned)
         .collect()
-}
-
-/// `hyperref` writes page labels for every document. Those of a plain one say what viewers do
-/// without them.
-fn counts_from_one(labels: &str) -> bool {
-    let compact: String = labels.chars().filter(|c| !c.is_whitespace()).collect();
-    compact == "<</Nums[0<</S/D>>]>>"
 }
 
 /// For the dictionary of `pdf:ann` or `pdf:bann`, unless it is a link that can be followed.

@@ -11,8 +11,8 @@ use hlx_backend::{
 use hlx_backend_tex::CheckpointedTexBackend;
 use hlx_pdf_inc::{ExportConfig, IncrementalPdfSession, RevisionPatch};
 use hlx_scene::{
-    ContentHash, DocumentDiff, DocumentScene, PageScene, Point, Rect, ResourceRegistry, SceneItem,
-    SceneKind, StructTag, diff_page_lists,
+    ContentHash, DocumentDiff, DocumentProperties, DocumentScene, PageScene, Point, Rect,
+    ResourceRegistry, SceneItem, SceneKind, StructTag, diff_page_lists,
 };
 use hlx_span::{LineIndex, SpanId, SpanTable};
 use hlx_spatial::{
@@ -1273,11 +1273,15 @@ struct DisplacedScene {
     /// Pages cut from the end of a document that became shorter.
     tail: Vec<PageScene>,
     page_count: usize,
+    properties: Option<DocumentProperties>,
 }
 
 impl DisplacedScene {
     fn restore(self, doc: &mut DocumentScene) {
         doc.resources = self.resources;
+        if let Some(properties) = self.properties {
+            doc.properties = properties;
+        }
         doc.pages.truncate(self.page_count - self.tail.len());
         doc.pages.extend(self.tail);
         for (index, page) in self.pages {
@@ -1322,6 +1326,8 @@ fn advance_document(
         pages,
         tail,
         page_count,
+        properties: (doc.properties != *output.properties)
+            .then(|| std::mem::replace(&mut doc.properties, (*output.properties).clone())),
     }
 }
 

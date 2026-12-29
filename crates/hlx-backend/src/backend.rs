@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use hlx_scene::{ContentHash, DocumentScene, PageScene, ResourceRegistry};
+use hlx_scene::{ContentHash, DocumentProperties, DocumentScene, PageScene, ResourceRegistry};
 use hlx_span::{LineIndex, SpanTable};
 use hlx_vfs::{EditSummary, FileId, Vfs};
 use serde::{Deserialize, Serialize};
@@ -98,6 +98,9 @@ pub struct CompileOutput {
     /// Files of images in `resources`, keyed by content hash. Images that are mounted in the
     /// project may be missing here.
     pub image_data: BTreeMap<ContentHash, Arc<[u8]>>,
+    /// Bookmarks, title, page labels and named destinations of the whole document, as far as they
+    /// are known.
+    pub properties: Arc<DocumentProperties>,
     /// Diagnostics collected across parsing, macro expansion, and layout.
     pub diagnostics: Vec<Diagnostic>,
     /// `true` when cross-references, TOC entries, and pagination reached a fixed point.
@@ -113,6 +116,7 @@ impl CompileOutput {
         DocumentScene {
             resources: (*self.resources).clone(),
             pages: self.pages.iter().map(|p| (**p).clone()).collect(),
+            properties: (*self.properties).clone(),
         }
     }
 }
