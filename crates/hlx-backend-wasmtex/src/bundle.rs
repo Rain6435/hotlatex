@@ -197,7 +197,9 @@ impl TexTree {
             match name {
                 "/ls-R" => return Ok(Some(Arc::clone(&self.listing))),
                 // The engines look for the directory of their own program.
-                "/bin/xetex" | "/bin/pdftex" | "/bin/bibtex" => return Ok(Some(Arc::from([]))),
+                "/bin/xetex" | "/bin/pdftex" | "/bin/bibtex" | "/bin/makeindex" => {
+                    return Ok(Some(Arc::from([])));
+                }
                 _ => {}
             }
             if let Some(format) = TexFormat::ALL
@@ -256,10 +258,12 @@ impl TexTree {
 
     fn is_virtual(&self, path: &str) -> bool {
         path.strip_prefix(TREE_ROOT).is_some_and(|name| {
-            matches!(name, "/ls-R" | "/bin/xetex" | "/bin/pdftex" | "/bin/bibtex")
-                || TexFormat::ALL
-                    .into_iter()
-                    .any(|format| name == format.path())
+            matches!(
+                name,
+                "/ls-R" | "/bin/xetex" | "/bin/pdftex" | "/bin/bibtex" | "/bin/makeindex"
+            ) || TexFormat::ALL
+                .into_iter()
+                .any(|format| name == format.path())
         })
     }
 

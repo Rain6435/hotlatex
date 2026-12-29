@@ -299,6 +299,118 @@ fn a_supplied_bibliography_stays_without_its_database() {
     );
 }
 
+/// Entries sorted into another order than that of the text, with a style of the project.
+const INDEXED: &str = "\\documentclass{article}\n\\usepackage{imakeidx}\n\
+    \\makeindex[options=-s dots.ist]\\makeindex[name=people]\n\\begin{document}\n\
+    One\\index{zebra}\\index[people]{Lamport}\\newpage\nTwo\\index{apple}\\index[people]{Knuth}\n\
+    \\printindex\\printindex[people]\n\\end{document}\n";
+
+fn words(output: &CompileOutput) -> String {
+    let texts = texts(output).into_iter().map(|(text, _)| text);
+    texts.collect()
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn indexes_follow_their_entries_and_styles() {
+    for xetex in [false, true] {
+        let main = if xetex {
+            INDEXED.replace("{imakeidx}", "{fontspec,imakeidx}")
+        } else {
+            INDEXED.to_owned()
+        };
+        // Glyphs of XeTeX's own fonts have no text here.
+        let check = |output: &CompileOutput, text: &str| {
+            let words = words(output);
+            assert!(xetex || words.contains(text), "{words}");
+        };
+        let mut document = Document::text(&main);
+        let output = document.converge();
+        assert!(
+            messages(&output).contains("dots.ist not found"),
+            "{}",
+            messages(&output)
+        );
+        check(&output, "Knuth,2Lamport,1");
+
+        document.mount("dots.ist", "delim_0 \" at \"\n");
+        let output = document.assert_like_new("new style");
+        check(&output, "appleat2zebraat1");
+        assert!(
+            !messages(&output).contains("MakeIndex"),
+            "{}",
+            messages(&output)
+        );
+
+        document.replace("main.tex", "\\newpage", "\\newpage\\null\\newpage");
+        let output = document.assert_like_new("entry on another page");
+        check(&output, "appleat3zebraat1");
+        document.mount("dots.ist", "delim_0 \" on \"\n");
+        let output = document.assert_like_new("changed style");
+        check(&output, "appleon3zebraon1");
+
+        document.replace("main.tex", "\\index[people]{Lamport}", "");
+        document.replace("main.tex", "\\index[people]{Knuth}", "");
+        let output = document.assert_like_new("index without entries");
+        assert!(!words(&output).contains("Knuth"), "{}", words(&output));
+    }
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn glossaries_and_symbols_are_sorted() {
+    let mut document = Document::text(
+        "\\documentclass{article}\n\\usepackage[acronym]{glossaries}\\makeglossaries\n\
+         \\usepackage{nomencl}\\makenomenclature\n\
+         \\newglossaryentry{tex}{name=TeX,description={a program}}\n\
+         \\newglossaryentry{cat}{name=cat,description={an animal}}\n\
+         \\newacronym{pdf}{PDF}{portable document format}\n\
+         \\begin{document}\n\\gls{tex} \\gls{cat} \\gls[format=textbf]{cat} \\gls{pdf}\n\
+         \\nomenclature{m}{mass}\\nomenclature{c}{speed}\n\
+         \\printglossaries\\printnomenclature\n\\end{document}\n",
+    );
+    let output = document.converge();
+    let text = words(&output);
+    // The normal and the bold page number are the same page, so only one of them stays.
+    assert!(text.contains("catananimal.1TeXaprogram.1"), "{text}");
+    assert!(text.contains("PDFportabledocumentformat.1"), "{text}");
+    assert!(text.contains("cspeedmmass"), "{text}");
+    assert!(
+        !messages(&output).contains("MakeIndex"),
+        "{}",
+        messages(&output)
+    );
+
+    document.replace("main.tex", "\\gls{tex} ", "");
+    let text = words(&document.assert_like_new("entry without a use"));
+    assert!(!text.contains("TeXaprogram"), "{text}");
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn a_missing_makeindex_is_reported() {
+    struct Without(DirectoryBundle);
+    impl BundleSource for Without {
+        fn read(&self, name: &str) -> Result<Option<Vec<u8>>, WasmTexError> {
+            if name.starts_with("makeindex") {
+                return Ok(None);
+            }
+            self.0.read(name)
+        }
+
+        fn location(&self) -> String {
+            self.0.location()
+        }
+    }
+    let mut config = WasmTexConfig::with_bundle(Arc::new(Without(DirectoryBundle::new(tex_dir()))));
+    config.module_cache = self::config().module_cache;
+    let files = vec![("main.tex".to_owned(), INDEXED.as_bytes().to_vec())];
+    let output = Document::new(files, config).converge();
+    assert!(output.converged);
+    let messages = messages(&output);
+    assert!(messages.contains("without MakeIndex"), "{messages}");
+}
+
 #[test]
 #[ignore = "needs HLX_TEX_DIR"]
 fn files_that_the_document_writes_can_be_read_back() {

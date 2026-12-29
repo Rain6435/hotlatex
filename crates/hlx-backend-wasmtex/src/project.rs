@@ -112,6 +112,11 @@ impl Project {
         }
     }
 
+    /// Drops a file that an engine wrote, so that the project's own one counts again, if any.
+    pub(crate) fn forget(&mut self, path: &str) {
+        self.generated.remove(path);
+    }
+
     /// Takes over a new state of the project, in which the files `touched` may have changed.
     /// Returns those that did change and that an engine has asked for.
     pub(crate) fn update(

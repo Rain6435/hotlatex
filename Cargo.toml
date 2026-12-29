@@ -7,6 +7,7 @@ members = [
     "crates/hlx-spatial",
     "crates/hlx-pdf-inc",
     "crates/hlx-ps",
+    "crates/hlx-index",
     "crates/hlx-backend",
     "crates/hlx-backend-tex",
     "crates/hlx-backend-wasmtex",
@@ -47,6 +48,7 @@ hlx-scene = { path = "crates/hlx-scene" }
 hlx-spatial = { path = "crates/hlx-spatial" }
 hlx-pdf-inc = { path = "crates/hlx-pdf-inc" }
 hlx-ps = { path = "crates/hlx-ps" }
+hlx-index = { path = "crates/hlx-index" }
 hlx-backend = { path = "crates/hlx-backend" }
 hlx-backend-tex = { path = "crates/hlx-backend-tex" }
 hlx-backend-wasmtex = { path = "crates/hlx-backend-wasmtex" }

@@ -113,7 +113,12 @@ struct Test {
 impl Test {
     fn new(engine: &str, bib: &str, stall: Duration) -> Self {
         let mut files = bundle("macros").0;
-        for (name, code) in [("xetex", engine), ("bibtex", BIBTEX)] {
+        for (name, code) in [
+            ("xetex", engine),
+            ("bibtex", BIBTEX),
+            // Any program will do.
+            ("makeindex", BIBTEX),
+        ] {
             let code = wat(code);
             files.0.insert(format!("{name}-exnref.wasm"), code);
         }
@@ -184,6 +189,20 @@ fn a_cancelled_bibtex_runs_again() {
     test.session.update(&test.vfs, &touched).unwrap();
     assert_eq!(test.run(), Progress::Reached);
     assert!(test.session.is_settled() && test.generated("main.bbl"));
+}
+
+#[test]
+fn a_cancelled_makeindex_runs_again() {
+    let log = format!("runsystem(makeindex -o main.bbl main.aux)...disabled.\n{LOG}");
+    let mut test = Test::new(&xetex(&log, 0), "Loop", Duration::from_secs(30));
+    assert_eq!(test.run_and_cancel(), Progress::Cancelled);
+    assert!(test.session.indexes.is_empty() && test.session.bibliography_input.is_none());
+    test.vfs.mount_file("refs.bib", b"fine".to_vec()).unwrap();
+    let touched = BTreeSet::from(["refs.bib".to_owned()]);
+    test.session.update(&test.vfs, &touched).unwrap();
+    assert_eq!(test.run(), Progress::Reached);
+    assert!(test.session.is_settled());
+    assert_eq!(test.session.indexes.len(), 1);
 }
 
 #[test]

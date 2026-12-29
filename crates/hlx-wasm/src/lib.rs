@@ -15,17 +15,19 @@ mod types;
 
 use std::sync::Arc;
 
+use hlx_index::{Job, Pass};
 use js_sys::{Function, Uint8Array};
-use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
+use wasm_bindgen::{JsCast, JsValue};
 
 pub use crate::core::WasmCore;
 pub use crate::error::{WasmComplianceIssue, WasmError, WasmErrorDetails};
 use crate::tex_files::TexFiles;
 pub use crate::types::{
     ConvertedFigure, OpenRootResult, PatchResult, RenderedBitmap, WasmDiagnostic, WasmDirtyRect,
-    WasmEngineConfig, WasmExportMetadata, WasmMatchConfidence, WasmPageSize, WasmPdfDate,
-    WasmPdfLocation, WasmRect, WasmSeverity, WasmSourceHit, WasmSourceLocation, WasmTileKey,
+    WasmEngineConfig, WasmExportMetadata, WasmIndexJob, WasmIndexPlan, WasmMatchConfidence,
+    WasmPageSize, WasmPdfDate, WasmPdfLocation, WasmRect, WasmSeverity, WasmSourceHit,
+    WasmSourceLocation, WasmTileKey,
 };
 
 /// WebAssembly handle exposing the full `hotlatex` incremental LaTeX-to-PDF pipeline to JS/TS.
@@ -91,6 +93,57 @@ impl WasmHotLatexEngine {
             .convert_figure(source)
             .map_err(|e| e.to_js_value())?;
         js_convert::figure_to_js(figure).map_err(|e| e.to_js_value())
+    }
+
+    /// Finds the calls of MakeIndex that are due after a run of LaTeX. `written` and `read` name files
+    /// of the project, and `contents(path) => Uint8Array | null` reads one of them. Returns
+    /// `{ jobs: IndexJob[], warnings: string[] }`.
+    pub fn plan_indexes(
+        &self,
+        job_name: &str,
+        log: &str,
+        written: Vec<String>,
+        read: Vec<String>,
+        contents: &Function,
+    ) -> Result<JsValue, JsValue> {
+        let written: Vec<&str> = written.iter().map(String::as_str).collect();
+        let read: Vec<&str> = read.iter().map(String::as_str).collect();
+        let pass = Pass {
+            job_name,
+            log,
+            written: &written,
+            read: &read,
+        };
+        let plan = hlx_index::plan(&pass, |path| {
+            let value = contents.call1(&JsValue::NULL, &JsValue::from_str(path))?;
+            let bytes = value.dyn_into::<Uint8Array>().ok();
+            Ok::<_, JsValue>(bytes.map(|bytes| bytes.to_vec()))
+        })?;
+        js_convert::to_js_compat(&WasmIndexPlan::from(plan)).map_err(|e| e.to_js_value())
+    }
+
+    /// Returns the problems of a finished call of MakeIndex, going by its status, its output on the
+    /// terminal and its transcript.
+    pub fn index_warnings(
+        &self,
+        job: JsValue,
+        status: i32,
+        terminal: &str,
+        transcript: &str,
+    ) -> Result<Vec<String>, JsValue> {
+        let job: Option<WasmIndexJob> =
+            js_convert::from_optional_js(job, "index job").map_err(|e| e.to_js_value())?;
+        let job = job.map(Job::from);
+        Ok(job.map_or_else(Vec::new, |job| {
+            hlx_index::warnings(&job, status, terminal, transcript)
+        }))
+    }
+
+    /// Keeps one format where a glossary has several for the same page. Returns `undefined` if there
+    /// is no such case.
+    #[must_use]
+    pub fn without_index_clashes(&self, glossary: &[u8]) -> Option<Vec<u8>> {
+        hlx_index::without_clashes(glossary)
     }
 
     /// Notes that the TeX engine saved its state after the pages so far.

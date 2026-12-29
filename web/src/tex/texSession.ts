@@ -1,6 +1,7 @@
 import { lacksSources } from './bibliography.ts';
 import { EngineHost, WORK, type FileState, type ReadRecord } from './engineHost.ts';
 import { originalOf, ProjectFiles, type ConvertedFigure } from './projectFiles.ts';
+import { Indexes, type IndexPlanner } from './indexes.ts';
 import { usesPdftex, type TexFormat } from './texFormat.ts';
 import type { TexTree } from './texTree.ts';
 
@@ -35,6 +36,8 @@ export interface TexModules {
   /** pdfTeX or XeTeX. */
   tex: WebAssembly.Module;
   bibtex: WebAssembly.Module;
+  /** `null` if the server does not have it. */
+  makeindex: WebAssembly.Module | null;
 }
 
 /** Page that TeX finished, as the bytes that it added to its output files. */
@@ -125,6 +128,7 @@ export class TexSession {
   #bibliographyInput = '';
   /** Whether the project came with a `.bbl` file. */
   readonly #hasBibliography: boolean;
+  readonly #indexes: Indexes;
 
   /** Paths of `files` are relative to the project directory, as is `mainPath`. */
   constructor(
@@ -135,6 +139,7 @@ export class TexSession {
     mainPath: string,
     files: Map<string, Uint8Array>,
     convertFigure: (source: Uint8Array) => ConvertedFigure,
+    indexPlanner: IndexPlanner,
   ) {
     this.#modules = modules;
     this.#tree = tree;
@@ -147,6 +152,7 @@ export class TexSession {
     );
     this.#main = this.#work.get(this.#mainPath) ?? new Uint8Array();
     this.#hasBibliography = this.#work.has(this.#outputPath('bbl'));
+    this.#indexes = new Indexes(modules.makeindex, tree, this.#work, indexPlanner);
   }
 
   get pageCount(): number {
@@ -380,6 +386,9 @@ export class TexSession {
     }
     this.#runBibtex();
     let log = this.#log();
+    for (const warning of this.#indexes.sort(this.#jobName, log, engine.files)) {
+      log += `\nLaTeX Warning: ${warning}.\n\n`;
+    }
     let end: Uint8Array | null = null;
     if (this.#isPdf) {
       end = engine.output(this.#pagesPath).slice(this.#outputEnd);

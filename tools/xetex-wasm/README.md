@@ -1,6 +1,6 @@
 # XeTeX in WebAssembly
 
-These scripts compile XeTeX and BibTeX to WebAssembly and pack TeX Live, so that the web app can
+These scripts compile XeTeX, BibTeX and MakeIndex to WebAssembly and pack TeX Live, so that the web app can
 typeset with full LaTeX in the page. Everything runs in the visitor's browser, and the result is a
 folder of static files, which any web server can host. The command line tool can use the same folder.
 
@@ -21,7 +21,7 @@ apt-get install lmodern cm-super tex-gyre fonts-texgyre texlive-xetex texlive-la
     texlive-lang-all texlive-pstricks texlive-metapost
 
 site=/tmp/xetex-wasm/site
-OUT=$site ./build-engine.sh           # xetex*.wasm and bibtex*.wasm
+OUT=$site ./build-engine.sh           # xetex*.wasm, bibtex*.wasm, makeindex*.wasm
 python3 make-fonts.py fonts           # about an hour, once; pack.py also works without it
 python3 pack.py $site fonts           # index.json, blobs/ and licenses/
 (cd ../../web && npm ci)              # build-format.ts uses modules of the web app
@@ -56,7 +56,7 @@ HLX_TEX_DIR=/tmp/xetex-wasm/site hlx compile --backend wasmtex main.tex
 
 | Part | Size | Downloaded |
 | --- | --- | --- |
-| pdfTeX and BibTeX | 0.6 MB with gzip | on the first visit |
+| pdfTeX, BibTeX and MakeIndex | 0.6 MB with gzip | on the first visit |
 | XeTeX | 4.5 MB with gzip | for documents that need it, or without pdfTeX |
 | `index.json` | 0.5 MB with gzip | on the first visit |
 | One of the formats | 1 to 11 MB, 7 MB for pdfLaTeX | on the first visit |
@@ -79,7 +79,7 @@ HLX_TEX_DIR=/tmp/xetex-wasm/site hlx compile --backend wasmtex main.tex
 
 ## Limits
 
-- Biber, MakeIndex and shell escape (`minted`) are missing. BibTeX works, also with
+- Biber, xindy and shell escape (`minted`) are missing. BibTeX works, also with
   `\usepackage[backend=bibtex]{biblatex}`.
 - `microtype` stretches no fonts with XeTeX. With pdfTeX, it does.
 - Large, rare font families are not packed; see `EXTRA_FAMILIES` in `pack.py`.
@@ -95,5 +95,7 @@ distributes it, under the licences of its parts:
   GPL, and its source has to be offered next to it: Ubuntu's source packages and this folder.
   `./pack-source.sh $site` collects them in `source/`, with those of pdfTeX if it is there, and [`web/demo`](../../web/demo/README.md) shows how
   a site can offer them.
+- MakeIndex has a licence of its own, which asks for its notice and its source next to the program.
+  `pack-source.sh` puts both in `source/`.
 - The packages and fonts of TeX Live are free software under many licences, mostly the LPPL. Their
   licence texts are in the documentation of the Ubuntu packages, under `/usr/share/doc`.

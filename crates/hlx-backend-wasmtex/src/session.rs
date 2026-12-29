@@ -1,12 +1,13 @@
 //! Typesets one document with XeTeX and, after edits, repeats only what follows the first change.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use hlx_backend::CancelToken;
 use hlx_backend_tex::TexPageStream;
+use hlx_index::{Job, Pass as IndexPass};
 use hlx_vfs::{ContentHash, Vfs};
-use wasmtime::Store;
+use wasmtime::{Module, Store};
 
 use crate::bibliography;
 use crate::checkpoint::{self, PageFormat, Pass};
@@ -33,7 +34,8 @@ enum State {
     Start,
     /// The engine continues with its memory as it is.
     Resume,
-    /// TeX has reached the end of the document, but BibTeX has not looked at the citations yet.
+    /// TeX has reached the end of the document, but BibTeX and MakeIndex have not seen the citations and
+    /// index entries yet.
     Bibliography,
     /// A pass is complete, but the document needs another one.
     Repeat,
@@ -49,8 +51,18 @@ pub(crate) enum Progress {
     Cancelled,
 }
 
+type FileHash = (String, Option<ContentHash>);
+
 /// What a BibTeX run depended on: the citations, and the files that it read.
-type BibliographyInput = (String, Vec<(String, Option<ContentHash>)>);
+type BibliographyInput = (String, Vec<FileHash>);
+
+/// Finished run of MakeIndex.
+struct IndexRun {
+    job: Job,
+    /// The files that it read.
+    files: Vec<FileHash>,
+    warnings: Vec<String>,
+}
 
 pub(crate) struct Session {
     runtime: Arc<Runtime>,
@@ -71,6 +83,10 @@ pub(crate) struct Session {
     /// Whether the project came with a `.bbl` file.
     has_bibliography: bool,
     bibliography_input: Option<BibliographyInput>,
+    /// What MakeIndex has sorted, by the file that it wrote.
+    indexes: BTreeMap<String, IndexRun>,
+    /// Files that the last pass wrote, if it reached its end.
+    written: Option<Vec<String>>,
     /// Problems that TeX does not know about.
     notes: Vec<String>,
     /// Why the engine could not go back to a checkpoint after the last edit.
@@ -110,6 +126,8 @@ impl Session {
             has_bibliography: false,
             bibliography_input: None,
             notes: Vec::new(),
+            indexes: BTreeMap::new(),
+            written: None,
             restart_reason: None,
             finished_log: String::new(),
         };
@@ -349,8 +367,10 @@ impl Session {
             // run would break off as well.
             let is_usable = !is_broken_off(&log) && (status == 0 || self.shipped() > 0);
             let outputs = store.data().project_outputs().filter(|_| is_usable);
+            let mut written = Vec::new();
             let mut project = lock(&self.project);
             for (path, bytes) in outputs {
+                written.push(path.to_owned());
                 let is_result = [".log", ".xdv", ".synctex", ".synctex(busy)"]
                     .iter()
                     .any(|extension| path.ends_with(extension))
@@ -359,6 +379,7 @@ impl Session {
                     project.write(path, bytes);
                 }
             }
+            self.written = is_usable.then_some(written);
             if self.format == TexFormat::PdfTex {
                 for path in store.data().files.reads.keys() {
                     for warning in project.figures().warnings(path) {
@@ -372,9 +393,13 @@ impl Session {
         Ok(())
     }
 
-    /// Runs BibTeX if necessary, and decides whether the document is ready. Returns `false` if that
+    /// Runs BibTeX and MakeIndex if necessary, and decides whether the document is ready. Returns `false` if that
     /// was cancelled, in which case it has to be done again.
     fn finish_bibliography(&mut self, cancel: &CancelToken) -> Result<bool, WasmTexError> {
+        let mut warnings = Vec::new();
+        if !self.run_makeindex(cancel, &mut warnings)? {
+            return Ok(false);
+        }
         let failure = match self.run_bibtex(cancel) {
             Ok(true) => None,
             Ok(false) => return Ok(false),
@@ -383,6 +408,9 @@ impl Session {
         let mut log = std::mem::take(&mut self.finished_log);
         if let Some(error) = failure {
             log.push_str(&format!("\n! BibTeX: {error}.\n"));
+        }
+        for warning in warnings {
+            log.push_str(&format!("\nLaTeX Warning: {warning}.\n\n"));
         }
         self.stream.finish(log);
         // Another pass is due if a file that this one read has changed, such as the `.aux` file.
@@ -562,6 +590,7 @@ impl Session {
         self.format = format;
         self.passes = 0;
         self.bibliography_input = None;
+        self.indexes.clear();
         let mut project = lock(&self.project);
         let main = project.main().to_owned();
         let figures = Arc::clone(project.figures());
@@ -585,28 +614,15 @@ impl Session {
         };
         if let Some((known, files)) = &self.bibliography_input
             && *known == commands
-            && self.hash_files(files.iter().map(|(path, _)| path))? == *files
+            && self.is_unchanged(files)?
         {
             return Ok(true);
         }
         self.notes.clear();
         let arguments = vec!["/texmf/bin/bibtex".to_owned(), self.job_name.clone()];
-        let state = self.host_state(arguments, None);
-        let (mut store, instance) = self.runtime.instantiate(self.runtime.bibtex()?, state)?;
-        let start = instance.get_typed_func::<(), ()>(&mut store, "_start");
-        let start = start.map_err(|error| WasmTexError::Protocol(error.to_string()))?;
-        store.data_mut().watchdog.resume(cancel);
-        match self
-            .runtime
-            .run(&mut store, move |store| start.call(store, ()))
-        {
-            Outcome::Exited(_) => {}
-            Outcome::Failed(error) => return Err(error),
-            Outcome::Aborted => return Ok(false),
-            Outcome::Paused => {
-                return Err(WasmTexError::Protocol("it reached a safe point".to_owned()));
-            }
-        }
+        let Some((_, store)) = self.run_program(self.runtime.bibtex()?, arguments, cancel)? else {
+            return Ok(false);
+        };
         let state = store.data();
         let output = |extension| format!("{WORK}/{}.{extension}", self.job_name);
         let log = String::from_utf8_lossy(state.output(&output("blg"))).into_owned();
@@ -624,10 +640,141 @@ impl Session {
         Ok(true)
     }
 
+    /// Runs a program that is not TeX to its end. Returns its status, or `None` if it was cancelled.
+    fn run_program(
+        &self,
+        module: &Module,
+        arguments: Vec<String>,
+        cancel: &CancelToken,
+    ) -> Result<Option<(i32, Store<HostState>)>, WasmTexError> {
+        let state = self.host_state(arguments, None);
+        let (mut store, instance) = self.runtime.instantiate(module, state)?;
+        let start = instance.get_typed_func::<(), ()>(&mut store, "_start");
+        let start = start.map_err(|error| WasmTexError::Protocol(error.to_string()))?;
+        store.data_mut().watchdog.resume(cancel);
+        match self
+            .runtime
+            .run(&mut store, move |store| start.call(store, ()))
+        {
+            Outcome::Exited(status) => Ok(Some((status, store))),
+            Outcome::Failed(error) => Err(error),
+            Outcome::Aborted => Ok(None),
+            Outcome::Paused => Err(WasmTexError::Protocol("it reached a safe point".to_owned())),
+        }
+    }
+
+    /// Sorts the indexes and glossaries whose entries have changed. Returns `false` if that was
+    /// cancelled.
+    fn run_makeindex(
+        &mut self,
+        cancel: &CancelToken,
+        warnings: &mut Vec<String>,
+    ) -> Result<bool, WasmTexError> {
+        let (Some(written), Some(store)) = (&self.written, &self.store) else {
+            return Ok(true);
+        };
+        let written: Vec<&str> = written.iter().map(String::as_str).collect();
+        let reads = &store.data().files.reads;
+        let read: Vec<&str> = reads.keys().map(String::as_str).collect();
+        let pass = IndexPass {
+            job_name: &self.job_name,
+            log: &self.finished_log,
+            written: &written,
+            read: &read,
+        };
+        let plan = hlx_index::plan(&pass, |path| {
+            let contents = lock(&self.project).read(path)?;
+            Ok::<_, WasmTexError>(contents.map(|bytes| bytes.to_vec()))
+        })?;
+        warnings.extend(plan.warnings);
+
+        let mut known = std::mem::take(&mut self.indexes);
+        for job in plan.jobs {
+            let run = match known.remove(&job.output) {
+                Some(run) if run.job == job && self.is_unchanged(&run.files)? => run,
+                _ => match self.sort_index(job, cancel) {
+                    Ok(Some(run)) => run,
+                    Ok(None) => return Ok(false),
+                    Err(error) => {
+                        warnings.push(format!("MakeIndex stopped: {error}"));
+                        continue;
+                    }
+                },
+            };
+            warnings.extend(run.warnings.iter().cloned());
+            self.indexes.insert(run.job.output.clone(), run);
+        }
+        // Lists that the document no longer has.
+        for output in known.keys() {
+            lock(&self.project).forget(output);
+        }
+        Ok(true)
+    }
+
+    fn is_unchanged(&self, files: &[FileHash]) -> Result<bool, WasmTexError> {
+        Ok(self.hash_files(files.iter().map(|(path, _)| path))? == *files)
+    }
+
+    /// Returns `None` if that was cancelled.
+    fn sort_index(&self, job: Job, cancel: &CancelToken) -> Result<Option<IndexRun>, WasmTexError> {
+        let Some(module) = self.runtime.makeindex()? else {
+            let output = &job.output;
+            let warning =
+                format!("`{output}' is missing, because the TeX files are without MakeIndex");
+            return Ok(Some(IndexRun {
+                files: Vec::new(),
+                warnings: vec![warning],
+                job,
+            }));
+        };
+        let run = || {
+            let program = std::iter::once("/texmf/bin/makeindex".to_owned());
+            let arguments = program.chain(job.arguments.iter().cloned()).collect();
+            self.run_program(module, arguments, cancel)
+        };
+        let transcript = |store: &Store<HostState>| {
+            let bytes = store.data().output(&format!("{WORK}/{}", job.transcript));
+            String::from_utf8_lossy(bytes).into_owned()
+        };
+        let Some((mut status, mut store)) = run()? else {
+            return Ok(None);
+        };
+        let files = self.hash_files(store.data().files.reads.keys())?;
+
+        if job.is_glossary && transcript(&store).contains("multiple encaps") {
+            let entries = lock(&self.project).read(&job.input)?.unwrap_or_default();
+            if let Some(repaired) = hlx_index::without_clashes(&entries) {
+                lock(&self.project).write(&job.input, &repaired);
+                let result = run();
+                lock(&self.project).write(&job.input, &entries);
+                match result? {
+                    Some(second) => (status, store) = second,
+                    None => return Ok(None),
+                }
+            }
+        }
+
+        let state = store.data();
+        let sorted = state.output(&format!("{WORK}/{}", job.output));
+        let mut project = lock(&self.project);
+        if status == 0 && !sorted.is_empty() {
+            project.write(&job.output, sorted);
+        } else {
+            project.forget(&job.output);
+        }
+        let terminal = String::from_utf8_lossy(state.terminal());
+        let warnings = hlx_index::warnings(&job, status, &terminal, &transcript(&store));
+        Ok(Some(IndexRun {
+            job,
+            files,
+            warnings,
+        }))
+    }
+
     fn hash_files<'a>(
         &self,
         paths: impl Iterator<Item = &'a String>,
-    ) -> Result<Vec<(String, Option<ContentHash>)>, WasmTexError> {
+    ) -> Result<Vec<FileHash>, WasmTexError> {
         let mut project = lock(&self.project);
         let mut files = Vec::new();
         for path in paths {

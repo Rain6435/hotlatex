@@ -1196,6 +1196,7 @@ dependencies = [
  "flate2",
  "hlx-backend",
  "hlx-backend-tex",
+ "hlx-index",
  "hlx-ps",
  "hlx-scene",
  "hlx-span",
@@ -1264,6 +1265,10 @@ dependencies = [
  "hlx-vfs",
  "thiserror",
 ]
+
+[[package]]
+name = "hlx-index"
+version = "0.2.0"
 
 [[package]]
 name = "hlx-pdf-inc"
@@ -1351,6 +1356,7 @@ dependencies = [
  "hayro-syntax",
  "hlx-backend-tex",
  "hlx-engine",
+ "hlx-index",
  "hlx-pdf-inc",
  "hlx-ps",
  "hlx-render",

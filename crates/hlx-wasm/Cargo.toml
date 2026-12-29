@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 hlx-engine = { workspace = true, default-features = false, features = ["tex-bridge"] }
+hlx-index.workspace = true
 hlx-pdf-inc.workspace = true
 hlx-ps.workspace = true
 hlx-render.workspace = true

@@ -31,6 +31,8 @@ pub(crate) struct Runtime {
     pdftex: OnceLock<Option<Module>>,
     /// Compiled for the first document that needs it.
     bibtex: OnceLock<Module>,
+    /// Compiled for the first document that needs it; `None` if the bundle does not have it.
+    makeindex: OnceLock<Option<Module>>,
     ticker: Ticker,
 }
 
@@ -69,6 +71,7 @@ impl Runtime {
             xetex: xetex?,
             pdftex: OnceLock::new(),
             bibtex: OnceLock::new(),
+            makeindex: OnceLock::new(),
             ticker: Ticker::start(engine.clone())?,
             engine,
         })
@@ -84,11 +87,8 @@ impl Runtime {
             return Ok(module.as_ref());
         }
         let has_format = self.tree.has_format(TexFormat::PdfTex)?;
-        let module = match compile(&self.engine, self.source.as_ref(), "pdftex") {
-            Ok(module) => has_format.then_some(module),
-            Err(WasmTexError::BundleFileMissing { .. }) => None,
-            Err(error) => return Err(error),
-        };
+        let module = compile_optional(&self.engine, self.source.as_ref(), "pdftex")?;
+        let module = module.filter(|_| has_format);
         Ok(self.pdftex.get_or_init(|| module).as_ref())
     }
 
@@ -98,6 +98,15 @@ impl Runtime {
         }
         let module = compile(&self.engine, self.source.as_ref(), "bibtex")?;
         Ok(self.bibtex.get_or_init(|| module))
+    }
+
+    /// Returns `None` if the bundle has no MakeIndex.
+    pub(crate) fn makeindex(&self) -> Result<Option<&Module>, WasmTexError> {
+        if let Some(module) = self.makeindex.get() {
+            return Ok(module.as_ref());
+        }
+        let module = compile_optional(&self.engine, self.source.as_ref(), "makeindex")?;
+        Ok(self.makeindex.get_or_init(|| module).as_ref())
     }
 
     /// Prepares a new instance of `module` without running it.
@@ -170,6 +179,19 @@ fn compile(engine: &Engine, source: &dyn BundleSource, name: &str) -> Result<Mod
         }
         WasmTexError::EngineRejected { name: file, reason }
     })
+}
+
+/// Compiles the program `name`, or returns `None` if the bundle does not have it.
+fn compile_optional(
+    engine: &Engine,
+    source: &dyn BundleSource,
+    name: &str,
+) -> Result<Option<Module>, WasmTexError> {
+    match compile(engine, source, name) {
+        Ok(module) => Ok(Some(module)),
+        Err(WasmTexError::BundleFileMissing { .. }) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 fn instantiate(
