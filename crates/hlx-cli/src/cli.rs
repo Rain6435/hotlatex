@@ -34,7 +34,7 @@ pub enum BackendArg {
     Rust,
     /// Checkpointed XeTeX/Tectonic worker backend (`hlx-backend-tex`).
     Tex,
-    /// Full LaTeX with XeTeX in WebAssembly, without an installed TeX (`hlx-backend-wasmtex`).
+    /// Full LaTeX with XeTeX or pdfTeX in WebAssembly, without an installed TeX (`hlx-backend-wasmtex`).
     #[value(name = "wasmtex")]
     WasmTex,
 }
@@ -48,7 +48,7 @@ pub struct BackendArgs {
     /// Path to the checkpointable XeTeX/Tectonic worker binary (used with `--backend tex`).
     #[arg(long = "xetex-bin")]
     pub xetex_bin: Option<PathBuf>,
-    /// Directory with the TeX files built by `tools/xetex-wasm` (used with `--backend wasmtex`).
+    /// Directory with the TeX files built by `tools/xetex-wasm` and `tools/pdftex-wasm` (used with `--backend wasmtex`).
     /// The default is the environment variable HLX_TEX_DIR.
     #[arg(long = "tex-dir")]
     pub tex_dir: Option<PathBuf>,

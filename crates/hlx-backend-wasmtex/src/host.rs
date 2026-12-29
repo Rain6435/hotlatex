@@ -256,7 +256,7 @@ impl ResourceLimiter for MemoryLimiter {
 /// Everything about a running engine that is not in its memory.
 pub(crate) struct HostState {
     arguments: Vec<String>,
-    environment: Vec<String>,
+    pub(crate) environment: Vec<String>,
     /// Seconds since 1970.
     date: u64,
     pub(crate) limits: Limits,

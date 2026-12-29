@@ -1,20 +1,23 @@
 //! Finds out which LaTeX format a document is written for.
 
-/// LaTeX as XeLaTeX or, with 8-bit fonts, as pdfLaTeX has it. XeTeX is the engine of both, so the
-/// second one only looks like pdfTeX.
+/// LaTeX of one engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TexFormat {
+    /// XeTeX with 8-bit fonts, for bundles without pdfTeX. It only looks like pdfLaTeX.
     PdfLatex,
     XeLatex,
+    /// pdfLaTeX with its own engine.
+    PdfTex,
 }
 
 impl TexFormat {
-    pub(crate) const ALL: [Self; 2] = [Self::PdfLatex, Self::XeLatex];
+    pub(crate) const ALL: [Self; 3] = [Self::PdfLatex, Self::XeLatex, Self::PdfTex];
 
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::PdfLatex => "pdflatex",
             Self::XeLatex => "xelatex",
+            Self::PdfTex => "pdftex-pdflatex",
         }
     }
 
@@ -23,6 +26,7 @@ impl TexFormat {
         match self {
             Self::PdfLatex => "/web2c/pdflatex.fmt",
             Self::XeLatex => "/web2c/xelatex.fmt",
+            Self::PdfTex => "/web2c/pdftex-pdflatex.fmt",
         }
     }
 
@@ -41,7 +45,15 @@ impl TexFormat {
 }
 
 /// Written to the log by the pdfLaTeX format when a package loads OpenType fonts.
-pub(crate) const NEEDS_XELATEX: &str = "hlx: this document needs xelatex";
+const NEEDS_XELATEX: &str = "hlx: this document needs xelatex";
+
+/// Written to the log by `fontspec`, which other packages for OpenType fonts load, with pdfTeX.
+const FONTSPEC_ERROR: &str = "The fontspec package requires either XeTeX or";
+
+/// Whether the log of another format says that the document needs XeLaTeX.
+pub(crate) fn asks_for_xelatex(log: &str) -> bool {
+    log.contains(NEEDS_XELATEX) || log.contains(FONTSPEC_ERROR)
+}
 
 const XELATEX_PACKAGES: [&str; 6] = [
     "fontspec",

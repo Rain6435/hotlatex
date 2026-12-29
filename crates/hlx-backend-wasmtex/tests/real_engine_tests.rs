@@ -12,12 +12,18 @@ use hlx_backend::{BackendError, CancelToken, CompileOutput, CompilerBackend, Sev
 use hlx_backend_wasmtex::{
     BundleSource, DirectoryBundle, ModuleCache, WasmTexBackend, WasmTexConfig, WasmTexError,
 };
-use hlx_scene::SceneHash;
+use hlx_scene::{SceneHash, SceneKind};
+use hlx_span::SpanId;
 use hlx_vfs::Vfs;
 
 fn tex_dir() -> PathBuf {
     let directory = std::env::var_os("HLX_TEX_DIR");
     PathBuf::from(directory.expect("HLX_TEX_DIR must name the files built by tools/xetex-wasm"))
+}
+
+/// Whether the bundle has pdfTeX, which `tools/pdftex-wasm` builds.
+fn has_pdftex() -> bool {
+    tex_dir().join("pdftex-pdflatex.fmt.gz").exists()
 }
 
 fn config() -> WasmTexConfig {
@@ -483,8 +489,8 @@ fn millions_of_items_on_a_page_take_seconds() {
 #[ignore = "needs HLX_TEX_DIR"]
 fn sizes_of_files_are_current() {
     let mut document = Document::text(
-        "\\documentclass{article}\n\\begin{document}\nSize: \\filesize{part.tex}\n\
-         \\end{document}\n",
+        "\\documentclass{article}\n\\begin{document}\n\\ifdefined\\filesize\\else\n\
+         \\let\\filesize\\pdffilesize\\fi Size: \\filesize{part.tex}\n\\end{document}\n",
     );
     document.mount("part.tex", "short");
     let original = hashes(&document.converge());
@@ -540,6 +546,111 @@ fn cancelling_returns_soon_and_loses_nothing() {
     timer.join().unwrap();
 }
 
+/// Bundle without pdfTeX.
+struct OnlyXetex(DirectoryBundle);
+
+impl BundleSource for OnlyXetex {
+    fn read(&self, name: &str) -> Result<Option<Vec<u8>>, WasmTexError> {
+        if name.starts_with("pdftex") {
+            return Ok(None);
+        }
+        self.0.read(name)
+    }
+
+    fn location(&self) -> String {
+        self.0.location()
+    }
+}
+
+/// Text and source position of every run of glyphs.
+fn texts(output: &CompileOutput) -> Vec<(String, SpanId)> {
+    let mut texts: Vec<(String, SpanId)> = Vec::new();
+    for item in output.pages.iter().flat_map(|page| &page.items) {
+        if let SceneKind::GlyphRun(run) = &item.kind {
+            let clusters = run
+                .glyphs
+                .iter()
+                .map(|glyph| glyph.unicode_cluster.as_str());
+            texts.push((clusters.collect(), item.span));
+        }
+    }
+    texts
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn pages_of_pdftex_know_their_source() {
+    if !has_pdftex() {
+        return;
+    }
+    let source = "\\documentclass{article}\n\\begin{document}\nFirst\n\nSecond\n\n\\[x\\]\n\
+                  \\newpage\nThird\n\\end{document}\n";
+    let mut document = Document::text(source);
+    let pdftex = texts(&document.converge());
+    let mut config =
+        WasmTexConfig::with_bundle(Arc::new(OnlyXetex(DirectoryBundle::new(tex_dir()))));
+    config.module_cache = self::config().module_cache;
+    let xetex = texts(&Document::open(document.vfs.clone(), config).converge());
+    // XeTeX hands out these characters one by one.
+    let mut xetex = xetex.iter();
+    for (text, span) in &pdftex {
+        let characters: Vec<_> = xetex.by_ref().take(text.len()).collect();
+        let same: String = characters.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!((text, *span), (&same, characters[0].1));
+    }
+    assert!(pdftex.iter().any(|(text, _)| text == "Third"), "{pdftex:?}");
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn pdftex_expands_fonts() {
+    if !has_pdftex() {
+        return;
+    }
+    let words = "Typographically expansive words are stretched slightly. ".repeat(8);
+    let source = format!(
+        "\\documentclass{{article}}\n\\usepackage[T1]{{fontenc}}\\usepackage{{lmodern,microtype}}\n\
+         \\ifnum\\pdftexversion=140\\else\\ERROR\\fi\n\\begin{{document}}\n{words}\n\
+         \\end{{document}}\n"
+    );
+    let output = Document::text(&source).converge();
+    assert_eq!(errors(&output), [""; 0]);
+    // Lines whose characters have another width than usual are groups with a matrix.
+    let items = output.pages[0].items.iter();
+    let groups = items.filter(|item| matches!(item.kind, SceneKind::Group(_)));
+    assert!(groups.count() > 2);
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn pictures_do_not_depend_on_what_was_edited_before() {
+    let mut document = Document::text(
+        "\\documentclass{article}\n\\usepackage{tikz,hyperref}\n\\begin{document}\nHere.\n\n\
+         \\newpage\n\\begin{tikzpicture}\\shade[left color=blue,right color=yellow,opacity=.5] \
+         (0,0) rectangle (3,1);\\end{tikzpicture}\n\\end{document}\n",
+    );
+    document.converge();
+    // The link takes the number of an object.
+    document.replace("main.tex", "Here", "\\href{https://example.org}{Here}");
+    let output = document.assert_like_new("a link before a picture");
+    assert_eq!(output.updated_pages, [0], "the picture is the same");
+    let items = &output.pages[1].items;
+    assert!(!items.is_empty());
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn postscript_figures_are_reported() {
+    let mut document = Document::text(
+        "\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\n\
+         \\includegraphics{figure.eps}\n\\end{document}\n",
+    );
+    let figure = "%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 50 50\n0 0 50 50 rectfill\n";
+    document.mount("figure.eps", figure);
+    let messages = messages(&document.converge());
+    assert!(messages.contains("PostScript"), "{messages}");
+}
+
 /// Bundle in which one kind of file is damaged.
 struct Damaged {
     files: DirectoryBundle,
@@ -569,8 +680,13 @@ fn damaged_files_are_reported() {
         let middle = bytes.len() / 2;
         bytes[middle] ^= 0x55;
     };
+    let format = if has_pdftex() {
+        "pdftex-pdflatex"
+    } else {
+        "pdflatex"
+    };
     for damage in [cut, flip] {
-        for prefix in ["blobs/", "pdflatex", "index", "xetex"] {
+        for prefix in ["blobs/", format, "index", "xetex"] {
             let files = DirectoryBundle::new(tex_dir());
             let bundle = Damaged {
                 files,
@@ -583,7 +699,7 @@ fn damaged_files_are_reported() {
                 let mut vfs = Vfs::new();
                 let source = "\\documentclass{article}\n\\begin{document}x\\end{document}\n";
                 let root = vfs.mount_file("main.tex", source.as_bytes().to_vec());
-                backend.open_root(root.unwrap(), &vfs).unwrap();
+                backend.open_root(root.unwrap(), &vfs)?;
                 let result = backend.converge_background(&vfs, &CancelToken::new());
                 result.map(|output| errors(&output).join("\n"))
             });
@@ -594,7 +710,7 @@ fn damaged_files_are_reported() {
             };
             println!("{prefix}: {message}");
             // A changed byte in the index or in the machine code may do no harm here.
-            if ["blobs/", "pdflatex"].contains(&prefix) {
+            if ["blobs/", format].contains(&prefix) {
                 assert!(message.contains("is damaged"), "{prefix}: {message}");
             }
         }

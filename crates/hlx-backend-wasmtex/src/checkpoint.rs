@@ -1,4 +1,4 @@
-//! Pages and checkpoints of a running XeTeX.
+//! Pages and checkpoints of a running XeTeX or pdfTeX.
 //!
 //! TeX keeps its whole state in linear memory, and between two commands it holds nothing on the
 //! WebAssembly stack. A copy of the memory from such a safe point is therefore a checkpoint. The
@@ -32,6 +32,9 @@ const HEAP_HEADROOM: u32 = 96 << 20;
 const LIST_SPACE: u32 = 4 << 20;
 /// Offset of a second list in that space.
 const SECOND_LIST: u32 = 1024;
+/// Space for the description of a page, at first and at most.
+const FIRST_INFO_SPACE: u32 = 64 << 10;
+const MAX_INFO_SPACE: u32 = 16 << 20;
 const PAGE: u32 = 4096;
 const WASM_PAGE: usize = 65_536;
 
@@ -49,6 +52,25 @@ struct Functions {
     used_ranges: TypedFunc<(i32, i32), i32>,
     changed_pages: TypedFunc<(i32, i32, i32), i32>,
     written_pages: TypedFunc<i32, i32>,
+    /// Only pdfTeX has this.
+    page_info: Option<TypedFunc<(i32, i32), i32>>,
+}
+
+/// File format in which the engine writes its pages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PageFormat {
+    /// XeTeX's variant of DVI.
+    Xdv,
+    Pdf,
+}
+
+impl PageFormat {
+    const fn extension(self) -> &'static str {
+        match self {
+            Self::Xdv => "xdv",
+            Self::Pdf => "pdf",
+        }
+    }
 }
 
 struct Checkpoint {
@@ -59,16 +81,17 @@ struct Checkpoint {
     contents: Vec<u8>,
     files: SavedFiles,
     shipped: usize,
-    xdv_end: usize,
+    output_end: usize,
     synctex_end: usize,
 }
 
-/// One run of XeTeX over the document, or what an edit left of it.
+/// One run of TeX over the document, or what an edit left of it.
 pub(crate) struct Pass {
     functions: Option<Functions>,
     stream: TexPageStream,
     /// Name of the output files, as an absolute path without extension.
     output: String,
+    format: PageFormat,
     /// Position of the C stack at safe points.
     stack: Option<i32>,
     /// Where the engine's memory at the first checkpoint is kept.
@@ -80,18 +103,24 @@ pub(crate) struct Pass {
     /// Last edit, close to which more edits are likely.
     last_edit: Option<Change>,
     pub(crate) shipped: usize,
-    xdv_end: usize,
+    output_end: usize,
     synctex_end: usize,
     /// Number of pages after which the engine pauses.
     pub(crate) page_goal: usize,
 }
 
 impl Pass {
-    pub(crate) fn new(stream: TexPageStream, job_name: &str, last_edit: Option<Change>) -> Self {
+    pub(crate) fn new(
+        stream: TexPageStream,
+        job_name: &str,
+        format: PageFormat,
+        last_edit: Option<Change>,
+    ) -> Self {
         Self {
             functions: None,
             stream,
             output: format!("{WORK}/{job_name}"),
+            format,
             stack: None,
             copy_address: None,
             checkpoints: Vec::new(),
@@ -99,7 +128,7 @@ impl Pass {
             last_checkpoint: Instant::now(),
             last_edit,
             shipped: 0,
-            xdv_end: 0,
+            output_end: 0,
             synctex_end: 0,
             page_goal: usize::MAX,
         }
@@ -116,16 +145,20 @@ fn pass(state: &mut HostState) -> Result<&mut Pass> {
     state
         .pass
         .as_mut()
-        .ok_or_else(|| protocol_error("only XeTeX has safe points"))
+        .ok_or_else(|| protocol_error("only TeX has safe points"))
 }
 
-/// Looks up the functions of XeTeX.
+/// Looks up the functions of the engine.
 pub(crate) fn connect(store: &mut Store<HostState>, instance: &Instance) -> Result<()> {
     macro_rules! function {
         ($name:literal) => {
             instance.get_typed_func(&mut *store, $name)?
         };
     }
+    let page_info = match pass(store.data_mut())?.format {
+        PageFormat::Xdv => None,
+        PageFormat::Pdf => Some(function!("hlx_page_info")),
+    };
     let functions = Functions {
         stack: function!("hlx_stack"),
         restore_stack: function!("hlx_restore_stack"),
@@ -138,6 +171,7 @@ pub(crate) fn connect(store: &mut Store<HostState>, instance: &Instance) -> Resu
         used_ranges: function!("hlx_used_ranges"),
         changed_pages: function!("hlx_changed_pages"),
         written_pages: function!("hlx_written_pages"),
+        page_info,
     };
     pass(store.data_mut())?.functions = Some(functions);
     Ok(())
@@ -202,17 +236,18 @@ fn ship(caller: &mut Caller<'_, HostState>, functions: &Functions) -> Result<()>
         return Err(protocol_error("there is no room behind its heap"));
     }
     functions.pending_dvi.call(&mut *caller, list)?;
+    let info = page_info(caller, functions, memory, end)?;
 
     let (bytes, state) = memory.data_and_store_mut(&mut *caller);
     let pending = read_numbers(bytes, list.cast_unsigned(), 4)?;
     let pass = state.pass.as_ref();
-    let pass = pass.ok_or_else(|| protocol_error("only XeTeX has safe points"))?;
+    let pass = pass.ok_or_else(|| protocol_error("only TeX has safe points"))?;
     // The output so far consists of what was written and what TeX still holds in its buffer. Some
     // of the latter may belong to earlier pages.
     let mut xdv = Vec::new();
-    let mut skipped = pass.xdv_end;
+    let mut skipped = pass.output_end;
     for part in [
-        state.output(&format!("{}.xdv", pass.output)),
+        state.output(&format!("{}.{}", pass.output, pass.format.extension())),
         slice(bytes, pending[0], pending[1])?,
         slice(bytes, pending[2], pending[3])?,
     ] {
@@ -225,12 +260,59 @@ fn ship(caller: &mut Caller<'_, HostState>, functions: &Functions) -> Result<()>
     let synctex = synctex.get(pass.synctex_end..).unwrap_or_default().to_vec();
 
     if let Some(pass) = state.pass.as_mut() {
-        pass.xdv_end += xdv.len();
+        pass.output_end += xdv.len();
         pass.synctex_end = synctex_end;
         pass.shipped += 1;
-        pass.stream.push_page(xdv, synctex);
+        match info {
+            Some(info) => pass.stream.push_pdf_page(xdv, info, synctex),
+            None => pass.stream.push_page(xdv, synctex),
+        }
     }
     Ok(())
+}
+
+/// Asks pdfTeX about the page. The space from `address` is free up to the copy of the memory.
+fn page_info(
+    caller: &mut Caller<'_, HostState>,
+    functions: &Functions,
+    memory: Memory,
+    address: u32,
+) -> Result<Option<String>> {
+    let Some(page_info) = &functions.page_info else {
+        return Ok(None);
+    };
+    let copy_address = pass(caller.data_mut())?.copy_address;
+    let mut capacity = FIRST_INFO_SPACE;
+    loop {
+        let end = address.saturating_add(capacity);
+        let is_free = copy_address.is_none_or(|copy| end <= copy);
+        if !is_free || !reserve(caller, memory, end)? {
+            return Err(protocol_error("there is no room to describe a page"));
+        }
+        let arguments = (address.cast_signed(), capacity.cast_signed());
+        let length = page_info.call(&mut *caller, arguments)?;
+        let length = u32::try_from(length)
+            .map_err(|_| protocol_error("it described a page of impossible length"))?;
+        if length < capacity {
+            let text = slice(memory.data(&*caller), address, length)?;
+            return Ok(Some(String::from_utf8_lossy(text).into_owned()));
+        }
+        if length >= MAX_INFO_SPACE {
+            return Err(protocol_error("its description of a page is too long"));
+        }
+        capacity = length + 1;
+    }
+}
+
+/// Hands over what pdfTeX wrote after its last page.
+pub(crate) fn finish(state: &HostState) {
+    if let Some(pass) = &state.pass
+        && pass.format == PageFormat::Pdf
+    {
+        let pdf = state.output(&format!("{}.pdf", pass.output));
+        let end = pdf.get(pass.output_end..).unwrap_or_default();
+        pass.stream.push_pdf_end(end.to_vec());
+    }
 }
 
 // --- Checkpoints ----------------------------------------------------------------------------------
@@ -336,7 +418,7 @@ fn take_checkpoint(caller: &mut Caller<'_, HostState>, functions: &Functions) ->
         contents,
         files,
         shipped: pass.shipped,
-        xdv_end: pass.xdv_end,
+        output_end: pass.output_end,
         synctex_end: pass.synctex_end,
     });
     pass.stream.checkpoint();
@@ -443,7 +525,7 @@ pub(crate) fn rewind(store: &mut Store<HostState>, edit: Option<Change>) -> Resu
     state.watchdog.restart();
     if let Some(pass) = state.pass.as_mut() {
         pass.shipped = checkpoint.shipped;
-        pass.xdv_end = checkpoint.xdv_end;
+        pass.output_end = checkpoint.output_end;
         pass.synctex_end = checkpoint.synctex_end;
         pass.last_checkpoint = Instant::now();
         pass.stream.rewind(checkpoint.shipped);
