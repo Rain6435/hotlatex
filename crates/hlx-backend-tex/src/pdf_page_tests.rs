@@ -210,3 +210,89 @@ fn colours_reach_the_text_state() {
         Some(Color::BLACK)
     );
 }
+
+#[test]
+fn forms_that_multiply_are_cut_off() {
+    // Each of the twelve forms uses the one before ten times.
+    let mut forms = String::from(
+        "20 0 obj\n<< /Subtype /Form /BBox [0 0 9 9] /Length 12 >>\nstream\n\
+         1 1 1 1 re f\nendstream\nendobj\n",
+    );
+    for number in 21..32 {
+        let uses = "/Fm1 Do ".repeat(10);
+        forms += &format!(
+            "{number} 0 obj\n<< /Subtype /Form /BBox [0 0 9 9] /Resources << /XObject \
+             << /Fm1 {} 0 R >> >> /Length {} >>\nstream\n{uses}\nendstream\nendobj\n",
+            number - 1,
+            uses.len()
+        );
+    }
+    forms += "8 0 obj\n<< /Subtype /Form /BBox [0 0 9 9] /Length 7 /Resources << /XObject \
+              << /Fm1 31 0 R >> >> >>\nstream\n/Fm1 Do\nendstream\nendobj\n";
+    let mut reader = Reader::new();
+    reader.page(&page_file("/Fm1 Do", "", &forms), "P\t3\n");
+    assert!(reader.warnings().contains("too many forms"));
+    // The next page starts anew.
+    let next = reader.page(&page_file("1 1 5 5 re f", "", ""), "P\t3\n");
+    assert_eq!(next.items.len(), 1);
+}
+
+#[test]
+fn text_in_a_form_inside_a_form_with_a_shading_is_reported() {
+    let forms = "8 0 obj\n<< /Subtype /Form /BBox [0 0 50 50] /Resources << /XObject \
+                 << /Fm2 9 0 R >> >> /Length 14 >>\nstream\n/S sh /Fm2 Do \nendstream\nendobj\n\
+                 9 0 obj\n<< /Subtype /Form /BBox [0 0 50 50] /Resources << /Font << /F1 30 0 R >> \
+                 >> /Length 21 >>\nstream\nBT /F1 9 Tf (a)Tj ET \nendstream\nendobj\n";
+    let mut reader = Reader::new();
+    reader.page(&page_file("/Fm1 Do", "", forms), "P\t3\n");
+    assert!(reader.warnings().contains("is not drawn"));
+}
+
+#[test]
+fn text_that_cannot_be_drawn_is_reported() {
+    for (content, warning) in [
+        ("BT /Foo 9 Tf (a)Tj ET", "not one of TeX's"),
+        ("BT (a)' ET", "begins a new line"),
+        ("3 Tr BT (a)Tj ET", "invisible"),
+        ("1 Tr BT (a)Tj ET", "stroked"),
+    ] {
+        let mut reader = Reader::new();
+        reader.page(&page_file(content, "", ""), "P\t3\n");
+        let warnings = reader.warnings();
+        assert!(warnings.contains(warning), "{content}: {warnings}");
+    }
+}
+
+/// A page with the graphics state `G`, which is object 9.
+fn page_with_state(content: &str, state: &str) -> Vec<u8> {
+    let image = "7 0 obj\n<< /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8 \
+                 /ColorSpace /DeviceGray /Length 2 >>\nstream\n((\nendstream\nendobj\n";
+    let file = page_file(content, "", &format!("{image}{state}"));
+    let file = String::from_utf8(file).unwrap();
+    let resources = "1 0 obj\n<< /ExtGState << /G 9 0 R >> ";
+    file.replace("1 0 obj\n<< ", resources).into_bytes()
+}
+
+#[test]
+fn images_keep_their_soft_mask() {
+    let state = "9 0 obj\n<< /SMask << /S /Luminosity /G 10 0 R >> >>\nendobj\n\
+                 10 0 obj\n<< /Subtype /Form /BBox [0 0 50 50] /Length 12 >>\nstream\n\
+                 1 1 5 5 re f\nendstream\nendobj\n";
+    let content = "/G gs q 40 0 0 20 10 10 cm /Im1 Do Q";
+    let mut reader = Reader::new();
+    let page = reader.page(&page_with_state(content, state), "P\t3\n");
+    assert_eq!(page.items.len(), 1);
+    let pictures: Vec<_> = reader.resolver.image_data().values().collect();
+    assert_eq!(pictures.len(), 1);
+    let picture = String::from_utf8_lossy(pictures[0]);
+    assert!(picture.contains("/G gs") && picture.contains("/Luminosity"));
+    assert!(picture.contains("1 1 5 5 re f"));
+    assert_eq!(reader.warnings(), "");
+}
+
+#[test]
+fn a_graphics_state_that_comes_later_is_reported() {
+    let mut reader = Reader::new();
+    reader.page(&page_with_state("/G gs 1 1 5 5 re f", ""), "P\t3\n");
+    assert!(reader.warnings().contains("not defined yet"));
+}

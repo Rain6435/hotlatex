@@ -5,7 +5,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use hlx_scene::{
@@ -186,6 +186,50 @@ impl PdfObjects {
         }
     }
 
+    /// Whether `source` leads to a form with text whose fonts are not among the objects.
+    /// `has_text` tells whether a content stream has text.
+    pub(crate) fn misses_fonts(&self, source: &str, has_text: fn(&[u8]) -> bool) -> bool {
+        let mut waiting = vec![source.to_owned()];
+        let mut seen = BTreeSet::new();
+        while let Some(source) = waiting.pop() {
+            let mut rest = source.as_str();
+            while let Some((_, name, tail)) = next_reference(rest) {
+                rest = tail;
+                if !seen.insert(name.to_owned()) {
+                    continue;
+                }
+                match self.objects.get(name) {
+                    Some(Object::Entries(entries)) => waiting.push(write_entries(entries)),
+                    Some(Object::Value(value)) => waiting.push(value.clone()),
+                    Some(Object::Stream { data, dictionary }) => {
+                        let entries = parse_entries(&format!("<<{dictionary}>>"));
+                        let entries = entries.unwrap_or_default();
+                        let is_plain = find_entry(&entries, "Filter").is_none()
+                            && find_entry(&entries, "Subtype") == Some("/Form");
+                        if is_plain && has_text(data) && !self.has_fonts(&entries) {
+                            return true;
+                        }
+                        waiting.push(dictionary.clone());
+                    }
+                    Some(Object::Form(_)) | None => {}
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether all fonts of a form with the dictionary `form` are known.
+    fn has_fonts(&self, form: &Entries) -> bool {
+        let fonts = find_entry(form, "Resources")
+            .and_then(|resources| self.entries(resources))
+            .and_then(|resources| self.entries(find_entry(&resources, "Font")?));
+        fonts.is_some_and(|fonts| {
+            fonts.iter().all(|(_, font)| {
+                split_reference(font).is_none_or(|(name, _)| self.objects.contains_key(name))
+            })
+        })
+    }
+
     /// Writes a one-page PDF file that shows `content`.
     pub(crate) fn picture(
         &self,
@@ -249,18 +293,8 @@ impl PictureWriter<'_> {
     fn link(&mut self, source: &str) -> String {
         let mut linked = String::with_capacity(source.len());
         let mut rest = source;
-        while let Some(at) = rest.find('@') {
-            let (before, reference) = rest.split_at(at);
+        while let Some((before, name, tail)) = next_reference(rest) {
             linked.push_str(before);
-            let is_reference = before
-                .bytes()
-                .last()
-                .is_none_or(|b| is_space(b) || is_delimiter(b) && b != b'/');
-            let Some((name, tail)) = split_reference(reference).filter(|_| is_reference) else {
-                linked.push('@');
-                rest = &reference[1..];
-                continue;
-            };
             if self.objects.objects.contains_key(name) {
                 let queue = &mut self.queue;
                 let number = *self.numbers.entry(name.to_owned()).or_insert_with(|| {
@@ -306,6 +340,29 @@ impl PictureWriter<'_> {
             None => b"null".to_vec(),
         }
     }
+}
+
+/// Splits `source` at its first `@name` outside of strings: the text before it, the name, and the rest.
+fn next_reference(source: &str) -> Option<(&str, &str, &str)> {
+    let bytes = source.as_bytes();
+    let mut at = 0;
+    while let Some(&byte) = bytes.get(at) {
+        if byte == b'(' {
+            at += string_length(&bytes[at..]).max(1);
+            continue;
+        }
+        let is_start = at == 0
+            || is_space(bytes[at - 1])
+            || is_delimiter(bytes[at - 1]) && bytes[at - 1] != b'/';
+        if byte == b'@'
+            && is_start
+            && let Some((name, tail)) = split_reference(&source[at..])
+        {
+            return Some((&source[..at], name, tail));
+        }
+        at += 1;
+    }
+    None
 }
 
 /// Destination of the pictures that are made while a page is read.
@@ -554,6 +611,15 @@ mod tests {
 
     fn entries(source: &str) -> Entries {
         parse_entries(source).unwrap()
+    }
+
+    #[test]
+    fn references_are_not_looked_for_in_strings() {
+        assert_eq!(
+            next_reference("[/I (@a) @b 1]"),
+            Some(("[/I (@a) ", "b", "1]"))
+        );
+        assert_eq!(next_reference("(\\)@a) x@a /@a"), None);
     }
 
     #[test]

@@ -38,17 +38,20 @@ same day and build, without the arXiv papers.
 
 | Documents | With a reference | pdfTeX passes | XeTeX passes |
 | --- | --- | --- | --- |
-| arXiv papers | 22 | 18 | 17 (2026-12-28) |
+| arXiv papers | 22 | 21 | 19 (2026-12-28) |
 | Everyday LaTeX | 30 | 28 | 28 |
 | Classes | 15 | 12 | 10 |
 | Packages | 29 | 24 | 21 |
 | Engine features | 6 | 2 | 1 |
 | Languages | 9 | 2 | 2 |
 
-The four papers are 1606.00189 and hep-th/9906015 (not UTF-8), math/9906005 (AMS-TeX), and 2506.01282, whose
-lines move with the current date. That one passes against a reference with the same date.
-Paper 1306.0085 passes, but its eight EPS figures are missing in every engine here, with a warning.
-pdfTeX's own PDF file, before hotlatex reads it, passes on 21 papers.
+The paper that fails is math/9906005 (AMS-TeX). 2506.01282 prints the current date, so the papers ran with
+the date of the references. Paper 1306.0085 passes, but its eight EPS figures are missing in every engine here, with a warning.
+
+Among 200 other arXiv papers, picked by chance, 141 compile with this TeX Live. Here pictures count too:
+87 pass with pdfTeX and 76 with XeTeX, and none passes with XeTeX only. Most of the others lack EPS or
+PostScript figures. Nine of those, written for `latex` with dvips, end with an error in pdfTeX where XeTeX
+gives pages without the figures.
 
 ## Why arXiv papers fail with full LaTeX
 

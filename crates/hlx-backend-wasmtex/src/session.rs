@@ -13,7 +13,7 @@ use crate::checkpoint::{self, PageFormat, Pass};
 use crate::config::WasmTexConfig;
 use crate::error::WasmTexError;
 use crate::format::{TexFormat, asks_for_xelatex};
-use crate::host::HostState;
+use crate::host::{HostState, ReadRecord};
 use crate::project::{Change, Project, SharedProject, WORK, lock};
 use crate::runtime::{self, Outcome, Runtime};
 
@@ -57,8 +57,8 @@ pub(crate) struct Session {
     project: SharedProject,
     stream: TexPageStream,
     format: TexFormat,
-    /// Whether the document turned out to need XeLaTeX, whatever its source says.
-    needs_xelatex: bool,
+    /// What another engine had read when the document turned out to need XeLaTeX.
+    needs_xelatex: Option<Vec<(String, ReadRecord)>>,
     job_name: String,
     /// The engine of the current pass.
     store: Option<Store<HostState>>,
@@ -97,7 +97,7 @@ impl Session {
             project: Arc::new(Mutex::new(Project::new(vfs.clone(), main.to_owned()))),
             stream,
             format: TexFormat::PdfLatex,
-            needs_xelatex: false,
+            needs_xelatex: None,
             job_name: job_name.to_owned(),
             store: None,
             state: State::Start,
@@ -154,6 +154,7 @@ impl Session {
         }
         self.passes = 0;
         self.restart_reason = None;
+        self.forget_xelatex()?;
         let format = self.wanted_format()?;
         // LaTeX does not write a file from `filecontents` again if it exists, so changes there need
         // a fresh start.
@@ -291,7 +292,7 @@ impl Session {
         self.passes += 1;
         let mut log = self.log();
         if self.format != TexFormat::XeLatex && asks_for_xelatex(&log) {
-            self.needs_xelatex = true;
+            self.needs_xelatex = Some(self.own_reads()?);
             let vfs = lock(&self.project).vfs().clone();
             self.use_format(TexFormat::XeLatex, &vfs);
             return Ok(());
@@ -425,8 +426,37 @@ impl Session {
         String::from_utf8_lossy(store.data().output(&path)).into_owned()
     }
 
+    /// What the last pass read of the project's own files.
+    fn own_reads(&self) -> Result<Vec<(String, ReadRecord)>, WasmTexError> {
+        let mut reads = Vec::new();
+        let project = lock(&self.project);
+        for (path, record) in self
+            .store
+            .iter()
+            .flat_map(|store| &store.data().files.reads)
+        {
+            if project.read_vfs(path)? == record.contents {
+                reads.push((path.clone(), record.clone()));
+            }
+        }
+        Ok(reads)
+    }
+
+    /// Gives the other engines another chance if what they had read has changed.
+    fn forget_xelatex(&mut self) -> Result<(), WasmTexError> {
+        let project = lock(&self.project);
+        for (path, record) in self.needs_xelatex.iter().flatten() {
+            if !record.allows(project.read_vfs(path)?.as_ref()) {
+                drop(project);
+                self.needs_xelatex = None;
+                break;
+            }
+        }
+        Ok(())
+    }
+
     fn wanted_format(&self) -> Result<TexFormat, WasmTexError> {
-        if self.needs_xelatex {
+        if self.needs_xelatex.is_some() {
             return Ok(TexFormat::XeLatex);
         }
         let format = TexFormat::of(&self.main_source()?);

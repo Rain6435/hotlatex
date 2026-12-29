@@ -55,10 +55,8 @@ rounded as pdfTeX prints them, which is what other PDF readers get as well.
   `fontspec` turns out to be loaded anyway, it starts again with XeLaTeX.
 - Pages: text, rules, paths, colours, links, link targets, images, included PDF files and shadings.
   Pages carry source positions from SyncTeX, like those of XeTeX.
-- Of the 22 arXiv papers with a reference, 18 have the page count of TeX Live 2023 and at least 95% of
-  the longer words in place. With XeTeX, 17 do. Two of the others are not UTF-8, which `hlx` refuses for
-  every engine, one is AMS-TeX, and one prints the current date, which moves its lines. It passes
-  against a reference with the same date. pdfTeX's own PDF file passes on 21.
+- Of the 22 arXiv papers with a reference, 21 have the page count of TeX Live 2023 and at least 95% of
+  the longer words in place. With XeTeX, 19 do. The last one is AMS-TeX.
 - Of the small documents, `acmart`, `tufte`, `microtype`, `microtype-tracking` and `pdftex-primitives`
   pass with pdfTeX and not with XeTeX, and none the other way round.
 - An edit gives the same pages as a new compilation (`real_engine_tests.rs`).
@@ -75,11 +73,14 @@ middle of the document (test `measure`):
 
 ## Still open
 
+- **Documents for `latex` with dvips.** `.ps` figures and figures without an extension are errors in
+  pdfTeX, as with pdfLaTeX, so there is no PDF. XeTeX gives pages without those figures.
 - **EPS figures.** TeX Live converts them with Ghostscript. Here pdfTeX draws a frame with the file name, and
   `hlx` warns. 1306.0085v1 counts as passed although its eight figures are missing, because only words are
   compared. XeTeX does not draw them either.
-- Layers, form fields and attached files are not written, with a warning, as with XeTeX. Inline images, blend modes, text that is stroked or invisible and text in a form that also
-  has a shading are left out with a warning.
+- Layers, form fields and attached files are not written, with a warning, as with XeTeX. Inline images, blend modes, invisible text and text in a form that also has a shading are left
+  out with a warning. Stroked text is drawn filled, and text under a soft mask without the mask, also
+  with a warning.
 - Some viewers complain about missing fonts in pictures of `pgf` shadings. Those pictures contain no
   text, but their resources name fonts that pdfTeX writes later.
 - The web app still uses XeTeX for everything.

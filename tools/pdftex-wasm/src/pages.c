@@ -45,8 +45,14 @@ static void add(struct writer *w, const char *format, ...) {
     va_end(arguments);
 }
 
-/* Replacement text of the macro `name`, which has no parameters and holds only characters, or NULL. */
-static const char *macro(const char *name, char *text, int size) {
+/* Adds a string of TeX. `makecstring` could move the end of the heap, where the output is. */
+static void add_string(struct writer *w, int string) {
+    add(w, "%.*s", (int)(strstart[string + 1] - strstart[string]), (char *)&strpool[strstart[string]]);
+}
+
+/* Adds the replacement text of the macro `name`, if it has no parameters and holds only characters.
+   Without `w`, only says whether that is so. */
+static int add_macro(struct writer *w, const char *name) {
     int length = strlen(name), start = bufsize - length - 1;
     boolean saved = nonewcontrolsequence;
     memcpy(&buffer[start], name, length);
@@ -54,16 +60,17 @@ static const char *macro(const char *name, char *text, int size) {
     int p = idlookup(start, length);
     nonewcontrolsequence = saved;
     if (zeqtb[p].hh.b0 < MACRO || zeqtb[p].hh.b0 > MACRO + 3)
-        return NULL;
-    int end = 0;
+        return 0;
     for (int q = zmem[zmem[zeqtb[p].hh.v.RH].hh.v.RH].hh.v.RH; q != NO_NODE; q = zmem[q].hh.v.RH) {
         int token = zmem[q].hh.v.LH;
-        if (token >= CONTROL_SEQUENCE || end + 1 >= size)
-            return NULL;
-        text[end++] = token % 256;
+        if (token >= CONTROL_SEQUENCE)
+            return 0;
+        if (w && w->length < w->capacity)
+            w->out[w->length] = token % 256;
+        if (w)
+            w->length++;
     }
-    text[end] = 0;
-    return text;
+    return 1;
 }
 
 /* `pgf` collects the resources of all pages in three objects, which it writes at the very end. */
@@ -73,10 +80,15 @@ static void add_shared_resources(struct writer *w) {
         {"pgf@sys@pdf@pattern@objnum", "pgf@sys@pgf@resource@list@patterns"},
         {"pgf@sys@pdf@colrospaces@objnum", "pgf@sys@pgf@resource@list@colorspaces"},
     };
-    static char number[32], text[1 << 18];
-    for (int i = 0; i < 3; i++)
-        if (macro(tables[i][0], number, sizeof number) && macro(tables[i][1], text, sizeof text))
-            add(w, "O\t%s\t<<%s>>\n", number, text);
+    for (int i = 0; i < 3; i++) {
+        if (!add_macro(NULL, tables[i][0]) || !add_macro(NULL, tables[i][1]))
+            continue;
+        add(w, "O\t");
+        add_macro(w, tables[i][0]);
+        add(w, "\t<<");
+        add_macro(w, tables[i][1]);
+        add(w, ">>\n");
+    }
 }
 
 /* Describes the last page in lines of text with fields between tabs, and returns the length. If that
@@ -102,13 +114,17 @@ EMSCRIPTEN_KEEPALIVE int hlx_page_info(char *out, int capacity) {
             slant = entry->slant;
             extend = entry->extend ? entry->extend : 1000;
         }
-        add(&w, "F\t%d\t%s\t%s\t%s\t%d\t%d\n", f, makecstring(fontname[f]), file, encoding, slant,
-            extend);
+        add(&w, "F\t%d\t", f);
+        add_string(&w, fontname[f]);
+        add(&w, "\t%s\t%s\t%d\t%d\n", file, encoding, slant, extend);
     }
     for (int k = headtab[DESTINATIONS]; k != 0; k = objtab[k].int1)
         /* Names are strings, which have negative numbers here. */
-        if (objtab[k].int0 < 0 && objtab[k].int2 >= page_start)
-            add(&w, "D\t%d\t%s\n", k, makecstring(-objtab[k].int0));
+        if (objtab[k].int0 < 0 && objtab[k].int2 >= page_start) {
+            add(&w, "D\t%d\t", k);
+            add_string(&w, -objtab[k].int0);
+            add(&w, "\n");
+        }
     add_shared_resources(&w);
     return w.length;
 }

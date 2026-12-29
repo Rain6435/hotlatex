@@ -68,7 +68,7 @@ impl Project {
     }
 
     /// Reads the project's own version of a file.
-    fn read_vfs(&self, path: &str) -> Result<Contents, VfsError> {
+    pub(crate) fn read_vfs(&self, path: &str) -> Result<Contents, VfsError> {
         let contents = match self.vfs.resolve_path(path) {
             Ok(file) => file.map(|file| file.bytes),
             // TeX looks for names that cannot be files of the project.

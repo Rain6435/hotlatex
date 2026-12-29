@@ -35,6 +35,12 @@ use crate::xdv::glyph_extent;
 /// Forms inside forms that are followed.
 const MAX_FORM_DEPTH: usize = 16;
 
+/// Bytes of forms and images that one page may use, where each use of the same one counts again.
+const MAX_OBJECT_BYTES: usize = 256 << 20;
+
+/// What the use of an object costs at least, in the same unit.
+const OBJECT_COST: usize = 4096;
+
 /// Gap between two characters, in em, that begins another run. Kerns are smaller, spaces larger.
 const WORD_GAP: f64 = 0.14;
 
@@ -102,6 +108,8 @@ struct Text {
     line: [f64; 6],
     /// Distance from there, before the matrix.
     pen: f64,
+    /// Whether the text only moves the pen.
+    is_hidden: bool,
 }
 
 /// Token of a content stream.
@@ -124,6 +132,8 @@ pub(crate) struct PdfPageTranslator {
     /// Bookmarks and the like, which pdfTeX writes at the end.
     document: DocumentRecord,
     fonts: BTreeMap<u32, (FontSource, Option<Arc<TexFont>>)>,
+    /// What the objects used on the current page cost so far, see [`MAX_OBJECT_BYTES`].
+    used_bytes: usize,
 }
 
 /// What the translator needs from its caller.
@@ -141,6 +151,7 @@ impl PdfPageTranslator {
             destinations: DestinationTable::new(),
             document: DocumentRecord::default(),
             fonts: BTreeMap::new(),
+            used_bytes: 0,
         }
     }
 
@@ -178,7 +189,10 @@ impl PdfPageTranslator {
         }
         self.load_fonts(info.fonts, to);
 
-        let missing = || TexBridgeError::Protocol("the PDF file has no finished page".to_owned());
+        let missing = || {
+            let message = "pdfTeX wrote no page, as with \\pdfdraftmode=1";
+            TexBridgeError::Protocol(message.to_owned())
+        };
         let number = info.page.ok_or_else(missing)?;
         let page = self.dictionary(number).ok_or_else(missing)?;
         let media_box = find_entry(&page, "MediaBox").and_then(parse_box);
@@ -193,6 +207,7 @@ impl PdfPageTranslator {
             media_box.top - media_box.bottom,
         )?;
         self.gfx.begin_page(self.page_count, size);
+        self.used_bytes = 0;
         let own: Entries = page
             .iter()
             .filter(|(key, _)| key != "MediaBox")
@@ -436,6 +451,7 @@ impl PdfPageTranslator {
             size: 0.0,
             line: IDENTITY,
             pen: 0.0,
+            is_hidden: false,
         };
         let mut saved_text = Vec::new();
         let mut operands: Vec<Token<'_>> = Vec::new();
@@ -463,9 +479,16 @@ impl PdfPageTranslator {
                         Token::Name(name) => Some(name.as_str()),
                         _ => None,
                     });
-                    text.font = name.and_then(font_number).and_then(|number| {
-                        self.fonts.get(&number).and_then(|(_, font)| font.clone())
-                    });
+                    let font = name
+                        .and_then(font_number)
+                        .and_then(|number| self.fonts.get(&number));
+                    if font.is_none() {
+                        let name = name.unwrap_or_default();
+                        self.gfx.warn_once(format!(
+                            "font /{name} is not one of TeX's; its text is missing"
+                        ));
+                    }
+                    text.font = font.and_then(|(_, font)| font.clone());
                     text.size = numbers.last().copied().unwrap_or(0.0);
                 }
                 b"Td" => {
@@ -491,8 +514,24 @@ impl PdfPageTranslator {
                     self.gfx.warn("ignored an inline image".to_owned());
                     lexer.skip_inline_image();
                 }
-                // Text that is stroked or invisible, letter and word spacing and the like.
-                [b'T', ..] | b"'" | b"\"" => {
+                b"Tr" => {
+                    let mode = numbers.last().copied().unwrap_or(0.0);
+                    text.is_hidden = mode == 3.0 || mode == 7.0;
+                    if mode != 0.0 {
+                        let result = if text.is_hidden {
+                            "left out invisible text"
+                        } else {
+                            "drew stroked text as filled text"
+                        };
+                        self.gfx.warn_once(result.to_owned());
+                    }
+                }
+                b"'" | b"\"" => {
+                    self.gfx
+                        .warn_once("left out text that begins a new line".to_owned());
+                }
+                // Letter and word spacing and the like.
+                [b'T', ..] => {
                     if numbers.iter().any(|value| *value != 0.0) {
                         let name = String::from_utf8_lossy(operator).into_owned();
                         self.gfx
@@ -554,6 +593,7 @@ impl PdfPageTranslator {
             self.gfx.user_origin()
         };
 
+        let is_hidden = text.is_hidden;
         let mut run = Word::new(text.pen);
         for operand in operands {
             match operand {
@@ -566,7 +606,9 @@ impl PdfPageTranslator {
                         _ => {
                             let next = Word::new(text.pen);
                             let done = std::mem::replace(&mut run, next);
-                            self.push_word(done, font_id, base, size)?;
+                            if !is_hidden {
+                                self.push_word(done, font_id, base, size)?;
+                            }
                         }
                     }
                 }
@@ -592,7 +634,9 @@ impl PdfPageTranslator {
                 _ => {}
             }
         }
-        self.push_word(run, font_id, base, size)?;
+        if !is_hidden {
+            self.push_word(run, font_id, base, size)?;
+        }
         if !is_upright {
             self.run("Q", &[], to)?;
         }
@@ -608,6 +652,10 @@ impl PdfPageTranslator {
     ) -> Result<(), TexBridgeError> {
         if word.glyphs.is_empty() {
             return Ok(());
+        }
+        if self.gfx.has_mask() {
+            self.gfx
+                .warn_once("drew text without its soft mask".to_owned());
         }
         let origin = Point {
             x: canon(base.x + word.start),
@@ -654,6 +702,12 @@ impl PdfPageTranslator {
             self.gfx.warn(format!("ignored the unknown object /{name}"));
             return Ok(());
         };
+        if self.used_bytes > MAX_OBJECT_BYTES {
+            self.gfx
+                .warn_once("a page uses too many forms; the rest is missing".to_owned());
+            return Ok(());
+        }
+        self.used_bytes += data.len().saturating_add(OBJECT_COST);
         let numbers = |key| {
             find_entry(&dictionary, key).map(|value| parse_numbers(value.trim_matches(['[', ']'])))
         };
@@ -723,7 +777,7 @@ impl PdfPageTranslator {
             return self.run("Q", &[], to);
         }
         // pdfTeX writes its own fonts at the end of the document, so the picture lacks them.
-        if name.starts_with("Fm") && has_operator(&data, b"Tf") {
+        if name.starts_with("Fm") && self.gfx.objects.misses_fonts(&reference, has_text) {
             self.gfx.warn(format!(
                 "text in form /{name} is not drawn, only its graphics"
             ));
@@ -748,7 +802,30 @@ impl PdfPageTranslator {
         target: FormBox,
         to: &mut Surroundings<'_>,
     ) -> Result<(), TexBridgeError> {
-        let picture = self.gfx.objects.picture(content, resources, area);
+        let mut content = content.to_owned();
+        let mut resources = resources.clone();
+        if self.gfx.has_mask() {
+            let Some((operators, entry)) = self.gfx.mask_operators() else {
+                self.gfx
+                    .warn("dropped a picture with an invalid soft mask".to_owned());
+                return Ok(());
+            };
+            if self.gfx.objects.misses_fonts(&entry.1, has_text) {
+                self.gfx.warn_once(
+                    "text in a soft mask is missing, and with it what it would show".to_owned(),
+                );
+            }
+            let x = (area.right - area.left) / (target.right - target.left);
+            let y = (area.top - area.bottom) / (target.top - target.bottom);
+            content = format!(
+                "{x} 0 0 {y} 0 0 cm {operators}{} 0 0 {} 0 0 cm {content}",
+                x.recip(),
+                y.recip()
+            );
+            resources.retain(|(category, _)| category != "ExtGState");
+            resources.push(entry);
+        }
+        let picture = self.gfx.objects.picture(&content, &resources, area);
         let mut pictures = Pictures {
             resources: to.resources,
             resolver: Some(to.resolver),
@@ -937,12 +1014,12 @@ struct RawObject<'a> {
     data: Option<&'a [u8]>,
 }
 
-/// Name of object `number` among [`crate::pdf_objects::PdfObjects`].
 /// Whether an object is the target of links. Actions also have a `/D`, and bookmarks need them later.
 fn is_destination(entries: &Entries) -> bool {
     find_entry(entries, "D").is_some() && find_entry(entries, "S").is_none()
 }
 
+/// Name of object `number` among [`crate::pdf_objects::PdfObjects`].
 fn object_name(number: u32) -> String {
     format!("o{number}")
 }
@@ -1147,6 +1224,10 @@ impl<'a> Lexer<'a> {
 fn has_operator(content: &[u8], wanted: &[u8]) -> bool {
     let mut lexer = Lexer { source: content };
     std::iter::from_fn(|| lexer.next()).any(|token| token == Token::Operator(wanted))
+}
+
+fn has_text(content: &[u8]) -> bool {
+    has_operator(content, b"Tf")
 }
 
 fn to_operands(tokens: &[Token<'_>]) -> Vec<Operand> {

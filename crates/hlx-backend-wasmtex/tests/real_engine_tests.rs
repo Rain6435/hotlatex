@@ -347,6 +347,21 @@ fn opentype_fonts_get_xelatex() {
 
 #[test]
 #[ignore = "needs HLX_TEX_DIR"]
+fn documents_can_stop_to_need_xelatex() {
+    let mut document = Document::text(
+        "\\documentclass{article}\n\\input{pre}\n\\begin{document}\nGo on.\n\\end{document}\n",
+    );
+    document.mount("pre.tex", "\\usepackage{fontspec}\n");
+    assert_eq!(errors(&document.converge()), [""; 0]);
+    // Edits elsewhere do not try pdfTeX again.
+    document.replace("main.tex", "Go on.", "Go on and on.");
+    document.assert_like_new("with fontspec");
+    document.replace("pre.tex", "\\usepackage{fontspec}", "\\relax");
+    document.assert_like_new("without fontspec");
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
 fn untrusted_documents_are_contained() {
     let document = |body: &str| {
         let source = format!(
