@@ -4,10 +4,12 @@ import { convertedName } from './projectFiles.ts';
 /**
  * Macros of TeX for one engine: LaTeX or plain TeX for pdfTeX, or LaTeX for LuaHBTeX or XeTeX.
  * `pdflatex` is XeTeX with 8-bit fonts, which only looks like pdfLaTeX. It is for documents that
- * pdfTeX cannot typeset, and for servers without pdfTeX.
+ * pdfTeX cannot typeset, and for servers without pdfTeX. `pdftex-latex` is for documents that go
+ * through dvips, and gives pages in DVI.
  */
 export type TexFormat =
   | 'pdftex-pdflatex'
+  | 'pdftex-latex'
   | 'pdftex-plain'
   | 'luahbtex-lualatex'
   | 'pdflatex'
@@ -120,7 +122,11 @@ const XELATEX_PACKAGES = new Set([
 /** The format for a LaTeX preamble. What shows neither XeLaTeX nor LuaLaTeX is for pdfLaTeX. */
 function latexFormatOf(preamble: string): TexFormat {
   // Editors read this as well.
-  const program = /^%\s*!\s*TEX\s+(?:TS-)?program\s*=\s*(xe|lua)(?:hb)?(?:la)?tex/im.exec(preamble);
+  const program =
+    /^%\s*!\s*TEX\s+(?:TS-)?program\s*=\s*(?:(xe|lua)(?:hb)?(?:la)?tex|(latex|dvips)\b)/im.exec(preamble);
+  if (program?.[2]) {
+    return 'pdftex-latex';
+  }
   if (program) {
     return program[1]!.toLowerCase() === 'xe' ? 'xelatex' : 'luahbtex-lualatex';
   }
@@ -141,8 +147,20 @@ function latexFormatOf(preamble: string): TexFormat {
     packages.some((name) => XELATEX_PACKAGES.has(name)) ||
     code.includes('\\setmainfont') ||
     documentClass.startsWith('ctex');
-  return hasXelatex ? 'xelatex' : 'pdftex-pdflatex';
+  if (hasXelatex) {
+    return 'xelatex';
+  }
+  const output = PDF_OUTPUT.exec(preamble.slice(0, PDF_OUTPUT_RANGE));
+  return output?.[1] === '0' ? 'pdftex-latex' : 'pdftex-pdflatex';
 }
+
+/**
+ * Where arXiv wants to know whether a document is for pdfTeX; not a question such as
+ * `\ifnum\pdfoutput=1`.
+ */
+export const PDF_OUTPUT = /(?<!\\ifnum\s*)\\pdfoutput\s*=?\s*([01])/;
+/** Characters in which that is looked for; arXiv wants it in the first lines. */
+export const PDF_OUTPUT_RANGE = 4096;
 
 function withoutComment(line: string): string {
   return line.replace(/^((?:[^\\%]|\\.)*)%.*$/s, '$1');
@@ -186,6 +204,19 @@ export function asksForLualatex(log: string): boolean {
 
 const LONGEST_ERROR = 1000;
 
+/** Packages and classes whose pictures are PostScript, which pdfTeX leaves out. */
+const DVIPS_FILES =
+  /\([^\s()]*\/(?:auto-pst-pdf|axodraw|axodraw4j|feynarts|psfrag|pst-pdf|pstcol|pstricks)\.sty|\([^\s()]*\/(?:powerdot|prosper)\.cls|\([^\s()]*\/pstricks\.tex/;
+
+/**
+ * Whether the document needs another engine only for the links of hyperref's `hypertex` driver,
+ * which dvips leaves out.
+ */
+export function asksForHypertex(log: string): boolean {
+  const joined = log.replaceAll('\n', '');
+  return joined.includes("Wrong DVI mode driver option `hypertex'") && !DVIPS_FILES.test(joined);
+}
+
 /**
  * Whether a run of pdfTeX looked for figures that only `dvips` draws, and pdfTeX does not, or told
  * LaTeX that another program follows it. `reads` is what the run read of the project `files`.
@@ -195,9 +226,12 @@ export function isForDvips(
   reads: ReadonlyMap<string, ReadRecord>,
   files: WorkFiles,
 ): boolean {
+  // TeX breaks its lines anywhere.
+  const joined = log.replaceAll('\n', '');
   if (
-    log.includes('hyperref Error: Wrong DVI mode driver option') ||
-    log.includes('LaTeX Error: Backend request inconsistent with engine')
+    joined.includes('hyperref Error: Wrong DVI mode driver option') ||
+    joined.includes('LaTeX Error: Backend request inconsistent with engine') ||
+    DVIPS_FILES.test(joined)
   ) {
     return true;
   }
@@ -220,6 +254,34 @@ export function isForDvips(
       leavesOutSpecials &&
       isSource(path) &&
       /\{(PS|ps)file=/.test(new TextDecoder('latin1').decode(contents))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Whether the log of LaTeX for dvips says that it found figures which only pdfLaTeX takes. */
+export function rejectsFigures(log: string): boolean {
+  return (
+    log.includes('LaTeX Error: Cannot determine size of graphic') ||
+    log.includes('LaTeX Error: Unknown graphics extension')
+  );
+}
+
+/** Whether a run wanted figures that the project has for pdfTeX only. */
+export function hasFiguresForPdf(
+  reads: ReadonlyMap<string, ReadRecord>,
+  files: WorkFiles,
+): boolean {
+  for (const [path, { contents }] of reads) {
+    // LaTeX for dvips tries `.eps` last.
+    const [, stem] = (contents ? /^(.*)\.(?:pdf|png|jpe?g)$/ : /^(.*)\.eps$/).exec(path) ?? [];
+    const has = (extension: string) => files.has(`${stem}.${extension}`);
+    if (
+      stem !== undefined &&
+      ['pdf', 'png', 'jpg', 'jpeg'].some(has) &&
+      !['eps', 'ps'].some(has)
     ) {
       return true;
     }

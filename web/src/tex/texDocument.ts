@@ -5,10 +5,15 @@ import type { TexInstallation } from './loadTex.ts';
 import type { ConvertedFigure } from './projectFiles.ts';
 import {
   asksForLualatex,
+  asksForHypertex,
   asksForXelatex,
   BEGIN_DOCUMENT,
+  hasFiguresForPdf,
   isForDvips,
+  PDF_OUTPUT,
+  PDF_OUTPUT_RANGE,
   preambleOf,
+  rejectsFigures,
   setupLines,
   texFormatOf,
   type TexFormat,
@@ -47,6 +52,7 @@ const STAND_INS: Partial<Record<TexFormat, TexFormat>> = {
   // LaTeX then says what is wrong.
   'pdftex-plain': 'pdftex-pdflatex',
   'pdftex-pdflatex': 'pdflatex',
+  'pdftex-latex': 'pdftex-pdflatex',
   // This can do most of what documents want from LuaLaTeX.
   'luahbtex-lualatex': 'xelatex',
 };
@@ -92,6 +98,11 @@ export class TexDocument {
 
   get format(): TexFormat {
     return this.#format;
+  }
+
+  /** A file that TeX wrote, such as a figure in the source, by its path in the project. */
+  outputFile(path: string): Uint8Array | null {
+    return this.#session?.outputFile(path) ?? null;
   }
 
   /** Typesets until there is something to show. */
@@ -218,8 +229,15 @@ export class TexDocument {
     if (this.#format !== 'xelatex' && asksForXelatex(log)) {
       return 'xelatex';
     }
-    const isDvips = this.#format === 'pdftex-pdflatex' && isForDvips(log, reads, files);
-    return isDvips ? 'pdflatex' : null;
+    // XeTeX draws figures for both.
+    const isForBoth = hasFiguresForPdf(reads, files);
+    if (this.#format === 'pdftex-latex') {
+      return isForBoth || rejectsFigures(log) ? 'pdflatex' : null;
+    }
+    if (this.#format !== 'pdftex-pdflatex' || !isForDvips(log, reads, files)) {
+      return null;
+    }
+    return isForBoth || asksForHypertex(log) || this.#missing.has('pdftex-latex') ? 'pdflatex' : 'pdftex-latex';
   }
 
   /** Remembers the results, as each run asks for all figures again. */
@@ -324,13 +342,20 @@ export function readTexFile(
   { tree }: TexInstallation,
   assets: VirtualAsset[],
   path: string,
+  document: Pick<TexDocument, 'outputFile'> | null = null,
 ): Uint8Array | null {
   if (`/${path}`.startsWith(`${TREE_ROOT}/`)) {
     return tree.read(`/${path}`);
   }
   if (`/${path}`.startsWith(`${WORK}/`)) {
     const name = path.slice(WORK.length);
-    return assets.find((asset) => asset.path === name)?.bytes ?? null;
+    const asset = assets.find((asset) => asset.path === name);
+    return asset?.bytes ?? document?.outputFile(name) ?? null;
+  }
+  // Specials name files as the source does.
+  const output = document?.outputFile(path);
+  if (output) {
+    return output;
   }
   return path.includes('/') ? null : tree.readByName(path);
 }
@@ -341,13 +366,10 @@ export function readTexFile(
  */
 export function withoutPdfOutput(source: Uint8Array): Uint8Array {
   // One character per byte keeps the offsets.
-  const text = new TextDecoder('latin1').decode(source.subarray(0, PREAMBLE_START));
-  const match = /\\pdfoutput\s*=?\s*[01]/.exec(text);
+  const text = new TextDecoder('latin1').decode(source.subarray(0, PDF_OUTPUT_RANGE));
+  const match = PDF_OUTPUT.exec(text);
   return match ? source.slice().fill(0x20, match.index, match.index + match[0].length) : source;
 }
-
-/** Bytes in which `\pdfoutput` is looked for; arXiv wants it in the first lines. */
-const PREAMBLE_START = 4096;
 
 function splice(source: Uint8Array, { startByte, endByte, replacement }: Utf8EditDelta): Uint8Array {
   const inserted = new TextEncoder().encode(replacement);

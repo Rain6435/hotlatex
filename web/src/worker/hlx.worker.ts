@@ -275,7 +275,7 @@ async function handleRequest(req: WorkerRequest): Promise<void> {
         visiblePages = { first: 0, last: 0 };
         engine = new WasmHotLatexEngine(
           currentConfig,
-          tex && ((path: string) => readTexFile(tex, req.assets ?? [], path)),
+          tex && ((path: string) => readTexFile(tex, req.assets ?? [], path, texDocument)),
         );
 
         if (req.assets) {

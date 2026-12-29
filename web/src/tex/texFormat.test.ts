@@ -4,8 +4,11 @@ import type { ReadRecord } from './engineHost.ts';
 import {
   asksForLualatex,
   asksForXelatex,
+  hasFiguresForPdf,
   isForDvips,
   isPlain,
+  asksForHypertex,
+  rejectsFigures,
   setupLines,
   texFormatOf,
 } from './texFormat.ts';
@@ -47,10 +50,19 @@ describe('texFormatOf', () => {
     '% !TEX program = pdflatex\n',
     '\\verb|\\%| \\\\% \\usepackage{fontspec}',
     '\\usepackage{iftex}\\ifLuaTeX\\directlua{x()}\\fi',
+    '% !TEX program = latexmk\n',
+    '\\pdfoutput=1\n\\documentclass{article}',
   ])('takes %j for pdfLaTeX', (source) => {
     expect(texFormatOf(source)).toBe('pdftex-pdflatex');
   });
 });
+
+it.each(['% !TeX program = latex\n\\documentclass{article}', '\\pdfoutput=0\\documentclass{x}'])(
+  'finds a document for dvips in %j',
+  (source) => {
+    expect(texFormatOf(source)).toBe('pdftex-latex');
+  },
+);
 
 describe('asksForLualatex', () => {
   it.each([
@@ -124,11 +136,38 @@ describe('isForDvips', () => {
     expect(check(special, { 'main.tex': '\\special{psfile=a.eps}' })).toBe(true);
   });
 
+  it('finds packages that draw with PostScript', () => {
+    const tree = '(/texmf/tex/generic/pst';
+    expect(check(`${tree}ricks/pstricks.tex`, {})).toBe(true);
+    expect(check(`${tree}ricks/pstr\nicks.tex`, {})).toBe(true);
+    expect(check('(/texmf/tex/latex/powerdot/powerdot.cls', {})).toBe(true);
+    expect(check('File: /a/pstricks.tex', {})).toBe(false);
+    expect(check('(/texmf/tex/latex/x/my-psfrag.sty', {})).toBe(false);
+  });
+
   it('leaves other documents to pdfTeX', () => {
     expect(check('', { 'main.tex': '\\special{psfile=a.eps}', 'b.eps': null })).toBe(false);
     expect(check('', { 'a.eps': 'x', 'a-eps-converted-to.pdf': 'x' })).toBe(false);
     expect(check(special, { 'main.tex': 'x' })).toBe(false);
   });
+});
+
+it('notices figures that only pdfTeX takes', () => {
+  const check = (contents: string | null, name: string, files: string[]) => {
+    const read = { contents: contents === null ? null : bytes(contents), end: 0, closed: true };
+    const project = new Map(files.map((path) => [`/work/${path}`, bytes('')]));
+    return hasFiguresForPdf(new Map([[`/work/${name}`, read]]), project);
+  };
+  expect(check('x', 'a.pdf', ['a.pdf'])).toBe(true);
+  expect(check(null, 'a.eps', ['a.png'])).toBe(true);
+  expect(check('x', 'a.pdf', ['a.pdf', 'a.eps'])).toBe(false);
+  expect(check('x', 'a-eps-converted-to.pdf', ['a.eps'])).toBe(false);
+  expect(check(null, 'a.eps', [])).toBe(false);
+  expect(rejectsFigures('! LaTeX Error: Cannot determine size of graphic')).toBe(true);
+  expect(rejectsFigures('')).toBe(false);
+  const hypertex = "hyperref Error: Wrong DVI mode driver option `hypertex'";
+  expect(asksForHypertex(hypertex)).toBe(true);
+  expect(asksForHypertex(`${hypertex} (/a/pstricks.tex`)).toBe(false);
 });
 
 it('notices in the log that XeLaTeX is needed', () => {

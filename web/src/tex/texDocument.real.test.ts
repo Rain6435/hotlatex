@@ -274,9 +274,30 @@ describe.skipIf(site === '')('TexDocument', { timeout: 120_000 }, () => {
     }
   });
 
-  it('leaves documents for dvips to XeTeX until their setup changes', async () => {
+  it('typesets documents for dvips, also after edits', async () => {
+    const picture =
+      'One \\begin{pspicture}(4,2)\\psframe(0,0)(4,2)\\rput{30}(2,1){Turned}\\end{pspicture}';
+    let source = latex('\\usepackage{pstricks}', `${picture}\n\\newpage\nLast`);
+    const { document, receiver } = await typeset(source);
+    expect(document.format).toBe('pdftex-latex');
+    expect(receiver.log).toContain('Output written on main.dvi (2 pages');
+    for (const [old, replacement] of [
+      ['Turned', 'Changed'],
+      ['Last', 'The last'],
+    ] as const) {
+      const startByte = source.indexOf(old);
+      await document.edit([{ startByte, endByte: startByte + old.length, replacement }], 0);
+      await finish(document);
+      source = source.replace(old, replacement);
+      const fresh = await typeset(source);
+      expect(receiver.pages).toHaveLength(2);
+      expect(withoutDates(receiver.pages)).toEqual(withoutDates(fresh.receiver.pages));
+    }
+  });
+
+  it('leaves documents for dvips to XeTeX without a format for them', async () => {
     const source = latex('\\usepackage{epsfig}\n\\input{epsf}', 'Word\n\n\\epsffile{figure.eps}');
-    const { document, receiver } = await typeset(source, [ASSET]);
+    const { document, receiver } = await typeset(source, [ASSET], ['pdftex-latex']);
     expect(document.format).toBe('pdflatex');
     expect(receiver.pages).toHaveLength(1);
     const startByte = source.indexOf('Word');
