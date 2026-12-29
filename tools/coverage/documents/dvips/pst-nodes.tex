@@ -1,0 +1,14 @@
+\documentclass{article}
+\usepackage{pst-node,pst-tree}
+\begin{document}
+\rnode{A}{First} \hspace{3cm} \rnode{B}{second}\hspace{2cm}\circlenode{C}{C}
+\ncarc[nodesep=3pt]{->}{A}{B}\naput{label}
+\nccurve[angleA=-60,angleB=-120,linecolor=blue]{B}{C}\nbput[nrot=:U]{below}
+\vspace{2cm}
+
+\pstree[treemode=R]{\Toval{root}}{\TR{a}\pstree{\Tcircle{b}}{\TR{c}\TR{d}}}
+
+\[ \begin{psmatrix}[colsep=1.5cm,rowsep=1cm] X & Y \\ Z & W \end{psmatrix}
+\psset{arrows=->,nodesep=3pt}
+\ncline{1,1}{1,2}^{f}\ncline{1,1}{2,1}<{g}\ncline{1,2}{2,2}>{h}\ncline[linestyle=dashed]{2,1}{2,2}_{k} \]
+\end{document}

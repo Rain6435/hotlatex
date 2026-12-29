@@ -1,0 +1,15 @@
+% !TeX program = latex
+\documentclass{article}
+\special{!/helper{1 0 0 setrgbcolor}def}
+\begin{document}
+A\special{"newpath 0 0 moveto 50 0 rlineto 0 20 rlineto closepath helper fill}\hspace{60pt}B
+\special{ps: gsave 0 0 1 setrgbcolor}blue by PostScript\special{ps: grestore} black.
+
+\special{ps: gsave currentpoint currentpoint translate 1 0.5 scale neg exch neg exch translate}flat text%
+\special{ps: grestore} again.
+
+\special{em:linewidth 1pt}
+\unitlength1cm
+\begin{picture}(5,2)\put(0,0){\line(2,1){4}}\put(3,1){\circle{1}}\end{picture}
+\special{ps:: currentdict pop}
+\end{document}

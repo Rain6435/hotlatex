@@ -1,0 +1,11 @@
+% !TeX program = latex
+\documentclass{article}
+\usepackage[colorlinks,linkcolor=red]{hyperref}
+\begin{document}
+\section{One}\label{one}
+See section~\ref{two} and \url{https://example.org/a_long_address/with/parts/that/goes/on/until/the/end/of/a/line/and/more}.
+\newpage
+\section{Two}\label{two}
+Back to \ref{one} and \cite{a}.
+\begin{thebibliography}{1}\bibitem{a} A paper.\end{thebibliography}
+\end{document}

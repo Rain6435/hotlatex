@@ -1,0 +1,25 @@
+\documentclass{article}
+\usepackage{pstricks,graphicx}
+\begin{document}
+Text before a picture.
+
+\begin{pspicture}(0,0)(8,5)
+  \psgrid[subgriddiv=1,griddots=10,gridlabels=7pt]
+  \psframe[fillstyle=solid,fillcolor=yellow,linecolor=red,linewidth=2pt](0.5,0.5)(3,2)
+  \pscircle[linestyle=dashed](5,2.5){1.5}
+  \psline{->}(0,0)(8,5)
+  \pscurve[showpoints=true,linecolor=blue](0,3)(2,4)(4,3)(6,4.5)
+  \pspolygon*[linecolor=green](6.5,0.5)(7.5,0.5)(7,1.5)
+  \rput(1.75,1.25){inside}
+  \rput{45}(5,2.5){turned \textbf{text}}
+  \uput[ur](5,2.5){$x^2+y^2$}
+  \psarc[linewidth=1.5pt]{<->}(2,3){1}{20}{160}
+  \psellipse[fillstyle=hlines,hatchangle=30](6.5,3.5)(1,0.5)
+  \psbezier[linestyle=dotted](0,4)(2,1)(4,5)(8,2)
+\end{pspicture}
+
+Text with \psframebox{a frame}, \psovalbox[linecolor=red]{an oval},
+\pscirclebox{c}, \psshadowbox{a shadow} and \rotateleft{L}\scalebox{2}[1]{wide}.
+
+{\red red}, {\color{blue} blue}, \psdiabox{diamond}.
+\end{document}

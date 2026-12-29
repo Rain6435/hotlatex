@@ -1,0 +1,20 @@
+\documentclass{article}
+\usepackage{pst-plot,pst-grad,pst-3d}
+\begin{document}
+\begin{pspicture}(-0.5,-1.5)(7,2)
+  \psaxes{->}(0,0)(0,-1.2)(6.6,1.5)
+  \psplot[linecolor=red,plotpoints=200]{0}{6.28}{x 57.29578 mul sin}
+  \psplot[linestyle=dashed]{0}{6}{x 6 div 2 exp}
+  \listplot[showpoints=true,plotstyle=line]{0 0 1 1 2 -1 3 0.5}
+\end{pspicture}
+
+\psframe[fillstyle=gradient,gradbegin=blue,gradend=white,gradmidpoint=1](0,-1)(4,0)
+\vspace{2cm}
+
+\begin{pspicture}(4,2)
+\psclip{\pscircle(1,1){0.8}}
+  \rput(1,1){\parbox{3cm}{A long text that is cut off by the circle around it, on all of its sides.}}
+\endpsclip
+\rput(3,1){\pstilt{60}{tilted}}
+\end{pspicture}
+\end{document}

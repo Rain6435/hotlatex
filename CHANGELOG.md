@@ -8,6 +8,7 @@
 - Uses the same engines as the command line: real pdfTeX for pdfLaTeX documents, plain TeX and AMS-TeX, and XeTeX for the others. EPS and PostScript figures are drawn. A page without [pdfTeX's files](tools/pdftex-wasm/README.md) uses XeTeX for all LaTeX documents.
 - Makes indexes, glossaries and lists of symbols, as on the command line.
 - Typesets LuaLaTeX documents with real LuaHBTeX, which is downloaded for the documents that need it.
+- Typesets documents for `latex` and dvips, with pictures of PSTricks, as on the command line.
 - Makes the bibliographies of `biblatex` with Biber, which is downloaded for the documents that need it.
 - Can be put online as a public demo on a free host; see [`web/demo`](web/demo/README.md).
 - Shows one pane at a time on phones, with a switch between the source and the PDF.
@@ -35,7 +36,7 @@
 - Accepts the options `dvips`, `ps2pdf` and `dvipdfm` of `hyperref` with `--backend wasmtex`.
 - Reads only files in the folder of the main file with `--backend wasmtex`, also when a link leads elsewhere.
 - Contains the crate `option-ext` under the MPL 2.0, for the cache of the full LaTeX engine. All other crates have permissive licenses.
-- Documents written for `latex` with dvips, which pdfLaTeX cannot typeset because of their `.ps` figures, use XeTeX with `--backend wasmtex`.
+- Typesets documents for `latex` and dvips with `--backend wasmtex`, once pdfTeX's [new format](tools/pdftex-wasm/README.md) is in the TeX directory. PostScript in the document is drawn, with text that can be searched: PSTricks, `psfrag`, `axodraw`, `powerdot`, `eepic` and others. A document gets `latex` if it loads such a package, uses figures or options that only dvips takes, or has a comment like `% !TeX program = latex`. If it also has PNG, JPEG or PDF figures, XeTeX typesets it without PostScript drawings.
 - Accepts source files that are not UTF-8, such as Latin-1. Files on disk are never changed. With `--backend wasmtex`, TeX reads the bytes as they are and `inputenc` decodes them, as in pdfLaTeX. The other backends get a copy in UTF-8: `hlx` takes the encoding from `inputenc`, or else guesses Windows-1252, and says which one it used.
 - Documents for LaTeX 2.09 (`\documentstyle`) no longer fail because of the banner that LaTeX prints for them (TeX backend and `--backend wasmtex`).
 - `hlx watch` notices edits that were made while the document compiled for the first time.
@@ -60,11 +61,12 @@
 
 ### TeX backend
 
+- Draws the background colour of pages, as from `\pagecolor`.
 - Draws gradients, patterns, soft masks and transparency.
 - Draws transparency groups of TikZ as one picture, so that shapes that overlap in them are no longer darker there, and supports all blend modes, such as `blend mode=multiply`.
 - Draws what follows a gradient in a transparency group, and graphics states and patterns in one, which XeTeX documents lost.
 - Draws smooth `pgfplots` surfaces (`shader=interp`), which were missing.
-- Warns once when a document uses something that is not written yet, such as form fields, comments, page background colours, page rotation or PostScript code. These were left out without a word.
+- Warns once when a document uses something that is not written yet, such as form fields, comments, page rotation or PostScript code. These were left out without a word.
 - Writes the PDF bookmarks, title, author, subject, keywords, page labels and named destinations that `hyperref` and `bookmark` set, in the live PDF and in exports. An edit adds to the live PDF only what it changes of them.
 - Reports these and its other warnings in the web page too, where they were never shown.
 - Keeps the frames that `hyperref` draws around links, with their width, colour and dashes. They are not printed.
@@ -78,7 +80,8 @@ Full LaTeX on the command line (`--backend wasmtex`):
 - The TeX files, about 1 GB, are not part of the release and are not downloaded on their own.
 - It is tested on Linux only.
 - An edit that moves all later pages takes longer to settle than in the browser: about 240 ms in an 83-page book, although the edited page is ready after about 11 ms.
-- Xindy, `minted` and pictures of PSTricks don't work.
+- Xindy and `minted` don't work.
+- Documents for `latex` and dvips have no transparency, as with the default settings of `ps2pdf`. The `landscape` special doesn't turn the page. PostScript drawings are missing in documents that use another engine, with a warning.
 - In LuaLaTeX documents, fonts that Lua code makes up glyph by glyph are missing, with a warning. Glyphs of vertical Japanese text are not turned, with a warning.
 - `\today` prints 1 January 2024 unless `SOURCE_DATE_EPOCH` is set, so that results don't depend on the day.
 - A document with errors gives no PDF.

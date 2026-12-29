@@ -70,6 +70,20 @@ Arabic, Hebrew, Devanagari, `ctex`, `luatexja`, emoji, `luamplib`, `pgfplots`, `
 text has a stray character. They were written for this test, so they say little about how many real documents work.
 None of the 200 arXiv papers runs Lua code, so they do not test it.
 
+### latex and dvips
+
+With the format for dvips ([T34](tasks/T34-latex-dvips.md)), the 18 documents in `documents/dvips` look the same as with TeX
+Live's `latex`, `dvips` and `ps2pdf`, on the command line and in Chromium, measured on 2026-12-29. At most 0.8% of the pixels of
+a page differ clearly at 72 dpi, all of them at the edges of shapes and letters, because dvips rounds places to 600 dpi and
+`hlx` does not. They cover PSTricks with nodes, plots, trees and text along paths, `psfrag`, `eepic`,
+raw specials, figures, colours, fonts, `beamer`, `powerdot` and `hyperref`. They were written for this test, so they say
+little about how many real documents work.
+
+`ps2pdf` ignores transparency unless it is told otherwise, and `hlx` does the same. Shadows of `beamer` blocks are black in both.
+
+Among the 200 arXiv papers, 130 still pass. 0903.2161 passes now. cond-mat/0205202 no longer does: 0.21% of
+the pixels of a page differ where 0.20% are allowed, and 0.20% did before. The page looks the same.
+
 ## Why arXiv papers fail with full LaTeX
 
 | Paper | Reason |
@@ -113,7 +127,8 @@ None of the 200 arXiv papers runs Lua code, so they do not test it.
 | Bookmarks that open other files or run actions | shown, but do nothing |
 | `\attachfile` | missing |
 | Fonts that Lua code makes up glyph by glyph (LuaLaTeX) | missing |
-| `\special{ps:...}` | missing |
+| `\special{ps:...}` with an engine other than `latex` | missing |
+| `\special{landscape}` | the page is not turned |
 | `glossaries` with the option `xindy`, or with `bib2gls` | the lists are missing, unless the project contains the finished files |
 | `splitidx` without its option `split`, `imakeidx` with `splitindex` | the same |
 | `imakeidx` with the option `xindy` | the index is sorted by MakeIndex instead |
@@ -123,7 +138,7 @@ The documents above were not run again since these warnings were added.
 
 ### Full LaTeX, with an error
 
-- **Not drawn:** pictures of PSTricks, which are PostScript code.
+- **Without the format for dvips:** pictures of PSTricks, which are PostScript code.
 - **Without LuaHBTeX's files:** `luacode`, Arabic with `babel`, and all else that needs LuaLaTeX.
 - **Not XeTeX:** pdfTeX primitives and letterspacing with `microtype`, which work with pdfTeX.
 - **Missing tools:** xindy, bib2gls, `minted`, TikZ externalization.

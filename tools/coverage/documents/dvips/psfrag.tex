@@ -1,0 +1,24 @@
+\begin{filecontents*}[overwrite]{psfrag-plot.eps}
+%!PS-Adobe-3.0 EPSF-3.0
+%%BoundingBox: 0 0 200 100
+%%EndComments
+/Helvetica findfont 12 scalefont setfont
+newpath 20 20 moveto 180 20 lineto stroke
+20 20 moveto 20 90 lineto stroke
+100 5 moveto (xlabel) show
+gsave 12 50 moveto 90 rotate (ylabel) show grestore
+60 60 moveto (stays) show
+120 70 moveto (f) show
+showpage
+%%EOF
+\end{filecontents*}
+\documentclass{article}
+\usepackage{graphicx,psfrag}
+\begin{document}
+\psfrag{xlabel}[t][t]{$\displaystyle x=\int_0^1 t\,dt$}
+\psfrag{ylabel}[b][b]{The $y$ axis}
+\psfrag{f}[Bl][Bl][1.5]{$f(x)$}
+A figure: \includegraphics[width=10cm]{psfrag-plot.eps}
+
+And small: \includegraphics[width=5cm,angle=10]{psfrag-plot.eps}
+\end{document}
