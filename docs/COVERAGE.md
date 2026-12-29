@@ -29,6 +29,13 @@ The built-in backend never passes on papers because it sets even plain paragraph
 other margins, no paragraph indent, ragged lines and no hyphenation. In 23 of the 30 everyday
 documents it said nothing about the difference.
 
+### pdfTeX, not yet part of hotlatex
+
+Real pdfTeX in WebAssembly ([T26](tasks/T26-pdftex.md)) passes on 21 of the same 22 arXiv papers. This is
+measured on the PDF file that pdfTeX writes, in Node.js on 2026-12-28, and not on output of hotlatex, whose
+translation of the pages can still lose something. The run used the date of the references. The
+other documents of the table were not run. The paper that fails is math/9906005, which is AMS-TeX.
+
 ## Why arXiv papers fail with full LaTeX
 
 | Paper | Reason |
