@@ -1541,7 +1541,7 @@ fn canonicalize_zero(v: f64) -> f64 {
 
 /// Height above and depth below the baseline that a glyph may cover, in em. At least the height of
 /// ordinary text, so that every glyph on a line covers the same band.
-fn glyph_extent(face: Option<&OutlineFont>, glyph: u32) -> (f64, f64) {
+pub(crate) fn glyph_extent(face: Option<&OutlineFont>, glyph: u32) -> (f64, f64) {
     let (above, below) = TEXT_EXTENT;
     match face.and_then(|face| face.extent(glyph)) {
         Some((low, high)) => (above.max(f64::from(high)), below.max(-f64::from(low))),

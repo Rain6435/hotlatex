@@ -189,9 +189,9 @@ pub(crate) struct PageGraphics {
     warnings: Vec<XdvWarning>,
     /// Messages of [`Self::warn_once`] so far.
     reported: BTreeSet<String>,
-    objects: PdfObjects,
+    pub(crate) objects: PdfObjects,
     /// Resources of the page or form.
-    pdf_resources: Entries,
+    pub(crate) pdf_resources: Entries,
     form: Option<Box<OpenForm>>,
 }
 
@@ -331,6 +331,11 @@ impl PageGraphics {
         if self.reported.insert(message.clone()) {
             self.warn(message);
         }
+    }
+
+    /// Scene position of the origin of PDF coordinates, inside the innermost open group.
+    pub(crate) fn user_origin(&self) -> Point {
+        self.state.origin
     }
 
     pub(crate) fn fill_color(&self) -> Color {
@@ -1080,7 +1085,8 @@ impl PageGraphics {
         Ok(())
     }
 
-    fn execute(
+    /// Runs one operator; `shift` is where its coordinates start from the current origin.
+    pub(crate) fn execute(
         &mut self,
         op: &str,
         operands: &[Operand],
@@ -1437,7 +1443,7 @@ fn change_of_origin(transform: Transform2D, from: Point, to: Point) -> String {
 }
 
 /// Writes `color` as an operator for fills or strokes.
-fn color_operator(color: Color, is_stroke: bool) -> String {
+pub(crate) fn color_operator(color: Color, is_stroke: bool) -> String {
     let (operands, operator) = match color {
         Color::Gray(level) => (vec![level], "g"),
         Color::Cmyk { c, m, y, k } => (vec![c, m, y, k], "k"),

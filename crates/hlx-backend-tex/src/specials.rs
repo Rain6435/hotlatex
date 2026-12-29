@@ -449,7 +449,7 @@ fn read_string(text: &str) -> Option<String> {
     })
 }
 
-fn read_literal_string(body: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn read_literal_string(body: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let mut depth = 1usize;
     let mut iter = body.iter().copied().peekable();
@@ -491,7 +491,7 @@ fn read_literal_string(body: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
-fn read_hex_string(body: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn read_hex_string(body: &[u8]) -> Option<Vec<u8>> {
     let end = body.iter().position(|&b| b == b'>')?;
     let mut digits: Vec<u8> = body[..end]
         .iter()

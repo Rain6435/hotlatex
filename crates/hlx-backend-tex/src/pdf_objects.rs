@@ -20,7 +20,7 @@ pub(crate) type Entries = Vec<(String, String)>;
 
 /// Bytes that the objects of one picture may take, against definitions that refer to each other
 /// over and over.
-const MAX_PICTURE_BYTES: usize = 16 << 20;
+const MAX_PICTURE_BYTES: usize = 64 << 20;
 
 /// Box of a form in its own coordinates, with Y up.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -50,7 +50,7 @@ pub(crate) struct Form {
 enum Object {
     Entries(Entries),
     Value(String),
-    Stream { data: String, dictionary: String },
+    Stream { data: Arc<[u8]>, dictionary: String },
     Form(Arc<Form>),
 }
 
@@ -100,10 +100,56 @@ impl PdfObjects {
         self.objects.insert(
             name.to_owned(),
             Object::Stream {
-                data,
+                data: data.into_bytes().into(),
                 dictionary: write_entries(&dictionary),
             },
         );
+    }
+
+    /// Defines `name` with a dictionary and, for streams, the data as it is in the file.
+    pub(crate) fn define_object(
+        &mut self,
+        name: String,
+        dictionary: &str,
+        data: Option<Arc<[u8]>>,
+    ) {
+        let object = match (data, parse_entries(dictionary)) {
+            (Some(data), entries) => {
+                let mut dictionary = entries.unwrap_or_default();
+                // `stream` writes the length.
+                dictionary.retain(|(key, _)| key != "Length");
+                Object::Stream {
+                    data,
+                    dictionary: write_entries(&dictionary),
+                }
+            }
+            (None, Some(entries)) => Object::Entries(entries),
+            (None, None) => Object::Value(dictionary.to_owned()),
+        };
+        self.objects.insert(name, object);
+    }
+
+    /// Text of the object `name`, if it is no dictionary or stream.
+    pub(crate) fn value(&self, name: &str) -> Option<String> {
+        match self.objects.get(name)? {
+            Object::Value(value) => Some(value.clone()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn remove(&mut self, name: &str) {
+        self.objects.remove(name);
+    }
+
+    /// Dictionary and data of the stream `name`.
+    pub(crate) fn stream(&self, name: &str) -> Option<(Entries, Arc<[u8]>)> {
+        match self.objects.get(name)? {
+            Object::Stream { data, dictionary } => Some((
+                parse_entries(&format!("<<{dictionary}>>"))?,
+                Arc::clone(data),
+            )),
+            _ => None,
+        }
     }
 
     pub(crate) fn define_form(&mut self, name: String, form: Form) {
@@ -166,16 +212,17 @@ impl PdfObjects {
             number(-bounds.bottom)
         );
         let mut bodies = vec![
-            "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
-            "<</Type/Pages/Kids[3 0 R]/Count 1>>".to_owned(),
+            b"<</Type/Catalog/Pages 2 0 R>>".to_vec(),
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>".to_vec(),
             format!(
                 "<</Type/Page/Parent 2 0 R/MediaBox[0 0 {} {}]/Contents 4 0 R/Resources<<{page_resources}>>>>",
                 number(size.width),
                 number(size.height)
-            ),
-            stream("", &content),
+            )
+            .into_bytes(),
+            stream("", content.as_bytes()),
         ];
-        let mut length = bodies.iter().map(String::len).sum::<usize>();
+        let mut length = bodies.iter().map(Vec::len).sum::<usize>();
         let mut next = 0;
         while let Some(name) = writer.queue.get(next).cloned() {
             let body = writer.body(&name);
@@ -230,11 +277,13 @@ impl PictureWriter<'_> {
         linked
     }
 
-    fn body(&mut self, name: &str) -> String {
+    fn body(&mut self, name: &str) -> Vec<u8> {
         let objects = self.objects;
         match objects.objects.get(name) {
-            Some(Object::Entries(entries)) => format!("<<{}>>", self.link(&write_entries(entries))),
-            Some(Object::Value(value)) => self.link(value),
+            Some(Object::Entries(entries)) => {
+                format!("<<{}>>", self.link(&write_entries(entries))).into_bytes()
+            }
+            Some(Object::Value(value)) => self.link(value).into_bytes(),
             Some(Object::Stream { data, dictionary }) => stream(&self.link(dictionary), data),
             Some(Object::Form(form)) => {
                 let FormBox {
@@ -252,9 +301,9 @@ impl PictureWriter<'_> {
                     self.link(&write_entries(&form.resources)),
                     self.link(&form.attributes)
                 );
-                stream(&dictionary, &form.content)
+                stream(&dictionary, form.content.as_bytes())
             }
-            None => "null".to_owned(),
+            None => b"null".to_vec(),
         }
     }
 }
@@ -385,7 +434,7 @@ fn value_end(source: &str) -> usize {
 }
 
 /// Length of the literal string at the start of `bytes`, with its parentheses.
-fn string_length(bytes: &[u8]) -> usize {
+pub(crate) fn string_length(bytes: &[u8]) -> usize {
     let mut depth = 0usize;
     let mut pos = 0;
     while let Some(&byte) = bytes.get(pos) {
@@ -423,7 +472,7 @@ fn inline_stream(value: &str) -> Option<Object> {
     // `stream` writes the length of the data as it is here.
     dictionary.retain(|(key, _)| key != "Length");
     Some(Object::Stream {
-        data: data.to_owned(),
+        data: data.as_bytes().into(),
         dictionary: write_entries(&dictionary),
     })
 }
@@ -453,30 +502,33 @@ fn split_string(source: &str) -> Option<(String, &str)> {
     Some((text, source.get(length..)?.trim()))
 }
 
-fn stream(dictionary: &str, data: &str) -> String {
-    format!(
-        "<<{dictionary}/Length {}>>stream\n{data}\nendstream",
-        data.len()
-    )
+fn stream(dictionary: &str, data: &[u8]) -> Vec<u8> {
+    let mut body = format!("<<{dictionary}/Length {}>>stream\n", data.len()).into_bytes();
+    body.extend_from_slice(data);
+    body.extend_from_slice(b"\nendstream");
+    body
 }
 
-fn write_file(bodies: &[String]) -> Vec<u8> {
-    let mut file = "%PDF-1.7\n".to_owned();
+fn write_file(bodies: &[Vec<u8>]) -> Vec<u8> {
+    let mut file = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::with_capacity(bodies.len());
     for (index, body) in bodies.iter().enumerate() {
         offsets.push(file.len());
-        file.push_str(&format!("{} 0 obj\n{body}\nendobj\n", index + 1));
+        file.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+        file.extend_from_slice(body);
+        file.extend_from_slice(b"\nendobj\n");
     }
     let table = file.len();
     let count = bodies.len() + 1;
-    file.push_str(&format!("xref\n0 {count}\n0000000000 65535 f \n"));
+    let mut end = format!("xref\n0 {count}\n0000000000 65535 f \n");
     for offset in offsets {
-        file.push_str(&format!("{offset:010} 00000 n \n"));
+        end.push_str(&format!("{offset:010} 00000 n \n"));
     }
-    file.push_str(&format!(
+    end.push_str(&format!(
         "trailer\n<</Size {count}/Root 1 0 R>>\nstartxref\n{table}\n%%EOF\n"
     ));
-    file.into_bytes()
+    file.extend_from_slice(end.as_bytes());
+    file
 }
 
 #[cfg(test)]

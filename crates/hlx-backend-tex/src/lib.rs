@@ -25,6 +25,7 @@ mod log_parser;
 pub mod media;
 mod pdf_literal;
 mod pdf_objects;
+mod pdf_page;
 pub mod protocol;
 pub mod retention;
 mod specials;

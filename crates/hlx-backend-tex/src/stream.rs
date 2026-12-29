@@ -19,16 +19,31 @@ use crate::backend::TexBridgeConfig;
 use crate::error::TexBridgeError;
 use crate::graphics::XdvWarning;
 use crate::log_parser::parse_tex_log;
+use crate::pdf_page::{PdfPageTranslator, Surroundings};
 use crate::specials::{DestinationTable, has_named_links, links_are_current, resolve_named_links};
 use crate::synctex::{SourceSpanStore, SyncTexStream, correlate_page_with_synctex};
 use crate::xdv::XdvTranslator;
 
 #[derive(Debug)]
 enum Event {
-    Page { xdv: Vec<u8>, synctex: Vec<u8> },
+    Page {
+        output: PageOutput,
+        synctex: Vec<u8>,
+    },
+    /// The rest of the PDF file.
+    End(Vec<u8>),
     Checkpoint,
     Rewind(usize),
-    Finished { log: String },
+    Finished {
+        log: String,
+    },
+}
+
+/// Form in which an engine hands out a page.
+#[derive(Debug)]
+enum PageOutput {
+    Xdv(Vec<u8>),
+    Pdf { bytes: Vec<u8>, info: String },
 }
 
 /// Output of a running TeX engine on its way to a [`StreamedTexBackend`]. Clones share one stream.
@@ -56,7 +71,7 @@ impl EventQueue {
                     return;
                 }
                 Event::Page { .. } => pages_before = pages_before.saturating_sub(1),
-                Event::Checkpoint | Event::Rewind(_) | Event::Finished { .. } => {}
+                Event::Checkpoint | Event::Rewind(_) | Event::End(_) | Event::Finished { .. } => {}
             }
         }
         // The checkpoint is older than everything in the queue.
@@ -74,8 +89,23 @@ impl TexPageStream {
 
     /// Adds the next page, as the bytes that the engine appended to its XDV and SyncTeX output.
     pub fn push_page(&self, xdv: Vec<u8>, synctex: Vec<u8>) {
+        self.push(PageOutput::Xdv(xdv), synctex);
+    }
+
+    /// Adds the next page of pdfTeX, as the bytes that it appended to its PDF and SyncTeX output, and
+    /// what `hlx_page_info` says about the page (see `tools/pdftex-wasm`).
+    pub fn push_pdf_page(&self, bytes: Vec<u8>, info: String, synctex: Vec<u8>) {
+        self.push(PageOutput::Pdf { bytes, info }, synctex);
+    }
+
+    /// Adds what pdfTeX wrote to its PDF file after the last page.
+    pub fn push_pdf_end(&self, bytes: Vec<u8>) {
+        self.queue().events.push_back(Event::End(bytes));
+    }
+
+    fn push(&self, output: PageOutput, synctex: Vec<u8>) {
         let mut queue = self.queue();
-        queue.events.push_back(Event::Page { xdv, synctex });
+        queue.events.push_back(Event::Page { output, synctex });
         queue.page_count += 1;
     }
 
@@ -106,7 +136,31 @@ impl TexPageStream {
 struct Readers {
     page_count: usize,
     xdv: XdvTranslator,
+    /// Used in place of `xdv` if the engine is pdfTeX.
+    pdf: PdfPageTranslator,
     synctex: SyncTexStream,
+}
+
+impl Readers {
+    fn uses_pdf(&self) -> bool {
+        self.pdf.page_count() > 0
+    }
+
+    fn destinations(&self) -> &DestinationTable {
+        if self.uses_pdf() {
+            self.pdf.destinations()
+        } else {
+            self.xdv.destinations()
+        }
+    }
+
+    fn warnings(&self) -> &[XdvWarning] {
+        if self.uses_pdf() {
+            self.pdf.warnings()
+        } else {
+            self.xdv.warnings()
+        }
+    }
 }
 
 /// Backend that compiles nothing itself and reports what arrived on a [`TexPageStream`].
@@ -195,7 +249,8 @@ impl StreamedTexBackend {
                 return Ok(());
             };
             match event {
-                Event::Page { xdv, synctex } => self.receive_page(&xdv, &synctex, vfs)?,
+                Event::Page { output, synctex } => self.receive_page(&output, &synctex, vfs)?,
+                Event::End(bytes) => self.readers.pdf.push_end(&bytes),
                 Event::Checkpoint => {
                     self.checkpoints
                         .retain(|saved| saved.page_count < self.pages.len());
@@ -215,16 +270,27 @@ impl StreamedTexBackend {
 
     fn receive_page(
         &mut self,
-        xdv: &[u8],
+        output: &PageOutput,
         synctex: &[u8],
         vfs: &Vfs,
     ) -> Result<(), TexBridgeError> {
-        let pages = self.readers.xdv.push_bytes_with_resolver(
-            xdv,
-            &mut self.resources,
-            Some(vfs),
-            Some(&mut self.asset_resolver),
-        )?;
+        let pages = match output {
+            PageOutput::Xdv(xdv) => self.readers.xdv.push_bytes_with_resolver(
+                xdv,
+                &mut self.resources,
+                Some(vfs),
+                Some(&mut self.asset_resolver),
+            )?,
+            PageOutput::Pdf { bytes, info } => {
+                let mut surroundings = Surroundings {
+                    resources: &mut self.resources,
+                    resolver: &mut self.asset_resolver,
+                    vfs,
+                };
+                let page = self.readers.pdf.push_page(bytes, info, &mut surroundings);
+                vec![page?]
+            }
+        };
         let mut sheets = self.readers.synctex.push_bytes(synctex)?.into_iter();
         for mut page in pages {
             if let Some(sheet) = sheets.next() {
@@ -285,7 +351,7 @@ impl StreamedTexBackend {
         }
 
         // Links to pages that are still to come lead where they led before.
-        let fresh = self.readers.xdv.destinations().clone();
+        let fresh = self.readers.destinations().clone();
         if self.complete {
             self.last_destinations = fresh;
         } else {
@@ -373,7 +439,7 @@ impl StreamedTexBackend {
     /// Takes the warnings of the pages that were typeset. A rewind forgets those of the pages
     /// that are typeset again, because the readers that hold them are restored.
     fn update_warnings(&mut self) {
-        let mut warnings = self.readers.xdv.warnings().to_vec();
+        let mut warnings = self.readers.warnings().to_vec();
         if !self.complete {
             // Pages that this run did not reach keep their warnings, as they keep their content.
             let reached = self.pages.len();
@@ -448,6 +514,7 @@ fn new_readers(config: &TexBridgeConfig) -> Readers {
     Readers {
         page_count: 0,
         xdv: XdvTranslator::new(config.default_page_size, config.page_origin_pt),
+        pdf: PdfPageTranslator::new(),
         synctex: SyncTexStream::new(),
     }
 }
