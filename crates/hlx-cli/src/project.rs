@@ -83,7 +83,7 @@ impl ProjectWorkspace {
                 engine.set_file_provider(Arc::<ProjectFiles>::clone(&files));
                 Some(files)
             }
-            BackendArg::Rust | BackendArg::Tex => None,
+            BackendArg::Auto | BackendArg::Rust | BackendArg::Tex => None,
         };
 
         let (bytes, modified) = read_with_time(input_path).map_err(|source| CliError::Io {

@@ -99,6 +99,8 @@ cbindgen = "0.29.4"
 # TeX engines in WebAssembly
 flate2 = "1.1.11"
 sha2 = "0.10.9"
+directories = "6.0.0"
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
 wasmtime = { version = "52.0.1", default-features = false, features = [
     "cache",
     "cranelift",

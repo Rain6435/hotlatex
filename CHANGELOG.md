@@ -26,6 +26,7 @@
 
 ### Command line
 
+- **Typesets with full LaTeX by default**, and downloads the engines, packages and fonts that a document needs. They are checked, and kept for the next time. Until now `hlx compile paper.tex` used the built-in backend, which ignores packages it doesn't know; `--backend rust` still chooses it. It also stands in, with a warning, while nothing can be downloaded. `HLX_TEX_URL` names another server, or none if it is empty, and `HLX_TEX_CACHE` another folder.
 - Typesets with full LaTeX without an installed TeX: `--backend wasmtex` runs the same engines as the web editor, inside a sandbox. `hlx watch` repeats only what follows an edit. The TeX files are built separately and named with `--tex-dir` or `HLX_TEX_DIR`; see [`tools/xetex-wasm`](tools/xetex-wasm/README.md).
 - Stops a document that runs in an endless loop, or needs too much memory or disk space, with an error (`--backend wasmtex`).
 - Typesets pdfLaTeX documents with real pdfTeX with `--backend wasmtex`, if [its files](tools/pdftex-wasm/README.md) are in the TeX directory. `microtype` can then stretch fonts, and packages that ask for pdfTeX work. Documents for XeLaTeX still use XeTeX.
@@ -84,9 +85,9 @@
 
 ### Known limits
 
-Full LaTeX on the command line (`--backend wasmtex`):
+Full LaTeX on the command line:
 
-- The TeX files, about 1 GB, are not part of the release and are not downloaded on their own.
+- The first run of a document needs the internet, and so does a package or font that no document has used before. A version of `hlx` works with one version of the TeX files; if the server has moved on to newer ones, documents need a newer `hlx` or files that are already on the computer.
 - It is tested on Linux only.
 - An edit that moves all later pages takes longer to settle than in the browser: about 240 ms in an 83-page book, although the edited page is ready after about 11 ms.
 - Xindy doesn't work, and neither do packages that call other programs with `\write18`, except `minted` 2. Version 3 of `minted`, which is newer than the packed TeX Live, doesn't work either. `minted` itself works, but not with lexers that come as Python packages.

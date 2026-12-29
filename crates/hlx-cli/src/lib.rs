@@ -9,6 +9,7 @@ mod encoding;
 mod error;
 mod project;
 mod project_files;
+mod tex_files;
 mod watch;
 
 pub use crate::cli::{BackendArg, BackendArgs, Cli, Command, ProfileArg};

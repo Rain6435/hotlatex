@@ -194,8 +194,8 @@ pub(crate) fn run_watch(
 ) -> Result<(), CliError> {
     let output_path = output.map_or_else(|| default_output_path(input), Path::to_path_buf);
     let seed = deterministic_doc_seed(input);
-    let mut engine = new_engine(backend, CompactionPolicy::default(), Some(seed))?;
-    let mut workspace = ProjectWorkspace::load_into(input, &mut engine, backend.backend)?;
+    let (mut engine, backend) = new_engine(backend, CompactionPolicy::default(), Some(seed))?;
+    let mut workspace = ProjectWorkspace::load_into(input, &mut engine, backend)?;
     let root_vpath = workspace.root_vpath().to_owned();
     let init = engine.open_root(&root_vpath)?;
     workspace.track_read_files(&mut engine)?;
@@ -516,7 +516,7 @@ mod tests {
                     let (id, file) = file.into_iter().find(|(_, f)| f.vpath == name).unwrap();
                     let length = match backend {
                         BackendArg::WasmTex => file.last_bytes.len(),
-                        BackendArg::Rust => expected.len(),
+                        BackendArg::Auto | BackendArg::Rust => expected.len(),
                         BackendArg::Tex => expected.replace("[latin", "[utf").len(),
                     };
                     assert_eq!(engine.line_index(id).unwrap().len(), length, "{backend:?}");

@@ -63,6 +63,13 @@ pub enum CliError {
         reason: String,
     },
 
+    /// The files of full LaTeX could not be downloaded.
+    #[error("{reason}")]
+    TexFiles {
+        /// What went wrong.
+        reason: String,
+    },
+
     /// Semantic validation error for CLI option values.
     #[error("invalid argument: {reason}")]
     InvalidArgument {

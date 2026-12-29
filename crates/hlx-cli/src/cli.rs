@@ -1,13 +1,15 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use hlx_backend::BackendError;
-use hlx_backend_wasmtex::{ENGINE_DATE, ModuleCache, WasmTexBackend, WasmTexConfig};
+use hlx_backend_wasmtex::{ENGINE_DATE, ModuleCache, WasmTexBackend, WasmTexConfig, WasmTexError};
 use hlx_engine::{
     BackendKind, CompactionPolicy, EngineConfig, ExportProfile, HotLatexEngine, TexWorkerConfig,
 };
 
 use crate::error::CliError;
+use crate::tex_files::TexFiles;
 
 /// Directory with the files for `--backend wasmtex`.
 const TEX_DIR_ENV: &str = "HLX_TEX_DIR";
@@ -30,6 +32,8 @@ pub struct Cli {
 /// Compiler backend selection for CLI commands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum BackendArg {
+    /// Full LaTeX, or the pure-Rust backend while the TeX files cannot be downloaded.
+    Auto,
     /// Pure-Rust incremental LaTeX backend (`hlx-backend`).
     Rust,
     /// Checkpointed XeTeX/Tectonic worker backend (`hlx-backend-tex`).
@@ -43,13 +47,15 @@ pub enum BackendArg {
 #[derive(Debug, Clone, Args)]
 pub struct BackendArgs {
     /// Compiler backend to use.
-    #[arg(long, value_enum, default_value_t = BackendArg::Rust)]
+    #[arg(long, value_enum, default_value_t = BackendArg::Auto)]
     pub backend: BackendArg,
     /// Path to the checkpointable XeTeX/Tectonic worker binary (used with `--backend tex`).
     #[arg(long = "xetex-bin")]
     pub xetex_bin: Option<PathBuf>,
-    /// Directory with the TeX files built by `tools/xetex-wasm` and `tools/pdftex-wasm` (used with `--backend wasmtex`).
-    /// The default is the environment variable HLX_TEX_DIR.
+    /// Directory with the TeX files built by `tools/xetex-wasm` and `tools/pdftex-wasm`, for full LaTeX.
+    /// The default is the environment variable HLX_TEX_DIR. Without either, the files that a document needs
+    /// are downloaded from HLX_TEX_URL, which has a default, too, and kept in HLX_TEX_CACHE or the cache
+    /// folder of the user. An empty HLX_TEX_URL turns this off.
     #[arg(long = "tex-dir")]
     pub tex_dir: Option<PathBuf>,
 }
@@ -172,48 +178,54 @@ fn parse_positive_usize(raw: &str) -> Result<usize, String> {
     Ok(val)
 }
 
-/// Creates an engine with the backend that was asked for.
+/// Creates an engine with the backend that was asked for, and tells which one it is.
 pub(crate) fn new_engine(
     args: &BackendArgs,
     compaction_policy: CompactionPolicy,
     doc_seed: Option<[u8; 16]>,
-) -> Result<HotLatexEngine, CliError> {
+) -> Result<(HotLatexEngine, BackendArg), CliError> {
     let mut config = EngineConfig {
         compaction_policy,
         doc_seed,
         enable_background_worker: false,
         ..EngineConfig::default()
     };
-    match args.backend {
-        BackendArg::Rust => {}
-        BackendArg::Tex => {
-            let worker = match &args.xetex_bin {
-                Some(bin) => TexWorkerConfig::new(bin),
-                None => TexWorkerConfig::default(),
-            };
-            config.backend_kind = BackendKind::CheckpointedTex(worker);
-        }
-        BackendArg::WasmTex => {
-            let backend = WasmTexBackend::new(wasm_tex_config(args.tex_dir.as_deref())?);
-            let backend = backend.map_err(BackendError::from);
-            let backend = backend.map_err(hlx_engine::EngineError::from)?;
-            return Ok(HotLatexEngine::with_backend(config, Box::new(backend))?);
+    let mut kind = args.backend;
+    if matches!(kind, BackendArg::Auto | BackendArg::WasmTex) {
+        match wasm_tex_backend(args.tex_dir.as_deref()) {
+            Ok(backend) => {
+                let engine = HotLatexEngine::with_backend(config, Box::new(backend))?;
+                return Ok((engine, BackendArg::WasmTex));
+            }
+            Err(CliError::TexFiles { reason }) if kind == BackendArg::Auto => {
+                eprintln!(
+                    "warning: full LaTeX is not available: {reason}. The built-in engine is used \
+                     instead. It knows only a part of LaTeX, so pages can look wrong."
+                );
+                kind = BackendArg::Rust;
+            }
+            Err(error) => return Err(error),
         }
     }
-    Ok(HotLatexEngine::new(config)?)
+    if kind == BackendArg::Tex {
+        let worker = match &args.xetex_bin {
+            Some(bin) => TexWorkerConfig::new(bin),
+            None => TexWorkerConfig::default(),
+        };
+        config.backend_kind = BackendKind::CheckpointedTex(worker);
+    }
+    Ok((HotLatexEngine::new(config)?, kind))
 }
 
-fn wasm_tex_config(directory: Option<&Path>) -> Result<WasmTexConfig, CliError> {
+fn wasm_tex_backend(directory: Option<&Path>) -> Result<WasmTexBackend, CliError> {
     let directory = directory
         .map(Path::to_path_buf)
-        .or_else(|| std::env::var_os(TEX_DIR_ENV).map(PathBuf::from))
-        .ok_or_else(|| CliError::InvalidArgument {
-            reason: format!(
-                "`--backend wasmtex` needs the TeX files built by tools/xetex-wasm; pass their \
-                 directory with `--tex-dir` or in {TEX_DIR_ENV}"
-            ),
-        })?;
-    let mut config = WasmTexConfig::new(directory);
+        .or_else(|| std::env::var_os(TEX_DIR_ENV).map(PathBuf::from));
+    let downloads = directory.is_none();
+    let mut config = match directory {
+        Some(directory) => WasmTexConfig::new(directory),
+        None => WasmTexConfig::with_bundle(Arc::new(TexFiles::from_environment()?)),
+    };
     config.module_cache = ModuleCache::User;
     config.date = match std::env::var(DATE_ENV) {
         Ok(date) => date.parse().map_err(|_| CliError::InvalidArgument {
@@ -221,7 +233,18 @@ fn wasm_tex_config(directory: Option<&Path>) -> Result<WasmTexConfig, CliError> 
         })?,
         Err(_) => local_time(),
     };
-    Ok(config)
+    WasmTexBackend::new(config).map_err(|error| match error {
+        WasmTexError::BundleIo { .. }
+        | WasmTexError::BundleFileMissing { .. }
+        | WasmTexError::BundleCorrupt { .. }
+            if downloads =>
+        {
+            CliError::TexFiles {
+                reason: error.to_string(),
+            }
+        }
+        error => hlx_engine::EngineError::from(BackendError::from(error)).into(),
+    })
 }
 
 /// The time on the user's clock, as the engines, which know no time zones, print it.

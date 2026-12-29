@@ -3,8 +3,8 @@
 Puts the web editor online with full LaTeX, as static files on
 [Cloudflare Workers](https://developers.cloudflare.com/workers/static-assets/). The free plan is
 enough: it has [no limit or charge for requests to static files](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations),
-and takes 20,000 files of up to 25 MiB each. The demo has about 15,600 files and 1.2 GB in all; a
-first visit loads about 15 MB.
+and takes 20,000 files of up to 25 MiB each. The demo has about 18,900 files and 1.8 GB in all; a
+first visit loads about 15 MB. The command line tool downloads its TeX files from there, too.
 
 ## Build
 

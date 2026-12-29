@@ -20,8 +20,8 @@ pub(crate) fn run_compile(
     let start = Instant::now();
     let output_path = output.map_or_else(|| default_output_path(input), Path::to_path_buf);
     let seed = deterministic_doc_seed(input);
-    let mut engine = new_engine(backend, CompactionPolicy::default(), Some(seed))?;
-    let mut workspace = ProjectWorkspace::load_into(input, &mut engine, backend.backend)?;
+    let (mut engine, backend) = new_engine(backend, CompactionPolicy::default(), Some(seed))?;
+    let mut workspace = ProjectWorkspace::load_into(input, &mut engine, backend)?;
     let root_vpath = workspace.root_vpath().to_owned();
     let init = engine.open_root(&root_vpath)?;
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -76,8 +76,8 @@ pub(crate) fn run_export(
 ) -> Result<(), CliError> {
     let start = Instant::now();
     let seed = deterministic_doc_seed(input);
-    let mut engine = new_engine(backend, CompactionPolicy::default(), Some(seed))?;
-    let mut workspace = ProjectWorkspace::load_into(input, &mut engine, backend.backend)?;
+    let (mut engine, backend) = new_engine(backend, CompactionPolicy::default(), Some(seed))?;
+    let mut workspace = ProjectWorkspace::load_into(input, &mut engine, backend)?;
     let root_vpath = workspace.root_vpath().to_owned();
     let init = engine.open_root(&root_vpath)?;
 
@@ -153,8 +153,8 @@ pub(crate) fn run_bench(
 
     for _ in 0..cold_runs {
         let t0 = Instant::now();
-        let mut engine = new_engine(backend, no_compaction, Some(seed))?;
-        let workspace = ProjectWorkspace::load_into(input, &mut engine, backend.backend)?;
+        let (mut engine, backend) = new_engine(backend, no_compaction, Some(seed))?;
+        let workspace = ProjectWorkspace::load_into(input, &mut engine, backend)?;
         let root_vpath = workspace.root_vpath().to_owned();
         let init = engine.open_root(&root_vpath)?;
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
