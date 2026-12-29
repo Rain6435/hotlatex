@@ -1222,3 +1222,78 @@ fn image_data_that_no_page_needs_adds_no_revision() {
     assert!(session.image_failures(&resources).is_empty());
     assert_qpdf_check(session.full_bytes(), "placeholder_returns");
 }
+
+/// A page of one glyph that the font's own `cmap` does not name.
+fn make_ligature_page(font: FontId, cluster: &str, resources: &ResourceRegistry) -> PageScene {
+    let mut item = make_glyph_run(1, font, "AB", 100.0, Color::BLACK);
+    if let SceneKind::GlyphRun(run) = &mut item.kind {
+        run.glyphs[1].glyph_id = 0x0B;
+        run.glyphs[1].unicode_cluster = cluster.to_string();
+    }
+    PageScene::new(0, Size::US_LETTER, vec![item], resources).unwrap()
+}
+
+/// Contents of all streams with zlib, as text.
+fn inflated_streams(pdf: &[u8]) -> Vec<String> {
+    let starts = pdf.windows(8).enumerate();
+    starts
+        .filter(|(_, window)| window == b"\nstream\n")
+        .filter_map(|(at, _)| {
+            let rest = &pdf[at + 8..];
+            let end = rest.windows(9).position(|window| window == b"endstream")?;
+            let bytes = miniz_oxide::inflate::decompress_to_vec_zlib(&rest[..end]).ok()?;
+            Some(String::from_utf8_lossy(&bytes).into_owned())
+        })
+        .collect()
+}
+
+#[test]
+fn texts_of_shaped_glyphs_reach_tounicode() {
+    let mut resources = ResourceRegistry::new();
+    let mut session = IncrementalPdfSession::new(PdfVersion::Pdf20, *b"hlx-t06-txt-0001");
+    let font = register_font(&mut resources, &mut session, "HLXText-Regular", 0);
+    let documents: Vec<DocumentScene> = [
+        make_text_page(0, font, "AB", &resources),
+        make_ligature_page(font, "ffi", &resources),
+        make_ligature_page(font, "x", &resources),
+    ]
+    .into_iter()
+    .map(|page| DocumentScene::new(vec![page], resources.clone()).unwrap())
+    .collect();
+
+    session.initialize(&documents[0], &resources).unwrap();
+    let refs = session.font_registry().refs(font).unwrap();
+    let header = format!("\n{} 0 obj", refs.tounicode_ref.get());
+    let count = |bytes: &[u8]| {
+        bytes
+            .windows(header.len())
+            .filter(|window| *window == header.as_bytes())
+            .count()
+    };
+    assert_eq!(count(session.full_bytes()), 1);
+
+    let mut lengths = Vec::new();
+    for pair in documents.windows(2) {
+        let diff = diff_documents(&pair[0], &pair[1]);
+        session.apply_diff(&diff, &pair[1], &resources).unwrap();
+        lengths.push(count(session.full_bytes()));
+    }
+    // Written again for the new glyph only; the first text of a glyph stays, and a page on which it
+    // has another one says so.
+    assert_eq!(lengths, [2, 2]);
+    let streams = inflated_streams(session.full_bytes());
+    let spans: Vec<&String> = streams
+        .iter()
+        .filter(|text| text.contains("/Span"))
+        .collect();
+    assert_eq!(spans.len(), 1);
+    assert!(spans[0].contains("/ActualText(x)"), "{}", spans[0]);
+    let cmap = session
+        .font_registry()
+        .get(font)
+        .unwrap()
+        .build_tounicode_cmap();
+    assert!(cmap.contains("<000B> <006600660069>"), "{cmap}");
+    assert!(cmap.contains("<0001> <0041>"), "{cmap}");
+    assert_qpdf_check(session.full_bytes(), "shaped_texts");
+}

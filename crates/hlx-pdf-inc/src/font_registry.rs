@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use hlx_scene::{
-    ContentHash, FontId, FontResource, MAX_GROUP_DEPTH, PageScene, ResourceRegistry, SceneItem,
-    SceneKind,
+    ContentHash, FontId, FontResource, MAX_GROUP_DEPTH, PageScene, PositionedGlyph,
+    ResourceRegistry, SceneItem, SceneKind,
 };
 use pdf_writer::Ref;
 use ttf_parser::{Face, GlyphId, PlatformId, cmap::Format as CmapFormat, name_id};
@@ -221,45 +221,12 @@ impl ParsedFontMetrics {
     /// Unicode code points above `U+FFFF` as UTF-16BE surrogate pairs.
     #[must_use]
     pub fn build_tounicode_cmap(&self) -> String {
-        let mut out = String::new();
-        out.push_str("/CIDInit /ProcSet findresource begin\n");
-        out.push_str("12 dict begin\n");
-        out.push_str("begincmap\n");
-        out.push_str("/CIDSystemInfo <<\n");
-        out.push_str("  /Registry (Adobe)\n");
-        out.push_str("  /Ordering (UCS)\n");
-        out.push_str("  /Supplement 0\n");
-        out.push_str(">> def\n");
-        out.push_str("/CMapName /Adobe-Identity-UCS def\n");
-        out.push_str("/CMapType 2 def\n");
-        out.push_str("1 begincodespacerange\n");
-        out.push_str("<0000> <FFFF>\n");
-        out.push_str("endcodespacerange\n");
-
-        let mappings: Vec<(u16, char)> = self
+        let texts: Vec<(u16, String)> = self
             .gid_to_unicode
             .iter()
-            .map(|(&gid, &ch)| (gid, ch))
+            .map(|(&gid, ch)| (gid, ch.to_string()))
             .collect();
-        for chunk in mappings.chunks(100) {
-            let _ = writeln!(out, "{} beginbfchar", chunk.len());
-            for &(gid, ch) in chunk {
-                let mut buf = [0u16; 2];
-                let encoded = ch.encode_utf16(&mut buf);
-                let _ = write!(out, "<{gid:04X}> <");
-                for unit in encoded {
-                    let _ = write!(out, "{unit:04X}");
-                }
-                out.push_str(">\n");
-            }
-            out.push_str("endbfchar\n");
-        }
-
-        out.push_str("endcmap\n");
-        out.push_str("CMapName currentdict /CMap defineresource pop\n");
-        out.push_str("end\n");
-        out.push_str("end\n");
-        out
+        write_tounicode_cmap(texts.iter().map(|(gid, text)| (*gid, text.as_str())))
     }
 }
 
@@ -272,8 +239,42 @@ pub struct LiveFontEntry {
     pub refs: LiveFontRefs,
     /// Safely parsed OpenType/TrueType metrics and Unicode `cmap`.
     pub metrics: ParsedFontMetrics,
+    /// What each glyph stands for on the first page that shows it. The font's own `cmap` lacks small
+    /// capitals and ligatures, and names a glyph that has several characters by any of them.
+    pub shown_texts: BTreeMap<u16, String>,
+    /// `true` when `shown_texts` has news since the `/ToUnicode` stream was written.
+    pub texts_changed: bool,
     /// `true` once the font dictionaries and full font stream have been emitted into a revision.
     pub emitted: bool,
+}
+
+impl LiveFontEntry {
+    /// Remembers what a glyph stands for on the first page that shows it.
+    fn record_text(&mut self, glyph_id: u32, text: &str) {
+        let Ok(gid) = u16::try_from(glyph_id) else {
+            return;
+        };
+        if gid == 0 || self.shown_texts.contains_key(&gid) {
+            return;
+        }
+        let known = self.metrics.gid_to_unicode.get(&gid);
+        let is_known = known.is_some_and(|ch| *text == *ch.encode_utf8(&mut [0; 4]));
+        self.texts_changed |= !is_known;
+        self.shown_texts.insert(gid, text.to_string());
+    }
+
+    /// Generates the `/ToUnicode` CMap: the font's own `cmap` and the texts seen on pages.
+    #[must_use]
+    pub fn build_tounicode_cmap(&self) -> String {
+        let mut texts: BTreeMap<u16, String> = self
+            .metrics
+            .gid_to_unicode
+            .iter()
+            .map(|(&gid, ch)| (gid, ch.to_string()))
+            .collect();
+        texts.extend(self.shown_texts.iter().map(|(&gid, s)| (gid, s.clone())));
+        write_tounicode_cmap(texts.iter().map(|(&gid, text)| (gid, text.as_str())))
+    }
 }
 
 /// Two-mode live font registry (ISO 32000-2 §9.6–9.10).
@@ -351,6 +352,8 @@ impl LiveFontRegistry {
                 content_hash: hash,
                 refs,
                 metrics,
+                shown_texts: BTreeMap::new(),
+                texts_changed: false,
                 emitted: false,
             },
         );
@@ -411,6 +414,7 @@ impl LiveFontRegistry {
             .get_mut(&content_hash)
             .ok_or(PdfError::UnknownFontHash { content_hash })?;
         entry.emitted = true;
+        entry.texts_changed = false;
         Ok(())
     }
 
@@ -427,7 +431,52 @@ impl LiveFontRegistry {
     pub fn mark_all_emitted(&mut self) {
         for entry in self.entries_by_hash.values_mut() {
             entry.emitted = true;
+            entry.texts_changed = false;
         }
+    }
+
+    /// Collects the texts of the glyphs on `page`.
+    pub fn record_shown_texts(&mut self, page: &PageScene) -> Result<(), PdfError> {
+        self.collect_shown_texts(&page.items, 0)
+    }
+
+    fn collect_shown_texts(&mut self, items: &[SceneItem], depth: usize) -> Result<(), PdfError> {
+        if depth > MAX_GROUP_DEPTH {
+            return Err(PdfError::Scene(hlx_scene::SceneError::NestingTooDeep {
+                max_depth: MAX_GROUP_DEPTH,
+            }));
+        }
+        for item in items {
+            match &item.kind {
+                SceneKind::GlyphRun(run) => {
+                    if let Some(entry) = self
+                        .id_to_hash
+                        .get(&run.font)
+                        .and_then(|hash| self.entries_by_hash.get_mut(hash))
+                    {
+                        for (glyph, text) in own_texts(&run.glyphs) {
+                            entry.record_text(glyph, text);
+                        }
+                    }
+                }
+                SceneKind::Group(group) => self.collect_shown_texts(&group.children, depth + 1)?,
+                SceneKind::Path(_) | SceneKind::Image(_) | SceneKind::LinkAnnotation(_) => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns written fonts whose `/ToUnicode` stream lacks texts found since, sorted by
+    /// `font_ref`.
+    #[must_use]
+    pub fn fonts_with_new_texts(&self) -> Vec<&LiveFontEntry> {
+        let mut fonts: Vec<&LiveFontEntry> = self
+            .entries_by_hash
+            .values()
+            .filter(|entry| entry.emitted && entry.texts_changed)
+            .collect();
+        fonts.sort_by_key(|entry| entry.refs.font_ref);
+        fonts
     }
 
     /// Extracts all glyph IDs used on `page` and replaces the tracked usage for `page_ref`.
@@ -553,6 +602,54 @@ fn collect_page_glyphs(
         }
     }
     Ok(())
+}
+
+/// Returns the glyphs that have a text of their own, and not one that several of them share.
+pub(crate) fn own_texts(glyphs: &[PositionedGlyph]) -> impl Iterator<Item = (u32, &str)> {
+    glyphs.iter().enumerate().filter_map(|(index, glyph)| {
+        let next = glyphs.get(index + 1);
+        let is_shared = next.is_some_and(|next| next.unicode_cluster.is_empty());
+        let text = glyph.unicode_cluster.as_str();
+        (!is_shared && !text.is_empty()).then_some((glyph.glyph_id, text))
+    })
+}
+
+/// Generates a deterministic ISO 32000-2 §9.10.3 `/ToUnicode` CMap supporting multi-codepoint
+/// ligatures (`fi`, `fl`, `ffi`) and UTF-16BE surrogate pairs for non-BMP Unicode math symbols.
+pub(crate) fn write_tounicode_cmap<'a>(texts: impl Iterator<Item = (u16, &'a str)>) -> String {
+    let mut out = String::new();
+    out.push_str("/CIDInit /ProcSet findresource begin\n");
+    out.push_str("12 dict begin\n");
+    out.push_str("begincmap\n");
+    out.push_str("/CIDSystemInfo <<\n");
+    out.push_str("  /Registry (Adobe)\n");
+    out.push_str("  /Ordering (UCS)\n");
+    out.push_str("  /Supplement 0\n");
+    out.push_str(">> def\n");
+    out.push_str("/CMapName /Adobe-Identity-UCS def\n");
+    out.push_str("/CMapType 2 def\n");
+    out.push_str("1 begincodespacerange\n");
+    out.push_str("<0000> <FFFF>\n");
+    out.push_str("endcodespacerange\n");
+
+    let entries: Vec<(u16, &str)> = texts.collect();
+    for chunk in entries.chunks(100) {
+        let _ = writeln!(out, "{} beginbfchar", chunk.len());
+        for &(gid, text) in chunk {
+            let _ = write!(out, "<{gid:04X}> <");
+            for unit in text.encode_utf16() {
+                let _ = write!(out, "{unit:04X}");
+            }
+            out.push_str(">\n");
+        }
+        out.push_str("endbfchar\n");
+    }
+
+    out.push_str("endcmap\n");
+    out.push_str("CMapName currentdict /CMap defineresource pop\n");
+    out.push_str("end\n");
+    out.push_str("end\n");
+    out
 }
 
 fn scale_to_pdf_units(value: i32, units_per_em: u16) -> i32 {
