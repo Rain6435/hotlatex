@@ -1,5 +1,5 @@
 import { needsBiber, TexTree, TREE_ROOT, type TreeIndex } from './texTree.ts';
-import { texFormatOf, usesPdftex, type TexFormat } from './texFormat.ts';
+import { engineOf, texFormatOf, type TexEngine, type TexFormat } from './texFormat.ts';
 import type { TexModules } from './texSession.ts';
 
 /** TeX tree, and the engines for it. */
@@ -7,7 +7,7 @@ export interface TexInstallation {
   tree: TexTree;
   /**
    * Downloads a format and its engine, unless that is done, and adds the format to the tree. Gives
-   * `null` if it is one of pdfTeX, which is optional, and the server does not have it.
+   * `null` if the server does not have it. Only the formats of XeTeX are always there.
    */
   load(format: TexFormat): Promise<TexModules | null>;
   /** Downloads the packages that `source` loads. Failures show when the engine needs them. */
@@ -127,9 +127,7 @@ export async function loadTex(
       throw err;
     });
   const downloadFormat = once((format: TexFormat) => download(`${format}.fmt.gz`).then(gunzip));
-  const compileEngine = once((name: 'pdftex' | 'xetex') => compile(`${name}.wasm`));
-  const engineOf = (format: TexFormat): Promise<WebAssembly.Module> =>
-    compileEngine(usesPdftex(format) ? 'pdftex' : 'xetex');
+  const compileEngine = once((name: TexEngine) => compile(`${name}.wasm`));
 
   const openTree = async (): Promise<TexTree> => {
     const index = new TextDecoder().decode(await download('index.json'));
@@ -167,7 +165,7 @@ export async function loadTex(
   };
 
   const wanted = texFormatOf(source);
-  for (const loading of [downloadFormat(wanted), engineOf(wanted)]) {
+  for (const loading of [downloadFormat(wanted), compileEngine(engineOf(wanted))]) {
     loading.catch(() => undefined);
   }
   const [bibtex, makeindex, tree] = await Promise.all([
@@ -179,11 +177,14 @@ export async function loadTex(
     tree,
     async load(format) {
       try {
-        const [tex, contents] = await Promise.all([engineOf(format), downloadFormat(format)]);
+        const [tex, contents] = await Promise.all([
+          compileEngine(engineOf(format)),
+          downloadFormat(format),
+        ]);
         tree.add(`${TREE_ROOT}/web2c/${format}.fmt`, contents);
         return { tex, bibtex, makeindex, biber: biberNow };
       } catch (err) {
-        if (err instanceof MissingFileError && usesPdftex(format)) {
+        if (err instanceof MissingFileError && engineOf(format) !== 'xetex') {
           return null;
         }
         throw err;

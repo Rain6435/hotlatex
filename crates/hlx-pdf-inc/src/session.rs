@@ -363,6 +363,10 @@ impl IncrementalPdfSession {
             image_registry.register_image(res, has_smask, &mut alloc)?;
         }
 
+        for page in &doc.pages {
+            font_registry.record_shown_texts(page)?;
+        }
+
         // Lower all pages.
         let mut lowered_pages = Vec::with_capacity(doc.pages.len());
         let mut new_ext_gstates: BTreeMap<AlphaStateKey, Ref> = BTreeMap::new();
@@ -791,6 +795,10 @@ impl IncrementalPdfSession {
             }
         }
 
+        for &idx in &dirty_page_indices {
+            font_registry.record_shown_texts(&doc.pages[idx as usize])?;
+        }
+
         // Lower all dirty pages first (before mutating tree structure).
         let mut lowered_by_idx: BTreeMap<u32, LoweredPageContent> = BTreeMap::new();
         let mut new_ext_gstates: BTreeMap<AlphaStateKey, Ref> = BTreeMap::new();
@@ -919,6 +927,19 @@ impl IncrementalPdfSession {
                     reason: format!("missing font bytes for hash {hash}"),
                 })?;
                 writer.write_live_font(entry, raw);
+            }
+            font_registry.mark_emitted(hash)?;
+        }
+
+        // Fonts stay in the file, so texts of glyphs that this revision shows first are added.
+        let fonts_with_new_texts: Vec<ContentHash> = font_registry
+            .fonts_with_new_texts()
+            .into_iter()
+            .map(|entry| entry.content_hash)
+            .collect();
+        for hash in fonts_with_new_texts {
+            if let Some(entry) = font_registry.get_by_hash(hash) {
+                writer.write_tounicode(entry);
             }
             font_registry.mark_emitted(hash)?;
         }
@@ -1392,7 +1413,12 @@ impl RevisionWriter {
         ff.finish();
 
         // 5. Full Unicode /ToUnicode CMap stream.
-        let cmap_str = m.build_tounicode_cmap();
+        self.write_tounicode(entry);
+    }
+
+    fn write_tounicode(&mut self, entry: &LiveFontEntry) {
+        let refs = entry.refs;
+        let cmap_str = entry.build_tounicode_cmap();
         let compressed_cmap = compress_to_vec_zlib(cmap_str.as_bytes(), ZLIB_LEVEL);
         self.mark(refs.tounicode_ref);
         let mut cmap = self.chunk.cmap(refs.tounicode_ref, &compressed_cmap);

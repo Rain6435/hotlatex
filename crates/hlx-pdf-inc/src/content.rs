@@ -4,12 +4,14 @@ use std::num::NonZeroU16;
 use hlx_scene::{
     BlendMode, Color, FillRule, FontId, GlyphRun, GroupItem, ImageId, ImageItem, LineCap, LineJoin,
     LinkAnnotation, LinkBorder, LinkTarget, MAX_GROUP_DEPTH, PageScene, PathCmd, PathItem, Point,
-    SceneItem, SceneKind, StrokeStyle, StructTag, Transform2D,
+    PositionedGlyph, SceneItem, SceneKind, StrokeStyle, StructTag, Transform2D,
 };
 use miniz_oxide::deflate::compress_to_vec_zlib;
 use pdf_writer::types::{BorderType, LineCapStyle, LineJoinStyle, StructRole2};
 use pdf_writer::writers::{Annotation, ExtGraphicsState, Resources};
-use pdf_writer::{Chunk, Content, Filter, Finish, Name, Rect as PdfRect, Ref, Settings, Str};
+use pdf_writer::{
+    Chunk, Content, Filter, Finish, Name, Rect as PdfRect, Ref, Settings, Str, TextStr,
+};
 use subsetter::GlyphRemapper;
 
 use crate::error::PdfError;
@@ -234,6 +236,8 @@ pub(crate) struct CompactFontInfo<'a> {
     pub(crate) pdf_resource_name: &'a str,
     pub(crate) metrics: &'a ParsedFontMetrics,
     pub(crate) remapper: &'a GlyphRemapper,
+    /// Texts of glyphs in the `/ToUnicode` stream.
+    pub(crate) texts: &'a BTreeMap<u16, String>,
 }
 
 /// Maps scene [`FontId`] handles to deduplicated subsetted font entries.
@@ -569,29 +573,36 @@ impl LowerContext<'_> {
         }
         run.validate(None)?;
 
-        let (font_name, metrics, remapper): (String, &ParsedFontMetrics, Option<&GlyphRemapper>) =
-            match self.fonts {
-                FontResolver::Live(reg) => {
-                    let entry = reg
-                        .get(run.font)
-                        .ok_or(PdfError::UnknownFont { font_id: run.font })?;
-                    (
-                        LiveFontRegistry::pdf_resource_name(run.font),
-                        &entry.metrics,
-                        None,
-                    )
-                }
-                FontResolver::Compact(lookup) => {
-                    let info = lookup
-                        .get(&run.font)
-                        .ok_or(PdfError::UnknownFont { font_id: run.font })?;
-                    (
-                        info.pdf_resource_name.to_string(),
-                        info.metrics,
-                        Some(info.remapper),
-                    )
-                }
-            };
+        type Font<'a> = (
+            String,
+            &'a ParsedFontMetrics,
+            Option<&'a GlyphRemapper>,
+            &'a BTreeMap<u16, String>,
+        );
+        let (font_name, metrics, remapper, texts): Font<'_> = match self.fonts {
+            FontResolver::Live(reg) => {
+                let entry = reg
+                    .get(run.font)
+                    .ok_or(PdfError::UnknownFont { font_id: run.font })?;
+                (
+                    LiveFontRegistry::pdf_resource_name(run.font),
+                    &entry.metrics,
+                    None,
+                    &entry.shown_texts,
+                )
+            }
+            FontResolver::Compact(lookup) => {
+                let info = lookup
+                    .get(&run.font)
+                    .ok_or(PdfError::UnknownFont { font_id: run.font })?;
+                (
+                    info.pdf_resource_name.to_string(),
+                    info.metrics,
+                    Some(info.remapper),
+                    info.texts,
+                )
+            }
+        };
         self.used.fonts.insert(run.font);
         self.used.font_names.insert(font_name.clone());
 
@@ -617,12 +628,35 @@ impl LowerContext<'_> {
         let mut gid_run: Vec<u8> = Vec::new();
         let mut pending_adj: Vec<TjToken> = Vec::new();
 
-        for glyph in &run.glyphs {
+        let mut in_span = false;
+
+        for (index, glyph) in run.glyphs.iter().enumerate() {
             if glyph.glyph_id > u32::from(u16::MAX) {
                 return Err(PdfError::InvalidGlyphId {
                     font_id: run.font,
                     glyph_id: glyph.glyph_id,
                 });
+            }
+            if !glyph.unicode_cluster.is_empty() {
+                let is_own_text = needs_actual_text(&run.glyphs[index..], texts);
+                if in_span || is_own_text {
+                    flush_tj(
+                        &mut self.content,
+                        &mut gid_run,
+                        &mut pending_adj,
+                        &mut tj_open,
+                    );
+                }
+                if in_span {
+                    self.content.end_marked_content();
+                }
+                if is_own_text {
+                    self.content
+                        .begin_marked_content_with_properties(Name(b"Span"))
+                        .properties()
+                        .actual_text(TextStr(&glyph.unicode_cluster));
+                }
+                in_span = is_own_text;
             }
             let old_gid = glyph.glyph_id as u16;
             let emit_gid = match remapper {
@@ -693,6 +727,9 @@ impl LowerContext<'_> {
             &mut pending_adj,
             &mut tj_open,
         );
+        if in_span {
+            self.content.end_marked_content();
+        }
 
         self.content.end_text();
 
@@ -994,6 +1031,21 @@ fn is_single_mark(group: &GroupItem) -> bool {
             SceneKind::LinkAnnotation(_) => true,
             SceneKind::Group(_) => false,
         })
+}
+
+/// Whether copying the first of `glyphs` by its `/ToUnicode` entry would give another text than the
+/// scene has. The glyphs without a text behind it belong to it.
+fn needs_actual_text(glyphs: &[PositionedGlyph], texts: &BTreeMap<u16, String>) -> bool {
+    let [first, rest @ ..] = glyphs else {
+        return false;
+    };
+    let known = u16::try_from(first.glyph_id)
+        .ok()
+        .and_then(|gid| texts.get(&gid));
+    known != Some(&first.unicode_cluster)
+        || rest
+            .first()
+            .is_some_and(|next| next.unicode_cluster.is_empty())
 }
 
 enum TjToken {

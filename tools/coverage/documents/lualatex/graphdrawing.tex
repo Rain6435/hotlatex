@@ -1,0 +1,10 @@
+% !TeX program = lualatex
+\documentclass{article}
+\usepackage{tikz}
+\usetikzlibrary{graphs,graphdrawing}
+\usegdlibrary{trees,layered,force}
+\begin{document}
+\tikz \graph [tree layout, nodes={circle,draw}] { a -> { b -> {d, e}, c -> {f, g -> h} } };
+\tikz \graph [layered layout] { x -> {y, z} -> w, x -> w };
+\tikz \graph [spring layout, random seed=7] { 1 -- 2 -- 3 -- 4 -- 1, 1 -- 3 };
+\end{document}

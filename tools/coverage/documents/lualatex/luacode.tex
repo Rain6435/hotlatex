@@ -1,0 +1,28 @@
+% !TeX program = lualatex
+\documentclass{article}
+\usepackage{luacode}
+\begin{luacode*}
+function primes(n)
+  local found, k = {}, 2
+  while #found < n do
+    local prime = true
+    for _, p in ipairs(found) do if k % p == 0 then prime = false break end end
+    if prime then found[#found + 1] = k end
+    k = k + 1
+  end
+  tex.sprint(table.concat(found, ", "))
+end
+function squares(n)
+  tex.sprint("\\begin{tabular}{rr}")
+  for i = 1, n do tex.sprint(string.format("%d & %d\\\\", i, i * i)) end
+  tex.sprint("\\end{tabular}")
+end
+\end{luacode*}
+\newcommand\sine[1]{\luaexec{tex.sprint(string.format("\%.6f", math.sin(#1)))}}
+\begin{document}
+The first primes: \luaexec{primes(25)}.
+
+\luaexec{squares(8)}
+
+$\sin 1 = \sine{1}$, and $2^{62} = \directlua{tex.sprint(1<<62)}$.
+\end{document}

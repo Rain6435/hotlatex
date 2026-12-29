@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
-# Collects the source code of xetex.wasm, bibtex.wasm, makeindex.wasm and, if they are there, pdftex.wasm
-# and biber.wasm in `$1/source`.
+# Collects the source code of xetex.wasm, bibtex.wasm, makeindex.wasm and, if they are there, pdftex.wasm,
+# luahbtex.wasm and biber.wasm in `$1/source`.
 # It has to be offered to everyone who gets these files, as they contain code under the GNU GPL.
 #
 # The source packages have to be those that the build-engine.sh of each have compiled, in `$WORK/src`,
-# `$PDFTEX_WORK/src` and `$BIBER_WORK/src`.
+# `$PDFTEX_WORK/src`, `$LUATEX_WORK/src` and `$BIBER_WORK/src`.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 SITE=$(realpath "${1:?usage: pack-source.sh SITE_DIRECTORY}")
 WORK=${WORK:-/tmp/xetex-wasm}
 PDFTEX_WORK=${PDFTEX_WORK:-/tmp/pdftex-wasm}
+LUATEX_WORK=${LUATEX_WORK:-/tmp/luatex-wasm}
 BIBER_WORK=${BIBER_WORK:-/tmp/biber-wasm}
 # Some hosts take no files over 25 MiB.
 PART=20000000
@@ -34,6 +35,11 @@ if [ -e "$SITE/pdftex.wasm" ]; then
     engines+=", pdftex.wasm"
     # Both engines may come from the same packages.
     more=$(packages "$HERE/../pdftex-wasm/build-engine.sh" "$PDFTEX_WORK")
+    list=$(sort -u <<<"$list"$'\n'"$more")
+fi
+if [ -e "$SITE/luahbtex.wasm" ]; then
+    engines+=", luahbtex.wasm"
+    more=$(packages "$HERE/../luatex-wasm/build-engine.sh" "$LUATEX_WORK")
     list=$(sort -u <<<"$list"$'\n'"$more")
 fi
 if [ -e "$SITE/biber.wasm" ]; then
@@ -68,21 +74,22 @@ cp "$WORK/src/texlive-bin/texk/makeindexk/COPYING" "$SITE/source/MakeIndex-licen
 # The scripts and code of hotlatex that turn them into the engines.
 rm -f "$SITE/source/hotlatex-"*
 tar -czf "$SITE/source/hotlatex-tex-wasm.tar.gz" --owner=0 --group=0 --sort=name \
-    -C "$HERE/../.." LICENSE-MIT LICENSE-APACHE tools/xetex-wasm tools/pdftex-wasm tools/biber-wasm web/src/tex
+    -C "$HERE/../.." LICENSE-MIT LICENSE-APACHE tools/xetex-wasm tools/pdftex-wasm tools/luatex-wasm tools/biber-wasm web/src/tex
 
 cat >"$SITE/source/README.txt" <<TEXT
 Source code of $engines
 ======================================================
 
-These are XeTeX, BibTeX, MakeIndex, pdfTeX and Biber, compiled to WebAssembly with Emscripten
-$EMSCRIPTEN. They come from the Ubuntu source packages in this folder, with
-the changes that hotlatex-tex-wasm.tar.gz makes to them. XeTeX and pdfTeX are
+These are XeTeX, BibTeX, MakeIndex, pdfTeX, LuaHBTeX and Biber, compiled to
+WebAssembly with Emscripten $EMSCRIPTEN. They come from the Ubuntu source packages in this folder, with
+the changes that hotlatex-tex-wasm.tar.gz makes to them. The three TeX engines are
 under the GNU General Public License, version 2 or later, or contain code that
 is; see GPL-2.txt. MakeIndex has a licence of its own; see MakeIndex-licence.txt.$biber
 
 To build them, unpack hotlatex-tex-wasm.tar.gz, put the source packages in
-/tmp/xetex-wasm/src, /tmp/pdftex-wasm/src and /tmp/biber-wasm/src, and follow the
-README.md in tools/xetex-wasm, tools/pdftex-wasm and tools/biber-wasm. Files that end in .part0, .part1 and
+/tmp/xetex-wasm/src, /tmp/pdftex-wasm/src, /tmp/luatex-wasm/src and
+/tmp/biber-wasm/src, and follow the README.md in tools/xetex-wasm,
+tools/pdftex-wasm, tools/luatex-wasm and tools/biber-wasm. Files that end in .part0, .part1 and
 so on are pieces of one file. Join them first:
 
     cat NAME.part* > NAME

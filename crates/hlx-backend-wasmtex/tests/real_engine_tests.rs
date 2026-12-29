@@ -21,6 +21,11 @@ fn tex_dir() -> PathBuf {
     PathBuf::from(directory.expect("HLX_TEX_DIR must name the files built by tools/xetex-wasm"))
 }
 
+/// Whether the bundle has LuaHBTeX, which `tools/luatex-wasm` builds.
+fn has_luatex() -> bool {
+    tex_dir().join("luahbtex-lualatex.fmt.gz").exists()
+}
+
 /// Whether the bundle has pdfTeX, which `tools/pdftex-wasm` builds.
 fn has_pdftex() -> bool {
     tex_dir().join("pdftex-pdflatex.fmt.gz").exists()
@@ -1332,4 +1337,161 @@ fn count_pages() {
             errors.len()
         );
     }
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR with LuaHBTeX"]
+fn lualatex_typesets_documents_that_ask_for_it() {
+    if !has_luatex() {
+        return;
+    }
+    let body = "\\begin{document}\n\\directlua{tex.print(6 * 7)} \\textsc{Small} office\n";
+    let asked = format!("% !TeX program = lualatex\n\\documentclass{{article}}\n{body}");
+    let package = format!("\\documentclass{{article}}\n\\usepackage{{luacode}}\n{body}");
+    let fonts = format!("\\documentclass{{article}}\n\\usepackage{{fontspec}}\n{body}");
+    for source in [asked, package, fonts] {
+        let mut document = Document::text(&format!("{source}\\end{{document}}\n"));
+        let output = document.converge();
+        assert_eq!(errors(&output), [""; 0], "{}", messages(&output));
+        let text = all_text(&output);
+        assert!(text.starts_with("42Smalloffice"), "{text}");
+        document.assert_like_new("nothing changed");
+    }
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR with LuaHBTeX"]
+fn edits_of_lualatex_documents_give_the_same_pages_as_a_new_compilation() {
+    if !has_luatex() {
+        return;
+    }
+    // The font for mathematics fills the memory in which the first checkpoint has its copy, and
+    // the program ships several pages in one command.
+    let paragraphs: String = (0..120)
+        .map(|n| {
+            format!(
+                "Paragraph {n}: $x_{{{n}}}=\\frac{{a}}{{b}}$ {}\n\n",
+                "words ".repeat(80)
+            )
+        })
+        .collect();
+    let source = format!(
+        "\\documentclass{{article}}\n\\usepackage{{unicode-math,luacode}}\n\
+         \\setmainfont{{Libertinus Serif}}\n\\setmathfont{{Libertinus Math}}\n\
+         \\begin{{luacode*}}\nfunction twice(text)\n  for _ = 1, 2 do\n    \
+         local box = node.new('hlist')\n    box.head = node.new('glyph')\n    \
+         box.head.char, box.head.font = text:byte(), font.current()\n    \
+         tex.box[255] = node.new('vlist')\n    tex.box[255].head = box\n    tex.shipout(255)\n  \
+         end\nend\n\\end{{luacode*}}\n\\begin{{document}}\n\\tableofcontents\n{paragraphs}\n\
+         \\newpage\\directlua{{twice('L')}}\n\\section{{Last}}The end.\n\\end{{document}}\n"
+    );
+    let mut document = Document::text(&source);
+    let original = hashes(&document.converge());
+    for (what, old, new) in [
+        ("in the middle", "Paragraph 60:", "Paragraphs 60:"),
+        (
+            "before it",
+            "Paragraph 20:",
+            "\\directlua{tex.print('20')} Paragraph:",
+        ),
+        ("behind it", "Paragraph 90:", "\\scantokens{Ninety}"),
+        ("pages from Lua", "twice('L')", "twice('M')"),
+        ("a section", "Paragraph 70:", "\\section{New}"),
+        ("the preamble", "{Libertinus Serif}", "{Libertinus Sans}"),
+    ] {
+        document.replace("main.tex", old, new);
+        let output = document.assert_like_new(what);
+        assert_eq!(errors(&output), [""; 0], "{what}");
+        assert!(!output.updated_pages.is_empty(), "{what}");
+        document.replace("main.tex", new, old);
+        assert_eq!(hashes(&document.converge()), original, "undo: {what}");
+    }
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR with LuaHBTeX"]
+fn lualatex_keeps_what_it_prepared_for_the_fonts_of_a_project() {
+    if !has_luatex() {
+        return;
+    }
+    let font = |name: &str| {
+        let fonts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hlx-backend/assets");
+        std::fs::read(fonts.join(name)).unwrap()
+    };
+    let source = "\\documentclass{article}\n\\directlua{known = \
+                  lfs.isfile('/texmf/luatex-cache/generic/fonts/otl/own.luc')}\n\
+                  \\usepackage{fontspec}\\setmainfont{own.ttf}\n\
+                  \\begin{document}\n\\directlua{tex.print(tostring(known))}\n\\end{document}\n";
+    let files = vec![
+        ("main.tex".to_owned(), source.as_bytes().to_vec()),
+        ("own.ttf".to_owned(), font("DejaVuSerif.ttf")),
+    ];
+    let mut document = Document::new(files, config());
+    let first = document.converge();
+    assert_eq!(errors(&first), [""; 0]);
+    assert!(
+        all_text(&first).starts_with("false"),
+        "{}",
+        all_text(&first)
+    );
+    document.replace("main.tex", "{article}", "{report}");
+    let text = all_text(&document.converge());
+    assert!(text.starts_with("true"), "{text}");
+
+    let own = document
+        .vfs
+        .mount_file("own.ttf", font("DejaVuSerif-Bold.ttf"));
+    let changed = [own.unwrap()];
+    document.backend.notify_vfs_change(&changed, &document.vfs);
+    let bold = document.converge();
+    assert!(all_text(&bold).starts_with("false"), "{}", all_text(&bold));
+    assert_ne!(hashes(&bold), hashes(&first));
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR with LuaHBTeX"]
+fn files_that_lua_changes_go_back_with_the_document() {
+    if !has_luatex() {
+        return;
+    }
+    let step = "\\directlua{step()}Some words for a paragraph.\n\n".repeat(1500);
+    let source = format!(
+        "\\documentclass{{article}}\n\\usepackage{{luacode}}\n\\begin{{luacode*}}\n\
+         local f = io.open('count.txt', 'w+')\nf:write('0    ')\n\
+         function count() f:seek('set', 0) return f:read('n') end\n\
+         function step() local n = count() f:seek('set', 0) f:write(n + 1) f:flush() end\n\
+         function look(name, mode)\n  local file = io.open(name, mode)\n  \
+         tex.print(file and file:read('a') or 'none')\nend\n\
+         \\end{{luacode*}}\n\\begin{{document}}\n\
+         \\directlua{{look('none.txt', 'r+')}} \\directlua{{look('own.txt', 'r+')}}\n\n\
+         {step}\\label{{a}}\\ref{{a}} Total: \\directlua{{tex.print(count())}}.\n\\end{{document}}\n"
+    );
+    let own = |name: &str, text: &str| (name.to_owned(), text.as_bytes().to_vec());
+    let files = vec![own("main.tex", &source), own("own.txt", "Own")];
+    let mut document = Document::new(files, config());
+    let text = all_text(&document.converge());
+    assert!(text.starts_with("noneOwn"), "{}", &text[..40]);
+    assert!(text.contains("Total:1500."), "{}", &text[text.len() - 80..]);
+    let middle = source.len() / 2;
+    let place = middle + source[middle..].find("words").unwrap();
+    document.replace_at("main.tex", place, "words", "letters");
+    let text = all_text(&document.assert_like_new("a word"));
+    assert!(text.contains("Total:1500."), "{}", &text[text.len() - 80..]);
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR with LuaHBTeX"]
+fn a_growing_heap_leaves_room_to_describe_pages() {
+    if !has_luatex() {
+        return;
+    }
+    // The heap reaches the copy of the memory in steps that are smaller than a description.
+    let source = "\\documentclass{article}\n\\directlua{kept = {}}\n\\begin{document}\n\
+                  \\newcount\\n\n\\loop\\ifnum\\n<3000 \\advance\\n 1\n\
+                  \\directlua{kept[\\the\\n] = string.rep('\\the\\n', 12000)}Page\\newpage\n\
+                  \\repeat\n\\end{document}\n";
+    let mut document = Document::text(source);
+    let output = document.converge();
+    assert_eq!(errors(&output), [""; 0]);
+    assert_eq!(output.pages.len(), 3000);
 }

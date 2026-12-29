@@ -205,6 +205,30 @@ fn only_the_project_and_the_tex_tree_exist() {
 }
 
 #[test]
+fn names_of_files_count_as_output() {
+    // Writes four letters into the name of a file, which is then made, or only looked for.
+    let name = "(i32.store (i32.const 180) (i32.add (i32.const 0x41414141) (local.get $n)))
+        (local.set $n (i32.add (local.get $n) (i32.const 1)))";
+    let make = "(call $open (i32.const 180) (i32.const 1) (i32.const 0))";
+    let look = "(call $stat (i32.const 180) (i32.const 24))";
+    let code = |call: &str| {
+        format!(
+            "(local $n i32) (loop {name} (drop {call}) (br_if 0 (i32.lt_u (local.get $n) (i32.const 2000))))"
+        )
+    };
+    let limits = Limits {
+        output: 1 << 20,
+        ..Limits::default()
+    };
+    for call in [make, look] {
+        assert!(matches!(
+            failure(&code(call), limits.clone()),
+            WasmTexError::OutputLimit { .. }
+        ));
+    }
+}
+
+#[test]
 fn too_many_open_files_are_an_ordinary_error() {
     let body = "(local $fd i32)
         (loop

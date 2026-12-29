@@ -1,7 +1,7 @@
-//! Reads the pages that pdfTeX has finished from the PDF file that it is still writing.
+//! Reads the pages that pdfTeX or LuaTeX has finished from the PDF file that it is still writing.
 //!
 //! At the end of `\shipout`, the file has the page with its content, forms, images and links. What
-//! pdfTeX only writes at the end of the document comes in a [`PageInfo`]: fonts, the names of link
+//! they only write at the end of the document comes in a [`PageInfo`]: fonts, the names of link
 //! targets, and the resources that `pgf` shares between all pages.
 
 #![forbid(unsafe_code)]
@@ -18,7 +18,7 @@ use hlx_vfs::Vfs;
 use crate::asset_resolver::TexAssetResolver;
 use crate::document::{DocumentRecord, has_unknown_action};
 use crate::error::TexBridgeError;
-use crate::fonts::{MapEntry, TexFont, TexFontShape};
+use crate::fonts::{EncodedGlyph, MapEntry, OutlineFont, TexFont, TexFontShape};
 use crate::graphics::{PageGraphics, XdvWarning, color_operator};
 use crate::pdf_literal::{Operand, is_delimiter, is_space, parse_number};
 use crate::pdf_objects::{
@@ -27,7 +27,7 @@ use crate::pdf_objects::{
 };
 use crate::specials::{
     DestinationTable, parse_link_border, parse_link_target, parse_numbers, read_hex_string,
-    read_literal_string, string_value,
+    read_literal_string, string_value, text_string,
 };
 use crate::unsupported;
 use crate::xdv::glyph_extent;
@@ -52,6 +52,8 @@ const IDENTITY: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 struct PageInfo {
     page: Option<u32>,
     fonts: BTreeMap<u32, FontSource>,
+    /// Characters of LuaTeX's fonts, with the number of the font and the code.
+    glyphs: Vec<(u32, u32, GlyphInfo)>,
     /// Names of link targets by the number of their object.
     destinations: Vec<(u32, String)>,
     /// Dictionaries by the number of the object in which they will be.
@@ -59,9 +61,42 @@ struct PageInfo {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct FontSource {
-    name: String,
-    entry: MapEntry,
+enum FontSource {
+    /// Font with 8-bit codes, as in `pdftex.map`.
+    Mapped { name: String, entry: MapEntry },
+    /// Font whose 16-bit codes are glyphs.
+    Wide {
+        path: String,
+        /// Face in a font collection.
+        index: u32,
+        /// Units per em, if the size in the file is meant for outlines with 1000 of them.
+        units: f64,
+        is_vertical: bool,
+    },
+    /// Font whose glyphs a program in Lua draws.
+    Lua { name: String },
+}
+
+/// Character of a font as LuaTeX knows it.
+#[derive(Debug, Clone, PartialEq)]
+struct GlyphInfo {
+    /// Width in em, as in the `/Widths` of the font.
+    width: f64,
+    text: String,
+}
+
+/// Font that the pages use.
+#[derive(Debug, Clone)]
+struct PageFont {
+    source: FontSource,
+    shape: Option<PageFontShape>,
+    glyphs: BTreeMap<u32, GlyphInfo>,
+}
+
+#[derive(Debug, Clone)]
+enum PageFontShape {
+    Tex(Arc<TexFont>),
+    Wide(Arc<OutlineFont>),
 }
 
 impl PageInfo {
@@ -75,7 +110,7 @@ impl PageInfo {
                 ["P", _] => info.page = number(1),
                 ["F", _, name, file, encoding, slant, extend] => {
                     let thousandth = |text: &str| text.parse::<f32>().unwrap_or(0.0) / 1000.0;
-                    let font = FontSource {
+                    let font = FontSource::Mapped {
                         name: name.to_owned(),
                         entry: MapEntry {
                             font_file: file.to_owned(),
@@ -85,6 +120,29 @@ impl PageInfo {
                         },
                     };
                     info.fonts.extend(number(1).map(|number| (number, font)));
+                }
+                ["W", _, path, _, _, vertical] => {
+                    let font = FontSource::Wide {
+                        path: path.to_owned(),
+                        index: number(3).unwrap_or(0),
+                        units: number(4).map_or(1000.0, f64::from).clamp(16.0, 16384.0),
+                        is_vertical: vertical == "1",
+                    };
+                    info.fonts.extend(number(1).map(|number| (number, font)));
+                }
+                ["U", _, name] => {
+                    let name = name.to_owned();
+                    let font = number(1).map(|number| (number, FontSource::Lua { name }));
+                    info.fonts.extend(font);
+                }
+                ["G", _, _, width, text] => {
+                    let glyph = GlyphInfo {
+                        width: width.parse::<i32>().map_or(0.0, f64::from) / 1e4,
+                        text: utf16_text(text),
+                    };
+                    let codes = number(1).zip(number(2));
+                    info.glyphs
+                        .extend(codes.map(|(font, code)| (font, code, glyph)));
                 }
                 ["D", _, name] => info
                     .destinations
@@ -102,7 +160,7 @@ impl PageInfo {
 /// Text state of a content stream.
 #[derive(Debug, Clone)]
 struct Text {
-    font: Option<Arc<TexFont>>,
+    font: Option<Arc<PageFont>>,
     size: f64,
     /// Matrix at the start of the line.
     line: [f64; 6],
@@ -110,6 +168,8 @@ struct Text {
     pen: f64,
     /// Whether the text only moves the pen.
     is_hidden: bool,
+    /// `/ActualText` for the glyphs that follow, empty once the first of them has it.
+    replacement: Option<String>,
 }
 
 /// Token of a content stream.
@@ -123,15 +183,15 @@ enum Token<'a> {
     Operator(&'a [u8]),
 }
 
-/// Turns the pages of pdfTeX's output into scenes.
+/// Turns the pages of pdfTeX's or LuaTeX's output into scenes.
 #[derive(Debug, Clone)]
 pub(crate) struct PdfPageTranslator {
     page_count: u32,
     gfx: PageGraphics,
     destinations: DestinationTable,
-    /// Bookmarks and the like, which pdfTeX writes at the end.
+    /// Bookmarks and the like, which come at the end.
     document: DocumentRecord,
-    fonts: BTreeMap<u32, (FontSource, Option<Arc<TexFont>>)>,
+    fonts: BTreeMap<u32, Arc<PageFont>>,
     /// What the objects used on the current page cost so far, see [`MAX_OBJECT_BYTES`].
     used_bytes: usize,
 }
@@ -188,9 +248,16 @@ impl PdfPageTranslator {
                 .define_object(object_name(*number), &dictionary, None);
         }
         self.load_fonts(info.fonts, to);
+        for (font, code, glyph) in info.glyphs {
+            if let Some(font) = self.fonts.get_mut(&font)
+                && font.glyphs.get(&code) != Some(&glyph)
+            {
+                Arc::make_mut(font).glyphs.insert(code, glyph);
+            }
+        }
 
         let missing = || {
-            let message = "pdfTeX wrote no page, as with \\pdfdraftmode=1";
+            let message = "TeX wrote no page, as with \\pdfdraftmode=1";
             TexBridgeError::Protocol(message.to_owned())
         };
         let number = info.page.ok_or_else(missing)?;
@@ -263,7 +330,7 @@ impl PdfPageTranslator {
             };
             if find_entry(&entries, "Type") == Some("/Catalog") {
                 self.read_catalog(&entries);
-            } else if find_entry(&entries, "PTEX.Fullbanner").is_some() {
+            } else if entries.iter().any(|(key, _)| is_banner(key)) {
                 self.read_info(&entries);
             }
         }
@@ -290,7 +357,7 @@ impl PdfPageTranslator {
         }
     }
 
-    /// Reads the information dictionary, without what pdfTeX adds to it by itself.
+    /// Reads the information dictionary, without what TeX adds to it by itself.
     fn read_info(&mut self, info: &Entries) {
         let own = |key: &str| {
             key.starts_with("PTEX.")
@@ -387,29 +454,41 @@ impl PdfPageTranslator {
             if self
                 .fonts
                 .get(&number)
-                .is_some_and(|(known, _)| *known == source)
+                .is_some_and(|known| known.source == source)
             {
                 continue;
             }
-            let loaded = to
-                .resolver
-                .load_mapped_font(&source.name, &source.entry, to.vfs);
-            let font = match loaded {
-                Some(loaded) => {
-                    if let Some(warning) = loaded.warning {
-                        self.gfx.warn_once(warning);
+            let (shape, warning) = match &source {
+                FontSource::Mapped { name, entry } => {
+                    match to.resolver.load_mapped_font(name, entry, to.vfs) {
+                        Some(loaded) => (Some(PageFontShape::Tex(loaded.font)), loaded.warning),
+                        None => {
+                            let warning = format!(
+                                "metrics of font `{name}` were not found; its text is missing"
+                            );
+                            (None, Some(warning))
+                        }
                     }
-                    Some(loaded.font)
                 }
-                None => {
-                    self.gfx.warn_once(format!(
-                        "metrics of font `{}` were not found; its text is missing",
-                        source.name
-                    ));
-                    None
+                FontSource::Wide { path, index, .. } => {
+                    let loaded = to.resolver.load_native_font(path, *index, to.vfs);
+                    (Some(PageFontShape::Wide(loaded.font)), loaded.warning)
+                }
+                FontSource::Lua { name } => {
+                    let warning =
+                        format!("font `{name}` is drawn by a program in Lua; its text is missing");
+                    (None, Some(warning))
                 }
             };
-            self.fonts.insert(number, (source, font));
+            if let Some(warning) = warning {
+                self.gfx.warn_once(warning);
+            }
+            let font = PageFont {
+                source,
+                shape,
+                glyphs: BTreeMap::new(),
+            };
+            self.fonts.insert(number, Arc::new(font));
         }
     }
 
@@ -452,7 +531,10 @@ impl PdfPageTranslator {
             line: IDENTITY,
             pen: 0.0,
             is_hidden: false,
+            replacement: None,
         };
+        // Whether each open marked content has a text of its own.
+        let mut marked = Vec::new();
         let mut saved_text = Vec::new();
         let mut operands: Vec<Token<'_>> = Vec::new();
         let mut lexer = Lexer { source: content };
@@ -488,7 +570,7 @@ impl PdfPageTranslator {
                             "font /{name} is not one of TeX's; its text is missing"
                         ));
                     }
-                    text.font = font.and_then(|(_, font)| font.clone());
+                    text.font = font.cloned();
                     text.size = numbers.last().copied().unwrap_or(0.0);
                 }
                 b"Td" => {
@@ -501,6 +583,20 @@ impl PdfPageTranslator {
                     if let Some(matrix) = numbers.first_chunk::<6>() {
                         text.line = *matrix;
                         text.pen = 0.0;
+                    }
+                }
+                b"BMC" | b"BDC" => {
+                    // An outer text counts for everything inside.
+                    let replacement = actual_text(&operands)
+                        .filter(|_| text.replacement.is_none() && shows_once(&lexer));
+                    marked.push(replacement.is_some());
+                    if replacement.is_some() {
+                        text.replacement = replacement;
+                    }
+                }
+                b"EMC" => {
+                    if marked.pop() == Some(true) {
+                        text.replacement = None;
                     }
                 }
                 b"TJ" | b"Tj" => self.show(&mut text, &operands, to)?,
@@ -544,7 +640,11 @@ impl PdfPageTranslator {
                     } else if operator == b"Q"
                         && let Some(saved) = saved_text.pop()
                     {
-                        text = saved;
+                        let replacement = text.replacement.take();
+                        text = Text {
+                            replacement,
+                            ..saved
+                        };
                     }
                     let operator = String::from_utf8_lossy(operator);
                     let operands = to_operands(&operands);
@@ -563,15 +663,25 @@ impl PdfPageTranslator {
         operands: &[Token<'_>],
         to: &mut Surroundings<'_>,
     ) -> Result<(), TexBridgeError> {
-        let size = text.size;
         let Some(font) = text.font.clone() else {
             return Ok(());
         };
-        let TexFontShape::Outline { font: face, glyphs } = &font.shape else {
-            self.gfx
-                .warn_once("a virtual font was used as an outline font".to_owned());
-            return Ok(());
+        // The size in the file is `scale` times smaller than that of the text.
+        let (face, scale) = match (&font.shape, &font.source) {
+            (Some(PageFontShape::Tex(font)), _) => match &font.shape {
+                TexFontShape::Outline { font, .. } => (font, 1.0),
+                TexFontShape::Virtual(_) => {
+                    self.gfx
+                        .warn_once("a virtual font was used as an outline font".to_owned());
+                    return Ok(());
+                }
+            },
+            (Some(PageFontShape::Wide(face)), FontSource::Wide { units, .. }) => {
+                (face, units / 1000.0)
+            }
+            _ => return Ok(()),
         };
+        let size = text.size * scale;
         if !(size > 0.0 && size <= 1e5) {
             self.gfx
                 .warn("ignored text of an impossible size".to_owned());
@@ -593,14 +703,30 @@ impl PdfPageTranslator {
             self.gfx.user_origin()
         };
 
+        if matches!(
+            font.source,
+            FontSource::Wide {
+                is_vertical: true,
+                ..
+            }
+        ) {
+            self.gfx
+                .warn_once("drew vertical text of a font horizontally".to_owned());
+        }
+        let is_wide = matches!(font.source, FontSource::Wide { .. });
+
         let is_hidden = text.is_hidden;
+        let has_replacement = text.replacement.is_some();
+        // How much wider the last character is than the distance that the PDF file moves on.
+        let mut excess = 0.0;
         let mut run = Word::new(text.pen);
         for operand in operands {
             match operand {
                 Token::Number(value) => {
-                    let gap = -value / 1000.0 * size;
+                    let gap = -value / 1000.0 * text.size;
                     text.pen += gap;
-                    let is_kern = gap.abs() < WORD_GAP * size;
+                    let is_kern = has_replacement || (gap - excess).abs() < WORD_GAP * size;
+                    excess = 0.0;
                     match run.glyphs.last_mut() {
                         Some(last) if is_kern => last.x_advance += gap as f32,
                         _ => {
@@ -613,10 +739,17 @@ impl PdfPageTranslator {
                     }
                 }
                 Token::Text(codes) => {
-                    for code in codes {
-                        let glyph = glyphs.get(usize::from(*code)).cloned().unwrap_or_default();
-                        let advance = font.pdf_width(u32::from(*code)) * size;
-                        let glyph_id = u32::from(glyph.glyph);
+                    for code in codes.chunks(if is_wide { 2 } else { 1 }) {
+                        let code = code
+                            .iter()
+                            .fold(0, |code, byte| code << 8 | u32::from(*byte));
+                        let (glyph_id, mut glyph_text, width) = font.glyph(code);
+                        // The first glyph stands for the whole text.
+                        if let Some(replacement) = &mut text.replacement {
+                            glyph_text = std::mem::take(replacement);
+                        }
+                        let advance = width * text.size;
+                        excess = advance * (scale - 1.0);
                         let (above, below) = glyph_extent(Some(face), glyph_id);
                         run.above = run.above.max(above);
                         run.below = run.below.max(below);
@@ -626,7 +759,7 @@ impl PdfPageTranslator {
                             x_advance: advance as f32,
                             x_offset: 0.0,
                             y_offset: 0.0,
-                            unicode_cluster: glyph.text,
+                            unicode_cluster: glyph_text,
                         });
                         text.pen += advance;
                     }
@@ -929,6 +1062,81 @@ impl PdfPageTranslator {
     }
 }
 
+impl PageFont {
+    /// Returns the glyph, the text and the width in em of a character.
+    fn glyph(&self, code: u32) -> (u32, String, f64) {
+        let info = self.glyphs.get(&code);
+        let text = info.map(|info| info.text.clone()).unwrap_or_default();
+        match &self.shape {
+            Some(PageFontShape::Tex(font)) => {
+                let glyph = match &font.shape {
+                    TexFontShape::Outline { glyphs, .. } => glyphs.get(code as usize).cloned(),
+                    TexFontShape::Virtual(_) => None,
+                };
+                let EncodedGlyph { glyph, text: known } = glyph.unwrap_or_default();
+                let text = if text.is_empty() { known } else { text };
+                let width = info.map_or_else(|| font.pdf_width(code), |info| info.width);
+                (u32::from(glyph), text, width)
+            }
+            Some(PageFontShape::Wide(face)) => {
+                let width = info.map_or(0.0, |info| info.width);
+                (face.glyph_at(code), text, width)
+            }
+            None => (0, text, 0.0),
+        }
+    }
+}
+
+/// Reads the UTF-16 text of a character in hexadecimal digits, as in a `/ToUnicode`.
+fn utf16_text(digits: &str) -> String {
+    let units: Option<Vec<u16>> = digits
+        .as_bytes()
+        .chunks(4)
+        .map(|unit| u16::from_str_radix(std::str::from_utf8(unit).ok()?, 16).ok())
+        .collect();
+    String::from_utf16(&units.unwrap_or_default()).unwrap_or_default()
+}
+
+/// Returns the `/ActualText` in the property list of a marked content.
+fn actual_text(operands: &[Token<'_>]) -> Option<String> {
+    let at = operands
+        .iter()
+        .position(|token| matches!(token, Token::Name(name) if name == "ActualText"))?;
+    match operands.get(at + 1)? {
+        Token::Text(bytes) => Some(text_string(bytes)),
+        _ => None,
+    }
+}
+
+/// Whether the marked content that begins at `lexer` shows text once. Only then can a run of glyphs
+/// take over its `/ActualText`. Longer ones, such as formulas, keep the texts of their glyphs.
+fn shows_once(lexer: &Lexer<'_>) -> bool {
+    let mut lexer = lexer.clone();
+    let (mut depth, mut shown) = (0, 0);
+    for _ in 0..MAX_MARKED_TOKENS {
+        match lexer.next() {
+            Some(Token::Operator(b"BMC" | b"BDC")) => depth += 1,
+            Some(Token::Operator(b"EMC")) if depth > 0 => depth -= 1,
+            Some(Token::Operator(b"EMC")) => return shown == 1,
+            Some(Token::Operator(b"Tj" | b"TJ" | b"Do")) => shown += 1,
+            Some(_) => {}
+            None => return false,
+        }
+        if shown > 1 {
+            return false;
+        }
+    }
+    false
+}
+
+/// Tokens in which the end of a marked content with a text is looked for.
+const MAX_MARKED_TOKENS: usize = 1000;
+
+/// Whether this key of an information dictionary is one that only pdfTeX and LuaTeX write.
+fn is_banner(key: &str) -> bool {
+    key.eq_ignore_ascii_case("PTEX.Fullbanner")
+}
+
 /// Glyphs without a space between them.
 struct Word {
     start: f64,
@@ -1072,7 +1280,7 @@ fn parse_box(value: &str) -> Option<FormBox> {
     })
 }
 
-/// Number of a font named `F12`, after which pdfTeX may add a prefix of the document.
+/// Number of a font named `F12`, after which TeX may add a prefix of the document.
 fn font_number(name: &str) -> Option<u32> {
     let digits = name.strip_prefix('F')?;
     let end = digits
@@ -1220,6 +1428,7 @@ fn reference(source: &[u8]) -> Option<(u32, usize)> {
 
 // ----- Content streams -----------------------------------------------------------------------
 
+#[derive(Clone)]
 struct Lexer<'a> {
     source: &'a [u8],
 }
@@ -1240,7 +1449,9 @@ impl<'a> Lexer<'a> {
                     self.source = &self.source[length..];
                     return Some(Token::Text(text));
                 }
-                b'<' if rest.first() != Some(&b'<') => {
+                // Property lists are read as the names and values in them.
+                b'<' if rest.first() == Some(&b'<') => self.source = &rest[1..],
+                b'<' => {
                     let end = rest.iter().position(|b| *b == b'>');
                     let end = end.map_or(rest.len(), |end| end + 1);
                     let text = read_hex_string(&rest[..end]).unwrap_or_default();

@@ -9,7 +9,8 @@ first visit loads about 15 MB.
 ## Build
 
 Build the TeX files as described in [tools/xetex-wasm](../../tools/xetex-wasm/README.md) and
-[tools/pdftex-wasm](../../tools/pdftex-wasm/README.md), including their source code, and put them at
+[tools/pdftex-wasm](../../tools/pdftex-wasm/README.md), and if you like
+[tools/luatex-wasm](../../tools/luatex-wasm/README.md), including their source code, and put them at
 `web/public/tex`. Then, in `web/`:
 
 ```sh
@@ -36,7 +37,7 @@ A domain of your own can be added in the Cloudflare dashboard, under the Worker'
 
 ## Licenses
 
-`pdftex.wasm` and `xetex.wasm` contain code under the GNU GPL, so the site has to offer its source code.
+`pdftex.wasm`, `luahbtex.wasm` and `xetex.wasm` contain code under the GNU GPL, so the site has to offer its source code.
 `build.sh` puts it on the site itself, with the license texts of everything else, and links it all from
 `licenses.html`. Don't remove `tex/source` or that page, and pack the source again whenever the
 engines are rebuilt.

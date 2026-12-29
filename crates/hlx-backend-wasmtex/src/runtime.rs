@@ -30,6 +30,8 @@ pub(crate) struct Runtime {
     xetex: Module,
     /// Compiled for the first document that needs it; `None` if the bundle has no pdfTeX.
     pdftex: OnceLock<Option<Module>>,
+    /// Compiled for the first document that needs it; `None` if the bundle has no LuaHBTeX.
+    luahbtex: OnceLock<Option<Module>>,
     /// Compiled for the first document that needs it.
     bibtex: OnceLock<Module>,
     /// Compiled for the first document that needs it; `None` if the bundle does not have it.
@@ -75,6 +77,7 @@ impl Runtime {
             tree: Arc::new(tree?),
             xetex: xetex?,
             pdftex: OnceLock::new(),
+            luahbtex: OnceLock::new(),
             bibtex: OnceLock::new(),
             makeindex: OnceLock::new(),
             biber: OnceLock::new(),
@@ -90,13 +93,29 @@ impl Runtime {
 
     /// Returns `None` if the bundle has no pdfTeX, or no format for it.
     pub(crate) fn pdftex(&self) -> Result<Option<&Module>, WasmTexError> {
-        if let Some(module) = self.pdftex.get() {
+        self.with_format(&self.pdftex, "pdftex", TexFormat::PdfTex)
+    }
+
+    /// Returns `None` if the bundle has no LuaHBTeX, or no format for it.
+    pub(crate) fn luahbtex(&self) -> Result<Option<&Module>, WasmTexError> {
+        self.with_format(&self.luahbtex, "luahbtex", TexFormat::LuaLatex)
+    }
+
+    fn with_format<'a>(
+        &self,
+        cell: &'a OnceLock<Option<Module>>,
+        name: &str,
+        format: TexFormat,
+    ) -> Result<Option<&'a Module>, WasmTexError> {
+        if let Some(module) = cell.get() {
             return Ok(module.as_ref());
         }
-        let has_format = self.tree.has_format(TexFormat::PdfTex)?;
-        let module = compile_optional(&self.engine, self.source.as_ref(), "pdftex")?;
-        let module = module.filter(|_| has_format);
-        Ok(self.pdftex.get_or_init(|| module).as_ref())
+        let module = if self.tree.has_format(format)? {
+            compile_optional(&self.engine, self.source.as_ref(), name)?
+        } else {
+            None
+        };
+        Ok(cell.get_or_init(|| module).as_ref())
     }
 
     pub(crate) fn bibtex(&self) -> Result<&Module, WasmTexError> {

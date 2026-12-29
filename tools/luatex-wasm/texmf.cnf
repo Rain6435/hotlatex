@@ -1,0 +1,71 @@
+% Configuration of the TeX engines in the browser. The host serves this tree at /texmf.
+TEXMF = /texmf
+TEXMFDBS = !!/texmf
+TEXFORMATS = .;/texmf/web2c
+TEXPOOL = .
+% Also the place of cp227.tcx while the format is made.
+WEB2C = .;/texmf/web2c
+TEXINPUTS.bibtex = .
+TEXINPUTS = .;!!/texmf/tex/{lualatex,latex,luatex,generic,}//
+% Lua modules.
+LUAINPUTS = .;!!/texmf/scripts//;!!/texmf/tex/{lualatex,latex,luatex,generic,}//
+CLUAINPUTS = .
+MPINPUTS = .;!!/texmf/metapost//
+% Where luaotfload keeps what it has read from fonts.
+TEXMFCACHE = /texmf
+% The same for LuaTeX-ja and luamplib, next to it.
+TEXMFVAR = /texmf/luatex-cache
+TEXMFCONFIG = /texmf
+TEXMFHOME = /texmf
+BIBINPUTS = .;!!/texmf/bibtex/bib//
+BSTINPUTS = .;!!/texmf/bibtex/bst//
+TFMFONTS = .;!!/texmf/fonts/tfm//
+VFFONTS = .;!!/texmf/fonts/vf//
+T1FONTS = .;!!/texmf/fonts/type1//
+OPENTYPEFONTS = .;!!/texmf/fonts/{opentype,truetype}//
+TTFONTS = .;!!/texmf/fonts/truetype//
+OSFONTDIR = .
+SFDFONTS = .
+FONTFEATURES = .
+FONTCIDMAPS = .
+AFMFONTS = .
+ENCFONTS = .;!!/texmf/fonts/enc//
+CMAPFONTS = .;!!/texmf/fonts/cmap//
+TEXFONTMAPS = .;!!/texmf/fonts/map//
+MISCFONTS = .;!!/texmf/fonts/misc//
+
+shell_escape = f
+openout_any = a
+openin_any = a
+parse_first_line = f
+file_line_error_style = t
+
+% As in TeX Live, but with less memory for TFM fonts, which are part of every checkpoint.
+main_memory = 5000000
+extra_mem_top = 0
+extra_mem_bot = 0
+font_mem_size = 2000000
+font_max = 9000
+hash_extra = 600000
+pool_size = 6250000
+string_vacancies = 90000
+max_strings = 500000
+pool_free = 47500
+buf_size = 200000
+trie_size = 1000000
+hyph_size = 8191
+nest_size = 1000
+max_in_open = 15
+param_size = 20000
+save_size = 200000
+stack_size = 10000
+dvi_buf_size = 16384
+expand_depth = 10000
+error_line = 254
+half_error_line = 238
+max_print_line = 10000
+
+ent_str_size = 250
+glob_str_size = 200000
+max_strings.bibtex = 100000
+hash_size.bibtex = 100000

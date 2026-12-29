@@ -442,24 +442,29 @@ fn name_positions<'a>(dict: &'a str, key: &'a str) -> impl Iterator<Item = usize
 /// Longest text, in characters, that is taken from a dictionary.
 const MAX_TEXT_CHARS: usize = 8000;
 
-/// Returns the text string of `key`, trimmed and without control characters.
-///
-/// Texts are UTF-16 or UTF-8 with a byte order mark, or in PDFDocEncoding. XeTeX writes characters
-/// that the document did not escape as UTF-8 without a mark, which is recognized too.
-pub(crate) fn text_value(entries: &Entries, key: &str) -> Option<String> {
-    let bytes = read_string_bytes(find_entry(entries, key)?)?;
-    let text = if let Some(utf16) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+/// Decodes a text string: UTF-16 or UTF-8 with a byte order mark, or PDFDocEncoding.
+pub(crate) fn text_string(bytes: &[u8]) -> String {
+    if let Some(utf16) = bytes.strip_prefix(&[0xFE, 0xFF]) {
         decode_utf16(utf16, u16::from_be_bytes)
     } else if let Some(utf16) = bytes.strip_prefix(&[0xFF, 0xFE]) {
         decode_utf16(utf16, u16::from_le_bytes)
     } else if let Some(utf8) = bytes.strip_prefix(b"\xEF\xBB\xBF") {
         String::from_utf8_lossy(utf8).into_owned()
     } else {
-        match std::str::from_utf8(&bytes) {
+        match std::str::from_utf8(bytes) {
             Ok(text) if !text.is_ascii() => text.to_owned(),
             _ => bytes.iter().copied().map(pdf_doc_char).collect(),
         }
-    };
+    }
+}
+
+/// Returns the text string of `key`, trimmed and without control characters.
+///
+/// Texts are UTF-16 or UTF-8 with a byte order mark, or in PDFDocEncoding. XeTeX writes characters
+/// that the document did not escape as UTF-8 without a mark, which is recognized too.
+pub(crate) fn text_value(entries: &Entries, key: &str) -> Option<String> {
+    let bytes = read_string_bytes(find_entry(entries, key)?)?;
+    let text = text_string(&bytes);
     let text = text.chars().map(|c| if c == '\n' { ' ' } else { c });
     let text: String = text
         .filter(|c| !c.is_control())

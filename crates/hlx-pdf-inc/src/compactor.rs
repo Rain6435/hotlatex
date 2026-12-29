@@ -20,7 +20,7 @@ use crate::content::{
 };
 use crate::error::{ComplianceIssue, ComplianceIssueKind, PdfError};
 use crate::export::{ExportConfig, SRGB_ICC_PROFILE, build_xmp_metadata};
-use crate::font_registry::{CidWidthEntry, FontProgramFormat};
+use crate::font_registry::{CidWidthEntry, FontProgramFormat, own_texts};
 use crate::image_codec::{DecodedImage, ImageColorSpace, decode_image_for_pdf};
 use crate::page_tree::{BalancedPageTree, PageLeaf, PageTreeNode, PagesBranch};
 use crate::properties::{CatalogLinks, InfoTexts, PropertyObjects, PropertyRefs};
@@ -224,6 +224,7 @@ pub fn compact_export(
                     pdf_resource_name: &sub.pdf_resource_name,
                     metrics: &sub.metrics,
                     remapper: &sub.remapper,
+                    texts: &sub.texts,
                 },
             );
         }
@@ -691,12 +692,10 @@ fn collect_export_resources(
                             glyph_id: glyph.glyph_id,
                         });
                     }
-                    let gid = glyph.glyph_id as u16;
-                    gids.insert(gid);
-                    if !glyph.unicode_cluster.is_empty() {
-                        umap.entry(gid)
-                            .or_insert_with(|| glyph.unicode_cluster.clone());
-                    }
+                    gids.insert(glyph.glyph_id as u16);
+                }
+                for (glyph, text) in own_texts(&run.glyphs) {
+                    umap.entry(glyph as u16).or_insert_with(|| text.to_owned());
                 }
             }
             SceneKind::Image(image) => {

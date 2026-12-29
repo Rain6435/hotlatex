@@ -22,6 +22,7 @@ struct Reader {
     pages: PdfPageTranslator,
     resources: ResourceRegistry,
     resolver: TexAssetResolver,
+    vfs: Vfs,
 }
 
 impl Reader {
@@ -34,6 +35,7 @@ impl Reader {
             pages: PdfPageTranslator::new(),
             resources: ResourceRegistry::new(),
             resolver: TexAssetResolver::from_config(&config),
+            vfs: Vfs::new(),
         }
     }
 
@@ -41,7 +43,7 @@ impl Reader {
         let mut surroundings = Surroundings {
             resources: &mut self.resources,
             resolver: &mut self.resolver,
-            vfs: &Vfs::new(),
+            vfs: &self.vfs,
         };
         self.pages.push_page(pdf, info, &mut surroundings)
     }
@@ -397,4 +399,67 @@ fn transparency_groups_become_layers() {
         assert_eq!((square.opacity, square.children.len()), (0.5, 1));
         assert_eq!(square.compositing.blend_mode, BlendMode::Multiply);
     }
+}
+
+/// The text and the glyphs of each run.
+fn runs(page: &PageScene) -> Vec<(String, Vec<u32>, f32)> {
+    let runs = page.items.iter().filter_map(|item| match &item.kind {
+        SceneKind::GlyphRun(run) => Some(run),
+        _ => None,
+    });
+    runs.map(|run| {
+        let glyphs = run.glyphs.iter().map(|glyph| glyph.glyph_id).collect();
+        (run.unicode_text(), glyphs, run.font_size_pt)
+    })
+    .collect()
+}
+
+#[test]
+fn fonts_of_luatex_have_two_bytes_for_each_glyph() {
+    let mut reader = Reader::new();
+    let font = include_bytes!("../../hlx-backend/assets/DejaVuSerif.ttf");
+    reader.vfs.mount_file("f.ttf", font.to_vec()).unwrap();
+    let info = "P\t3\nW\t1\tf.ttf\t0\t1000\t0\nG\t1\t36\t7220\t0041\nG\t1\t37\t7350\t\n\
+                G\t1\t38\t7650\t00660069\nG\t1\t39\t8020\tD835DC4E\n";
+    let content = "BT /F1 10 Tf 1 0 0 1 20 50 Tm [<00240026>-900<0027>]TJ ET";
+    let page = reader.page(&page_file(content, "", ""), info);
+    let expected = [
+        ("Afi".to_owned(), vec![36, 38], 10.0),
+        ("\u{1D44E}".to_owned(), vec![39], 10.0),
+    ];
+    assert_eq!(runs(&page), expected);
+    let first = rect(&page.items[0]);
+    let second = rect(&page.items[1]);
+    assert!((first[0] - 20.0).abs() < 1e-6 && (first[2] - 34.87).abs() < 1e-3);
+    assert!((second[0] - 43.87).abs() < 1e-3, "{second:?}");
+    assert_eq!(reader.warnings(), "");
+}
+
+#[test]
+fn a_replacement_text_belongs_to_the_first_glyph() {
+    let mut reader = Reader::new();
+    let font = include_bytes!("../../hlx-backend/assets/DejaVuSerif.ttf");
+    reader.vfs.mount_file("f.ttf", font.to_vec()).unwrap();
+    let info = "P\t3\nW\t1\tf.ttf\t0\t1000\t0\nG\t1\t36\t7220\t0041\n";
+    let content = "BT /F1 10 Tf <0024>Tj ET /Span<</ActualText<FEFF0928093F>>>BDC q BT /F1 10 Tf \
+                   [<0024> -900 <0024>]TJ ET Q EMC /Artifact BMC EMC \
+                   BT /F1 10 Tf <0024>Tj ET /Span<</ActualText(b)>>BDC BT /F1 10 Tf <0024>Tj ET \
+                   BT /F1 10 Tf <0024>Tj ET EMC /Span<</ActualText(out)>>BDC /P BMC \
+                   /Span<</ActualText(in)>>BDC BT /F1 10 Tf <00240024>Tj ET EMC EMC EMC";
+    let page = reader.page(&page_file(content, "", ""), info);
+    let texts: Vec<String> = runs(&page).into_iter().map(|(text, ..)| text).collect();
+    assert_eq!(texts, ["A", "\u{928}\u{93F}", "A", "A", "A", "out"]);
+}
+
+#[test]
+fn fonts_that_lua_draws_are_reported() {
+    let mut reader = Reader::new();
+    let content = "BT /F1 10 Tf <24>Tj ET";
+    let page = reader.page(&page_file(content, "", ""), "P\t3\nU\t1\tmine\n");
+    assert!(page.items.is_empty());
+    assert!(
+        reader
+            .warnings()
+            .contains("`mine` is drawn by a program in Lua")
+    );
 }

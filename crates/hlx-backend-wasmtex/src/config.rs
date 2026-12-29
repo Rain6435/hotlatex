@@ -35,7 +35,7 @@ impl Default for Limits {
             pages: 10_000,
             stall: Duration::from_secs(30),
             pass: Duration::from_secs(300),
-            checkpoints: 128 << 20,
+            checkpoints: 256 << 20,
         }
     }
 }

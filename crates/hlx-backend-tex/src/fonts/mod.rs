@@ -48,6 +48,8 @@ pub(crate) struct OutlineFont {
     pub(crate) descriptor: FontDescriptor,
     bytes: Arc<[u8]>,
     units_per_em: f32,
+    /// See [`ConvertedFont::first_glyph`].
+    first_glyph: u16,
     /// Lowest and highest point per glyph in em, computed on first use.
     extents: Mutex<HashMap<u32, Option<(f32, f32)>>>,
 }
@@ -78,9 +80,20 @@ impl OutlineFont {
         Ok(Self {
             descriptor,
             units_per_em: f32::from(units_per_em),
+            first_glyph: 0,
             bytes,
             extents: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// The glyph at `position` in the font file, which differs for Type 1 fonts.
+    pub(crate) fn glyph_at(&self, position: u32) -> u32 {
+        match u32::from(self.first_glyph) {
+            0 => position,
+            first if position == 0 => first,
+            first if position == first => 0,
+            _ => position,
+        }
     }
 
     /// Returns the lowest and highest point of a glyph above the baseline, in em.
@@ -213,19 +226,24 @@ impl FontLoader {
             .read_path(path)
             .ok_or_else(|| "the file cannot be read".to_owned())
             .and_then(|bytes| {
+                let mut first_glyph = 0;
                 let bytes = if bytes.starts_with(b"ttcf") {
                     opentype::from_collection(&bytes, index)
                         .ok_or("the font collection is damaged")?
                         .into()
                 } else if bytes.starts_with(b"%!") || bytes.starts_with(&[0x80, 1]) {
-                    opentype::from_type1(&bytes, 0.0, 1.0)
-                        .ok_or("the Type 1 font is damaged")?
-                        .bytes
-                        .into()
+                    let converted = opentype::from_type1(&bytes, 0.0, 1.0)
+                        .ok_or("the Type 1 font is damaged")?;
+                    first_glyph = converted.first_glyph;
+                    converted.bytes.into()
                 } else {
                     bytes
                 };
-                OutlineFont::new(bytes, path)
+                let font = OutlineFont::new(bytes, path)?;
+                Ok(OutlineFont {
+                    first_glyph,
+                    ..font
+                })
             });
         let loaded = match font {
             Ok(font) => Loaded {
@@ -452,6 +470,7 @@ impl FontLoader {
                 ..descriptor
             },
             units_per_em: f32::from(units_per_em),
+            first_glyph: 0,
             bytes,
             extents: Mutex::new(HashMap::new()),
         })

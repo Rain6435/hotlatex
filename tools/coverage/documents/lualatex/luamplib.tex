@@ -1,0 +1,15 @@
+% !TeX program = lualatex
+\documentclass{article}
+\usepackage{luamplib}
+\begin{document}
+\begin{mplibcode}
+beginfig(1);
+  u := 1cm;
+  fill fullcircle scaled 2u withcolor .8[red,white];
+  draw fullcircle scaled 2u withpen pencircle scaled 2;
+  for i=0 upto 11: draw (0.8u,0) rotated (30i) -- (u,0) rotated (30i); endfor
+  drawarrow origin -- (0,.7u); drawarrow origin -- (.5u,0);
+  label.bot(btex $r=\sqrt{x^2+y^2}$ etex, (0,-1.1u));
+endfig;
+\end{mplibcode}
+\end{document}

@@ -19,11 +19,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <wasm_simd128.h>
 
 #define IMPORT(name) __attribute__((import_module("hlx"), import_name(#name))) extern
 
-/* Opens a file and returns its descriptor, or a negated errno. */
+/* Opens a file and returns its descriptor, or a negated errno. With `write`, the file is made, and
+   without `append` it loses its contents. */
 IMPORT(open) int host_open(const char *path, int write, int append);
 /* Returns 0 for no file, 1 for a file and 2 for a directory; stores the size of a file. */
 IMPORT(stat) int host_stat(const char *path, int *size);
@@ -49,7 +51,16 @@ static void fill_stat(struct stat *st, int kind, int size) {
 }
 
 int __syscall_openat(int dirfd, const char *path, int flags, ...) {
-    return open_fd(path, (flags & O_ACCMODE) != O_RDONLY, (flags & O_APPEND) != 0);
+    if ((flags & O_ACCMODE) == O_RDONLY)
+        return open_fd(path, 0, 0);
+    int size, keeps = !(flags & O_TRUNC);
+    if (!(flags & O_CREAT) && host_stat(path, &size) != 1)
+        return -ENOENT;
+    int fd = open_fd(path, 1, keeps);
+    /* The host starts at the end of a file that is kept. */
+    if (fd >= 0 && keeps && !(flags & O_APPEND))
+        lseek(fd, 0, SEEK_SET);
+    return fd;
 }
 
 int __syscall_stat64(const char *path, struct stat *st) {
@@ -117,11 +128,37 @@ static uintptr_t heap_limit = 0x7fff0000u;
 
 uintptr_t *emscripten_get_sbrk_ptr(void) { return &heap_end; }
 
+/* Copy of the memory from the first checkpoint, see `hlx_keep_copy`, or 0. */
+static uintptr_t saved_copy;
+
+/* Moves the copy, so that the heap can reach `end`. If there is no room for that, the copy is lost
+   and the heap takes its place. */
+static void make_room(int64_t end) {
+    const int64_t headroom = 64 << 20, lists = 4 << 20;
+    int64_t address = (end + headroom) & ~(int64_t)0xffff;
+    if (2 * address + lists < 0x7fff0000 && emscripten_resize_heap(2 * address + lists)) {
+        memmove((void *)(uintptr_t)address, (void *)saved_copy, heap_end);
+        heap_limit = saved_copy = address;
+    } else {
+        saved_copy = 0;
+        heap_limit = 0x7fff0000u;
+    }
+}
+
+/* Grows the memory by more than needed, since hosts take about a millisecond each time. */
+static int grow_memory(int64_t end) {
+    const int64_t step = 16 << 20;
+    return (end + step < 0x7fff0000 && emscripten_resize_heap((size_t)(end + step))) ||
+           emscripten_resize_heap((size_t)end);
+}
+
 void *_sbrk64(int64_t increment) {
     uintptr_t old = heap_end;
     int64_t end = (int64_t)old + ((increment + 15) & ~(int64_t)15);
+    if (saved_copy && end > (int64_t)heap_limit)
+        make_room(end);
     if (end < (int64_t)(uintptr_t)&__heap_base || end > (int64_t)heap_limit ||
-        (end > (int64_t)emscripten_get_heap_size() && !emscripten_resize_heap((size_t)end))) {
+        (end > (int64_t)emscripten_get_heap_size() && !grow_memory(end))) {
         errno = ENOMEM;
         return (void *)-1;
     }
@@ -131,19 +168,34 @@ void *_sbrk64(int64_t increment) {
 
 void *sbrk(intptr_t increment) { return _sbrk64(increment); }
 
-#if defined HLX_XETEX || defined HLX_PDFTEX
+#if defined HLX_XETEX || defined HLX_PDFTEX || defined HLX_LUATEX
 
 #define EXTERN extern
-#ifdef HLX_XETEX
+#ifdef HLX_LUATEX
+#include "ptexlib.h"
+#define FILE_OF(input) (input)
+#define EQTB eqtb
+#define inopen in_open
+#define inputfile input_file
+#define readopen read_open
+#define readfile read_file
+#elif defined HLX_XETEX
 #include "xetexd.h"
 #define FILE_OF(input) ((input)->f)
+#define EQTB zeqtb
 #else
 #include "pdftexd.h"
 #define FILE_OF(input) (input)
+#define EQTB zeqtb
 #endif
 
 /* Something that the host wants to know about happened since the last safe point. */
-enum { EVENT_LINE = 1, EVENT_PAGE = 2 };
+enum {
+    EVENT_LINE = 1,
+    EVENT_PAGE = 2,
+    /* Instead of `EVENT_PAGE`, if this is no safe point. */
+    EVENT_PAGE_ONLY = 4
+};
 
 IMPORT(watched) int host_watched(int fd);
 IMPORT(safe_point) void host_safe_point(int events);
@@ -164,6 +216,14 @@ void hlx_line_read(FILE *file) {
 }
 
 void hlx_page_shipped(void) { events |= EVENT_PAGE; }
+
+/* Called before a page of LuaTeX, in case there was no safe point since the page before. */
+void hlx_page_begins(void) {
+    if (events & EVENT_PAGE) {
+        events &= ~EVENT_PAGE;
+        host_safe_point(EVENT_PAGE_ONLY);
+    }
+}
 
 /* Called for every macro, so that the host can end a loop that never reaches a safe point. */
 void hlx_expansion(void) {
@@ -208,6 +268,17 @@ EMSCRIPTEN_KEEPALIVE void hlx_pending_dvi(int *out) {
     out[3] = dviptr;
 }
 
+#elif defined HLX_LUATEX
+
+/* The same for the bytes of the PDF file. */
+EMSCRIPTEN_KEEPALIVE void hlx_pending_dvi(int *out) {
+    PDF pdf = static_pdf;
+    strbuf_s *buffer = pdf != NULL && pdf->os != NULL ? pdf->os->buf[PDFOUT_BUF] : NULL;
+    out[0] = buffer ? (int)(intptr_t)buffer->data : 0;
+    out[1] = buffer ? (int)strbuf_offset(buffer) : 0;
+    out[2] = out[3] = 0;
+}
+
 #else
 
 /* The same for the bytes of the PDF file. */
@@ -233,11 +304,19 @@ static void drop_read_ahead(FILE *file) { fseeko(file, ftello(file), SEEK_SET); 
 EMSCRIPTEN_KEEPALIVE void hlx_resume(void) {
     resumed = 1;
     each_input(drop_read_ahead);
+#ifdef HLX_LUATEX
+    main_control();
+    flush_node(text_dir_ptr);
+    final_cleanup();
+    close_files_and_terminate();
+    do_final_end();
+#else
     maincontrol();
     finalcleanup();
     closefilesandterminate();
     fflush(stdout);
     uexit(history == 0 || history == 1 ? 0 : 1);
+#endif
 }
 
 /* Saved memory: a copy of the memory above the heap, against which later states are compared.
@@ -250,9 +329,19 @@ EMSCRIPTEN_KEEPALIVE void hlx_resume(void) {
 
 EMSCRIPTEN_KEEPALIVE uint32_t hlx_heap_end(void) { return (uint32_t)heap_end; }
 
-static uintptr_t saved_copy;
+/* Where the copy is now. */
+EMSCRIPTEN_KEEPALIVE uint32_t hlx_copy_address(void) { return (uint32_t)saved_copy; }
 
-#ifdef HLX_PDFTEX
+/* Tells an engine whose memory is from an earlier checkpoint where the copy is now. */
+EMSCRIPTEN_KEEPALIVE void hlx_copy_moved(uint32_t address) { heap_limit = saved_copy = address; }
+
+#ifdef HLX_LUATEX
+
+/* LuaTeX takes most of its memory from the heap as it needs it. */
+#define TABLE_COUNT 0
+static unsigned char written[1];
+
+#elif defined HLX_PDFTEX
 
 /* pdfTeX has no table that is large enough for the list of written pages. */
 #define TABLE_COUNT 0
@@ -306,6 +395,8 @@ void hlx_eqtb_write(int p) {
 
 #endif
 
+#ifndef HLX_LUATEX
+
 /* Called for the `n`th command in `hash_extra`. What is behind the last one is not put back with
    older memory, so it may hold a later command. */
 void hlx_new_command(int n) {
@@ -313,7 +404,9 @@ void hlx_new_command(int n) {
     zeqtb[EQTB_SIZE + n] = zeqtb[UNDEFINED_COMMAND];
 }
 
-/* Prepares for a copy of the memory at `address`, which the heap may not reach. */
+#endif
+
+/* Prepares for a copy of the memory at `address`. The heap moves it when it gets there. */
 EMSCRIPTEN_KEEPALIVE void hlx_keep_copy(uint32_t address) {
     heap_limit = saved_copy = address;
     memset(written, 0, sizeof written);
@@ -342,10 +435,12 @@ EMSCRIPTEN_KEEPALIVE int hlx_used_ranges(uint32_t end, uint32_t *list) {
     next = unused(next, &hash[hashoffset], &hash[HASH_BASE]);
     next = unused(next, &hash[FONT_ID_BASE + fontmax + 1], &hash[EQTB_SIZE]);
 #endif
+#ifndef HLX_LUATEX
     next = unused(next, &hash[EQTB_SIZE + hashhigh + 1], &hash[hashtop]);
     next = unused(next, &zmem[lomemmax + 1], &zmem[himemmin]);
     next = unused(next, &fontinfo[fmemptr], &fontinfo[fontmemsize]);
     next = unused(next, &strpool[poolptr], &strpool[poolsize]);
+#endif
     qsort(gaps, (next - gaps) / 2, 2 * sizeof *gaps, by_start);
 
     int count = 0;
@@ -365,7 +460,7 @@ EMSCRIPTEN_KEEPALIVE int hlx_written_pages(uint32_t *list) {
     int count = 0;
     for (uint32_t i = 0; i < sizeof written; i++)
         if (written[i])
-            list[count++] = (uint32_t)page_down(zeqtb) + i * PAGE;
+            list[count++] = (uint32_t)page_down(EQTB) + i * PAGE;
     return count;
 }
 

@@ -1,0 +1,21 @@
+% !TeX program = lualatex
+\documentclass{article}
+\begin{filecontents*}[overwrite]{helper.lua}
+local M = {}
+function M.greet(name) tex.print("Hello, " .. name .. "!") end
+function M.read(path)
+  local f = assert(io.open(path)) local n = 0
+  for line in f:lines() do n = n + 1 tex.print(n .. ": " .. line .. "\\par") end
+  f:close()
+end
+return M
+\end{filecontents*}
+\begin{filecontents*}[noheader,overwrite]{data.txt}
+first line
+second line
+\end{filecontents*}
+\begin{document}
+\directlua{helper = require("helper") helper.greet("world")}
+
+\directlua{helper.read("data.txt")}
+\end{document}

@@ -4,6 +4,7 @@ import type { IndexPlanner } from './indexes.ts';
 import type { TexInstallation } from './loadTex.ts';
 import type { ConvertedFigure } from './projectFiles.ts';
 import {
+  asksForLualatex,
   asksForXelatex,
   BEGIN_DOCUMENT,
   isForDvips,
@@ -46,9 +47,11 @@ const STAND_INS: Partial<Record<TexFormat, TexFormat>> = {
   // LaTeX then says what is wrong.
   'pdftex-plain': 'pdftex-pdflatex',
   'pdftex-pdflatex': 'pdflatex',
+  // This can do most of what documents want from LuaLaTeX.
+  'luahbtex-lualatex': 'xelatex',
 };
 
-/** Document that pdfTeX or XeTeX typesets for a `WasmHotLatexEngine`. */
+/** Document that pdfTeX, LuaHBTeX or XeTeX typesets for a `WasmHotLatexEngine`. */
 export class TexDocument {
   readonly #installation: TexInstallation;
   readonly #receiver: PageReceiver;
@@ -189,16 +192,34 @@ export class TexDocument {
 
   #finishPass({ log, end, reads, files }: FinishedPass): void {
     this.#log = log;
-    if (this.#format !== 'xelatex' && asksForXelatex(log)) {
-      this.#asked = { format: 'xelatex', setup: this.#setup() };
-    } else if (this.#format === 'pdftex-pdflatex' && isForDvips(log, reads, files)) {
-      this.#asked = { format: 'pdflatex', setup: this.#setup() };
+    const format = this.#formatAskedBy(log, reads, files);
+    if (format) {
+      this.#asked = { format, setup: this.#setup() };
     } else {
       if (end) {
         this.#receiver.tex_pdf_end(end);
       }
       this.#receiver.tex_finished(log);
     }
+  }
+
+  /** The other format that the document needs, going by a run with the current one. */
+  #formatAskedBy(
+    log: string,
+    reads: FinishedPass['reads'],
+    files: FinishedPass['files'],
+  ): TexFormat | null {
+    if (this.#format === 'luahbtex-lualatex') {
+      return null;
+    }
+    if (!this.#missing.has('luahbtex-lualatex') && asksForLualatex(log)) {
+      return 'luahbtex-lualatex';
+    }
+    if (this.#format !== 'xelatex' && asksForXelatex(log)) {
+      return 'xelatex';
+    }
+    const isDvips = this.#format === 'pdftex-pdflatex' && isForDvips(log, reads, files);
+    return isDvips ? 'pdflatex' : null;
   }
 
   /** Remembers the results, as each run asks for all figures again. */
@@ -258,6 +279,9 @@ export class TexDocument {
     let modules = await this.#installation.load(this.#format);
     while (!modules) {
       this.#missing.add(this.#format);
+      if (this.#asked?.format === this.#format) {
+        this.#asked = null;
+      }
       this.#changeFormat();
       modules = await this.#installation.load(this.#format);
     }

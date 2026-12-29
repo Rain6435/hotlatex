@@ -18,6 +18,14 @@ pub(crate) const TREE_ROOT: &str = "/texmf";
 const MAX_UNPACKED: u64 = 256 << 20;
 /// Unpacked files that are kept. All that a typical document needs is a few MB.
 const MAX_CACHED: usize = 256 << 20;
+/// Where the engines expect their own programs, which is how they find the tree.
+const PROGRAMS: [&str; 5] = [
+    "/bin/xetex",
+    "/bin/pdftex",
+    "/bin/luahbtex",
+    "/bin/bibtex",
+    "/bin/makeindex",
+];
 /// Digits of a SHA-256 hash in the name of a blob.
 const BLOB_NAME_LENGTH: usize = 20;
 
@@ -196,10 +204,7 @@ impl TexTree {
         if let Some(name) = path.strip_prefix(TREE_ROOT) {
             match name {
                 "/ls-R" => return Ok(Some(Arc::clone(&self.listing))),
-                // The engines look for the directory of their own program.
-                "/bin/xetex" | "/bin/pdftex" | "/bin/bibtex" | "/bin/makeindex" => {
-                    return Ok(Some(Arc::from([])));
-                }
+                name if PROGRAMS.contains(&name) => return Ok(Some(Arc::from([]))),
                 _ => {}
             }
             if let Some(format) = TexFormat::ALL
@@ -258,12 +263,11 @@ impl TexTree {
 
     fn is_virtual(&self, path: &str) -> bool {
         path.strip_prefix(TREE_ROOT).is_some_and(|name| {
-            matches!(
-                name,
-                "/ls-R" | "/bin/xetex" | "/bin/pdftex" | "/bin/bibtex" | "/bin/makeindex"
-            ) || TexFormat::ALL
-                .into_iter()
-                .any(|format| name == format.path())
+            name == "/ls-R"
+                || PROGRAMS.contains(&name)
+                || TexFormat::ALL
+                    .into_iter()
+                    .any(|format| name == format.path())
         })
     }
 

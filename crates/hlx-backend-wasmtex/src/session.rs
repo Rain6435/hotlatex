@@ -15,13 +15,21 @@ use crate::checkpoint::{self, PageFormat, Pass};
 use crate::config::WasmTexConfig;
 use crate::error::WasmTexError;
 use crate::figures::{Figures, converted_name};
-use crate::format::{TexFormat, asks_for_xelatex};
-use crate::host::{HostState, ReadRecord, is_source};
+use crate::format::{TexFormat, asks_for_lualatex, asks_for_xelatex};
+use crate::host::{Cache, HostState, ReadRecord, is_source};
 use crate::project::{Change, Project, SharedProject, WORK, lock};
 use crate::runtime::{self, Outcome, Runtime};
 
 /// Passes after which cross-references that keep changing are left as they are.
 const MAX_PASSES: u32 = 5;
+
+/// The same for LuaHBTeX, whose libraries want to know the last two.
+const LUATEX_ENVIRONMENT: [&str; 4] = [
+    "HLX_PAGES=1",
+    "TEXMFCNF=/texmf/web2c/luatex",
+    "PATH=/bin",
+    "HOME=/work",
+];
 
 /// Lets pdfTeX describe its pages, and find the files of pdfLaTeX before those of XeLaTeX.
 const PDFTEX_ENVIRONMENT: [&str; 2] = [
@@ -103,6 +111,8 @@ pub(crate) struct Session {
     biber_run: Option<BiberRun>,
     /// What MakeIndex has sorted, by the file that it wrote.
     indexes: BTreeMap<String, IndexRun>,
+    /// What LuaLaTeX has found out about the fonts of the project.
+    font_cache: Cache,
     /// Files that the last pass wrote, if it reached its end.
     written: Option<Vec<String>>,
     /// Problems that TeX does not know about.
@@ -145,6 +155,7 @@ impl Session {
             biber_run: None,
             notes: Vec::new(),
             indexes: BTreeMap::new(),
+            font_cache: Cache::default(),
             written: None,
             restart_reason: None,
             finished_log: String::new(),
@@ -196,6 +207,10 @@ impl Session {
         if changes.is_empty() && !is_figure_new {
             return Ok(());
         }
+        let is_font_new = touched.iter().any(|path| is_font(path));
+        if is_font_new {
+            self.font_cache = Cache::default();
+        }
         self.passes = 0;
         self.restart_reason = None;
         self.forget_asked_format()?;
@@ -207,7 +222,8 @@ impl Session {
             return Ok(());
         }
         self.last_edit = changes.pop();
-        if is_figure_new {
+        // The files that LuaLaTeX prepared for the old font are also in the running engine.
+        if is_figure_new || is_font_new && self.format == TexFormat::LuaLatex {
             self.discard();
             return Ok(());
         }
@@ -267,11 +283,13 @@ impl Session {
         if start {
             self.discard();
             self.stream.rewind(0);
-            let pdftex = match self.format {
+            let is_lua = self.format == TexFormat::LuaLatex;
+            let other_engine = match self.format {
                 TexFormat::PdfTex | TexFormat::Plain => self.runtime.pdftex()?,
+                TexFormat::LuaLatex => self.runtime.luahbtex()?,
                 TexFormat::PdfLatex | TexFormat::XeLatex => None,
             };
-            let output = if pdftex.is_some() {
+            let output = if other_engine.is_some() {
                 PageFormat::Pdf
             } else {
                 PageFormat::Xdv
@@ -281,6 +299,7 @@ impl Session {
             let pass = Pass::new(self.stream.clone(), &self.job_name, output, is_plain, edit);
             let main = lock(&self.project).main().to_owned();
             let [program, name] = match output {
+                PageFormat::Pdf if is_lua => ["/texmf/bin/luahbtex", "-progname=lualatex"],
                 PageFormat::Pdf if is_plain => ["/texmf/bin/pdftex", "-progname=pdftex"],
                 PageFormat::Pdf => ["/texmf/bin/pdftex", "-progname=pdflatex"],
                 PageFormat::Xdv => ["/texmf/bin/xetex", "-progname=xelatex"],
@@ -300,7 +319,11 @@ impl Session {
             });
             arguments.extend([format!("-jobname={}", self.job_name), main]);
             let mut state = self.host_state(arguments, Some(pass));
-            if output == PageFormat::Pdf {
+            if is_lua {
+                state.cache = Arc::clone(&self.font_cache);
+                // The first value of a variable counts.
+                state.environment = LUATEX_ENVIRONMENT.map(str::to_owned).to_vec();
+            } else if output == PageFormat::Pdf {
                 state
                     .environment
                     .extend(PDFTEX_ENVIRONMENT.map(str::to_owned));
@@ -313,7 +336,7 @@ impl Session {
                     state.environment.push(path.to_owned());
                 }
             }
-            let module = pdftex.unwrap_or_else(|| self.runtime.xetex());
+            let module = other_engine.unwrap_or_else(|| self.runtime.xetex());
             let (mut store, instance) = self.runtime.instantiate(module, state)?;
             let incompatible = |error: wasmtime::Error| WasmTexError::Protocol(error.to_string());
             checkpoint::connect(&mut store, &instance).map_err(incompatible)?;
@@ -352,7 +375,12 @@ impl Session {
     fn finish_pass(&mut self, status: i32) -> Result<(), WasmTexError> {
         self.passes += 1;
         let mut log = self.log();
-        let asked = if self.format != TexFormat::XeLatex && asks_for_xelatex(&log) {
+        let is_lua = self.format == TexFormat::LuaLatex;
+        let asked = if is_lua {
+            None
+        } else if asks_for_lualatex(&log) && self.runtime.luahbtex()?.is_some() {
+            Some(TexFormat::LuaLatex)
+        } else if self.format != TexFormat::XeLatex && asks_for_xelatex(&log) {
             Some(TexFormat::XeLatex)
         } else if self.format == TexFormat::PdfTex && self.is_for_dvips(&log)? {
             Some(TexFormat::PdfLatex)
@@ -366,6 +394,7 @@ impl Session {
             return Ok(());
         }
         if let Some(store) = &self.store {
+            self.font_cache = store.data().updated_cache();
             checkpoint::finish(store.data());
             // TeX itself says why it stops. The C library around it does so on the terminal only.
             if !ENDINGS.iter().any(|ending| log.contains(ending)) {
@@ -396,7 +425,7 @@ impl Session {
                 }
             }
             self.written = is_usable.then_some(written);
-            if self.format == TexFormat::PdfTex {
+            if matches!(self.format, TexFormat::PdfTex | TexFormat::LuaLatex) {
                 for path in store.data().files.reads.keys() {
                     for warning in project.figures().warnings(path) {
                         log.push_str(&format!("\nLaTeX Warning: Figure `{path}': {warning}.\n\n"));
@@ -460,7 +489,13 @@ impl Session {
             None => Ok(false),
         };
         match resumed {
-            Ok(true) => self.state = State::Resume,
+            Ok(true) => {
+                self.state = State::Resume;
+                // What LuaLaTeX prepared for fonts after that point is not lost.
+                if let Some(store) = &mut self.store {
+                    store.data_mut().cache = Arc::clone(&self.font_cache);
+                }
+            }
             Ok(false) => self.discard(),
             // An engine that cannot go back is as good as none. The document is only slower to
             // appear, but that should not go unnoticed.
@@ -590,6 +625,8 @@ impl Session {
             // Bundles without plain TeX say what is wrong in the words of LaTeX.
             TexFormat::Plain | TexFormat::PdfLatex if has_pdftex => TexFormat::PdfTex,
             TexFormat::Plain => TexFormat::PdfLatex,
+            // XeLaTeX can do most of what documents want from LuaLaTeX.
+            TexFormat::LuaLatex if self.runtime.luahbtex()?.is_none() => TexFormat::XeLatex,
             format => format,
         })
     }
@@ -956,6 +993,13 @@ const ENDINGS: [&str; 4] = [
 fn is_postscript(path: &str) -> bool {
     let extension = path.rsplit_once('.').map_or("", |(_, extension)| extension);
     ["eps", "ps"]
+        .iter()
+        .any(|known| extension.eq_ignore_ascii_case(known))
+}
+
+fn is_font(path: &str) -> bool {
+    let extension = path.rsplit_once('.').map_or("", |(_, extension)| extension);
+    ["otf", "ttf", "ttc", "otc", "pfb", "afm"]
         .iter()
         .any(|known| extension.eq_ignore_ascii_case(known))
 }

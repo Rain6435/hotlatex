@@ -1,40 +1,60 @@
 import { Biber } from './biber.ts';
 import { lacksSources } from './bibliography.ts';
+import {
+  addCheckpoint,
+  noPages,
+  PAGE,
+  savePages,
+  writePages,
+  type Checkpoint,
+} from './checkpoints.ts';
 import { EngineHost, WORK, type FileState, type ReadRecord } from './engineHost.ts';
 import { originalOf, ProjectFiles, sameBytes, type ConvertedFigure } from './projectFiles.ts';
 import { Indexes, type IndexPlanner } from './indexes.ts';
-import { usesPdftex, type TexFormat } from './texFormat.ts';
+import { engineOf, type TexFormat } from './texFormat.ts';
 import type { TexTree } from './texTree.ts';
 
 /** Bits of the `events` argument of the engine's safe points; see `host.c`. */
 const EVENT_LINE = 1;
 const EVENT_PAGE = 2;
+/** LuaTeX finished a page in the middle of a command, where it can neither pause nor be copied. */
+const EVENT_PAGE_ONLY = 4;
 
 /** Typesetting time between two automatic checkpoints. */
 const CHECKPOINT_INTERVAL_MS = 100;
-const MAX_CHECKPOINTS = 32;
-/** Memory that the changes in all checkpoints may take. */
-const MAX_CHECKPOINT_BYTES = 128 * 1024 * 1024;
 /** Room for the engine to grow after the first checkpoint, before the copy of its memory. */
 const HEAP_HEADROOM = 96 * 1024 * 1024;
 /** Passes after which cross-references that keep changing are left as they are. */
 const MAX_PASSES = 5;
 /** Time after which a pass without any safe point is given up. */
-const STUCK_MS = 20_000;
+const STUCK_MS = 30_000;
 
-/** Space for what pdfTeX says about a page, at first and at most. */
+/** Space for what an engine says about a page, at first and at most. */
 const FIRST_INFO_SPACE = 64 * 1024;
 const MAX_INFO_SPACE = 16 * 1024 * 1024;
 
-/** Tells pdfTeX to write its file so that each page can be read at once. */
+/** Tells an engine to write its PDF file so that each page can be read at once. */
 const PAGES_VARIABLE = 'HLX_PAGES=1';
 /** Search path for each format of pdfTeX. Some files for plain TeX have namesakes for LaTeX. */
 const LATEX_INPUTS = 'TEXINPUTS=.;!!/texmf/tex/{latex,generic,plain,}//';
 const PLAIN_INPUTS = 'TEXINPUTS=.;!!/texmf/tex/{plain,amstex,generic,latex,}//';
+/** The same for LuaHBTeX, whose libraries want to know the last two. */
+const LUATEX_VARIABLES = [
+  PAGES_VARIABLE,
+  'TEXMFCNF=/texmf/web2c/luatex',
+  'PATH=/bin',
+  'HOME=/work',
+];
+
+/**
+ * Where LuaTeX keeps what it has prepared of fonts. `luamplib` compares the times of its files, which
+ * do not tell here whether a file of the project is newer.
+ */
+const KEPT_CACHES = /^\/texmf\/luatex-cache\/(generic\/fonts|luatexja)\//;
 
 /** Programs for one format. */
 export interface TexModules {
-  /** pdfTeX or XeTeX. */
+  /** pdfTeX, LuaHBTeX or XeTeX. */
   tex: WebAssembly.Module;
   bibtex: WebAssembly.Module;
   /** `null` if the server does not have it. */
@@ -45,9 +65,9 @@ export interface TexModules {
 
 /** Page that TeX finished, as the bytes that it added to its output files. */
 export interface ShippedPage {
-  /** PDF of pdfTeX, or XDV of XeTeX. */
+  /** PDF, or XDV of XeTeX. */
   output: Uint8Array;
-  /** What `hlx_page_info` of pdfTeX says about the page; see `tools/pdftex-wasm`. */
+  /** What `hlx_page_info` says about a page in PDF; see `tools/pdftex-wasm`. */
   info: string | null;
   synctex: Uint8Array;
 }
@@ -55,7 +75,7 @@ export interface ShippedPage {
 /** What a pass leaves behind. */
 export interface FinishedPass {
   log: string;
-  /** What pdfTeX wrote after the last page. */
+  /** What the PDF has after the last page. */
   end: Uint8Array | null;
   /** Files of the project that TeX has read. */
   reads: ReadonlyMap<string, ReadRecord>;
@@ -79,25 +99,22 @@ export type StepResult =
   /** The document is complete and its cross-references are settled. */
   | 'done';
 
-interface Checkpoint {
-  /** Start and end of each part of the memory that was in use. */
-  ranges: Uint32Array;
-  /** Pages that differ from the full copy, with their contents. */
-  pages: Uint32Array;
-  contents: Uint8Array;
-  heapEnd: number;
-  files: FileState;
-  shipped: number;
-  outputEnd: number;
-  synctexEnd: number;
-}
+/** Why a checkpoint is useful. */
+type Place =
+  /** Everything that depends on the `.aux` file starts here. */
+  | 'start'
+  /** The next line has the last edit, and more are likely there. */
+  | 'edit'
+  /** Some time after the last one. */
+  | 'later';
 
 /** Thrown at a safe point to leave the engine, which continues there later. */
 const PAUSE = Symbol('pause');
 const STUCK = Symbol('stuck');
 
 /**
- * Typesets one document with pdfTeX or XeTeX and, after edits, repeats only what follows the edited line.
+ * Typesets one document with pdfTeX, LuaHBTeX or XeTeX and, after edits, repeats only what follows
+ * the edited line.
  *
  * The engine runs in slices, so that its worker stays responsive. During a pass, copies of its
  * memory are taken; after an edit, the last copy from before the edited line is put back.
@@ -114,7 +131,7 @@ export class TexSession {
   /** `start` begins a pass from nothing, `resume` continues at the current memory. */
   #state: 'start' | 'resume' | 'idle' = 'start';
   #stack = 0;
-  /** Where the engine's memory at the first checkpoint is kept. */
+  /** Where the full copy of the engine's memory is kept, or 0. */
   #copyAddress = 0;
   #checkpoints: Checkpoint[] = [];
   #checkpointing = true;
@@ -225,19 +242,11 @@ export class TexSession {
     this.#state = 'resume';
     this.#passStart = this.#lastCheckpoint = performance.now();
     const name = this.#mainPath.slice(WORK.length + 1);
-    const isPlain = this.#format === 'pdftex-plain';
+    const { program, variables } = this.#program();
     this.#engine = new EngineHost(
       this.#modules.tex,
       [
-        ...(this.#isPdf
-          ? [
-              '/texmf/bin/pdftex',
-              `-progname=${isPlain ? 'pdftex' : 'pdflatex'}`,
-              // LaTeX only looks for converted figures if it could convert them itself. There is no
-              // command to run.
-              '-shell-restricted',
-            ]
-          : ['/texmf/bin/xetex', '-progname=xelatex', '-no-pdf']),
+        ...program,
         `-fmt=${this.#format}`,
         '-interaction=nonstopmode',
         '-synctex=-1',
@@ -254,23 +263,57 @@ export class TexSession {
           }
         },
       },
-      this.#isPdf ? [PAGES_VARIABLE, isPlain ? PLAIN_INPUTS : LATEX_INPUTS] : [],
+      variables,
     );
     this.#shipped = this.#outputEnd = this.#synctexEnd = 0;
     this.#sink.rewind(0);
     return this.#engine.call('_start');
   }
 
+  /** The engine as it is called, and environment variables for it. */
+  #program(): { program: string[]; variables: string[] } {
+    // LaTeX only looks for converted figures if it could convert them itself. There is no command
+    // to run.
+    const shell = '-shell-restricted';
+    switch (this.#format) {
+      case 'pdftex-plain':
+        return {
+          program: ['/texmf/bin/pdftex', '-progname=pdftex', shell],
+          variables: [PAGES_VARIABLE, PLAIN_INPUTS],
+        };
+      case 'pdftex-pdflatex':
+        return {
+          program: ['/texmf/bin/pdftex', '-progname=pdflatex', shell],
+          variables: [PAGES_VARIABLE, LATEX_INPUTS],
+        };
+      case 'luahbtex-lualatex':
+        return {
+          program: ['/texmf/bin/luahbtex', '-progname=lualatex', shell],
+          variables: LUATEX_VARIABLES,
+        };
+      case 'pdflatex':
+      case 'xelatex':
+        return { program: ['/texmf/bin/xetex', '-progname=xelatex', '-no-pdf'], variables: [] };
+    }
+  }
+
   #safePoint(events: number): void {
     const engine = this.#engine!;
     const now = performance.now();
+    if (events === EVENT_PAGE_ONLY) {
+      this.#passStart = now;
+      this.#ship();
+      return;
+    }
     this.#stack ||= engine.call('hlx_stack')!;
     this.#passStart = now;
     if (events & EVENT_PAGE) {
       this.#ship();
     }
-    if (events !== 0 && this.#checkpointing && this.#wantsCheckpoint(events, now)) {
-      this.#takeCheckpoint();
+    const place =
+      events !== 0 && this.#checkpointing ? this.#checkpointPlace(events, now) : null;
+    if (place) {
+      this.#takeCheckpoint(place);
     }
     if (performance.now() >= this.#deadline || this.#shipped >= this.#pageGoal) {
       throw PAUSE;
@@ -290,7 +333,7 @@ export class TexSession {
 
   /** Whether the engine writes PDF, and not XDV. */
   get #isPdf(): boolean {
-    return usesPdftex(this.#format);
+    return engineOf(this.#format) !== 'xetex';
   }
 
   /** Path of the file with the pages. */
@@ -303,7 +346,7 @@ export class TexSession {
     const engine = this.#engine!;
     engine.call('hlx_flush');
     const written = engine.output(this.#pagesPath);
-    const list = engine.call('hlx_heap_end')!;
+    const list = this.#freeSpace();
     this.#reserve(list + 16);
     engine.call('hlx_pending_dvi', list);
     const [first, firstLength, second, secondLength] = new Uint32Array(
@@ -329,14 +372,18 @@ export class TexSession {
     return bytes;
   }
 
-  /** Returns what pdfTeX says about the page that it just finished. */
+  /** Address of unused memory: behind the copy, since the space between it and the heap may be small. */
+  #freeSpace(): number {
+    return this.#findCopy() * 2 || this.#engine!.call('hlx_heap_end')!;
+  }
+
+  /** Returns what the engine says about the page that it just finished. */
   #pageInfo(): string {
     const engine = this.#engine!;
-    // This space is free up to the copy of the memory.
-    const address = engine.call('hlx_heap_end')!;
+    const address = this.#freeSpace();
     for (let capacity = FIRST_INFO_SPACE; ; ) {
       const end = address + capacity;
-      if (capacity > MAX_INFO_SPACE || (this.#copyAddress && end > this.#copyAddress)) {
+      if (capacity > MAX_INFO_SPACE) {
         throw new Error('the description of a page is too long');
       }
       if (!this.#reserve(end)) {
@@ -380,6 +427,10 @@ export class TexSession {
     this.#passes += 1;
     for (const [path, { file }] of engine.files.outputs) {
       if (/\.(log|xdv|synctex(\(busy\))?)$/.test(path) || path === this.#pagesPath) {
+        continue;
+      }
+      // The next pass reads the fonts that LuaTeX prepared, too.
+      if (!path.startsWith(`${WORK}/`) && (!KEPT_CACHES.test(path) || this.#tree.stat(path))) {
         continue;
       }
       const previous = this.#work.get(path);
@@ -474,27 +525,27 @@ export class TexSession {
     return true;
   }
 
-  #wantsCheckpoint(events: number, now: number): boolean {
+  #checkpointPlace(events: number, now: number): Place | null {
     const engine = this.#engine!;
     if (!(events & EVENT_LINE) && now - this.#lastCheckpoint < CHECKPOINT_INTERVAL_MS) {
-      return false;
+      return null;
     }
     engine.call('hlx_positions');
     const position = engine.files.reads.get(this.#mainPath)?.end ?? 0;
     const next = this.#line(position);
     // Everything that depends on the `.aux` file starts here.
     if (/^\s*\\begin\s*\{document\}/.test(next.text)) {
-      return true;
+      return 'start';
     }
     if (this.#checkpoints.length === 0) {
       // Plain TeX has no such line, so its first checkpoint is as early as possible.
-      return this.#format === 'pdftex-plain';
+      return this.#format === 'pdftex-plain' ? 'start' : null;
     }
     // More edits of the same line are likely.
     if (position <= this.#editOffset && this.#editOffset < next.end) {
-      return true;
+      return 'edit';
     }
-    return now - this.#lastCheckpoint >= CHECKPOINT_INTERVAL_MS;
+    return now - this.#lastCheckpoint >= CHECKPOINT_INTERVAL_MS ? 'later' : null;
   }
 
   #line(start: number): { text: string; end: number } {
@@ -503,13 +554,16 @@ export class TexSession {
     return { text: new TextDecoder().decode(this.#main.subarray(start, Math.min(end, start + 80))), end };
   }
 
-  #takeCheckpoint(): void {
+  #takeCheckpoint(place: Place): void {
     const engine = this.#engine!;
-    const heapEnd = alignPage(engine.call('hlx_heap_end')!);
-    let pages = new Uint32Array();
-    let contents = new Uint8Array();
-    let ranges: Uint32Array;
     engine.call('hlx_flush');
+    const heapEnd = alignPage(engine.call('hlx_heap_end')!);
+    let saved = { pages: noPages(), replaced: noPages() };
+    let ranges: Uint32Array;
+    this.#findCopy();
+    if (!this.#checkpointing) {
+      return;
+    }
     if (!this.#copyAddress) {
       const address = heapEnd + HEAP_HEADROOM;
       if (!this.#reserve(address * 2 + LIST_SPACE)) {
@@ -526,17 +580,18 @@ export class TexSession {
     } else {
       ranges = this.#list('hlx_used_ranges', 2, heapEnd);
       // The ranges are still in the space for lists.
-      pages = this.#list('hlx_changed_pages', 1, this.#copyAddress * 2, ranges.length / 2);
-      const memory = new Uint8Array(engine.memory.buffer);
-      contents = new Uint8Array(pages.length * PAGE);
-      pages.forEach((page, i) => contents.set(memory.subarray(page, page + PAGE), i * PAGE));
+      const changed = this.#list(
+        'hlx_changed_pages',
+        1,
+        this.#copyAddress * 2,
+        ranges.length / 2,
+      );
+      saved = savePages(new Uint8Array(engine.memory.buffer), this.#copyAddress, changed);
     }
-    this.#makeSpace(contents.length);
-    this.#checkpoints.push({
+    addCheckpoint(this.#checkpoints, {
       ranges,
-      pages,
-      contents,
-      heapEnd,
+      ...saved,
+      isAtEdit: place === 'edit',
       files: engine.saveFiles(),
       shipped: this.#shipped,
       outputEnd: this.#outputEnd,
@@ -544,6 +599,22 @@ export class TexSession {
     });
     this.#sink.checkpoint();
     this.#lastCheckpoint = performance.now();
+  }
+
+  /**
+   * Returns where the copy of the memory is, or 0. LuaHBTeX moves it when its heap gets there, and
+   * gives it up if there is no room, with which all checkpoints are lost.
+   */
+  #findCopy(): number {
+    const engine = this.#engine!;
+    if (this.#copyAddress && 'hlx_copy_address' in engine.instance.exports) {
+      this.#copyAddress = engine.call('hlx_copy_address')! >>> 0;
+      if (!this.#copyAddress) {
+        this.#checkpoints = [];
+        this.#checkpointing = false;
+      }
+    }
+    return this.#copyAddress;
   }
 
   /** Calls an export that lists `size` numbers for each item. */
@@ -555,44 +626,27 @@ export class TexSession {
     return new Uint32Array(engine.memory.buffer, address, count * size).slice();
   }
 
-  /** Drops the checkpoints that are closest to their neighbours until `added` bytes have space. */
-  #makeSpace(added: number): void {
-    let bytes = this.#checkpoints.reduce((sum, { contents }) => sum + contents.length, added);
-    while (
-      this.#checkpoints.length > 2 &&
-      (this.#checkpoints.length >= MAX_CHECKPOINTS || bytes > MAX_CHECKPOINT_BYTES)
-    ) {
-      bytes -= this.#dropCheckpoint();
-    }
-  }
-
-  #dropCheckpoint(): number {
-    let victim = 1;
-    let smallest = Infinity;
-    for (let i = 1; i < this.#checkpoints.length - 1; i += 1) {
-      const gap = this.#checkpoints[i + 1]!.shipped - this.#checkpoints[i - 1]!.shipped;
-      if (gap < smallest) {
-        smallest = gap;
-        victim = i;
-      }
-    }
-    return this.#checkpoints.splice(victim, 1)[0]!.contents.length;
-  }
-
   /** Goes back to the last checkpoint that is `usable` and up to date, or to the start. */
   #rewind(usable: (state: FileState) => boolean): void {
     const isValid = ({ files }: Checkpoint): boolean => usable(files) && this.#isCurrent(files);
+    const engine = this.#engine;
+    if (engine) {
+      this.#findCopy();
+    }
+    const dropped: Checkpoint[] = [];
     while (this.#checkpoints.length > 0 && !isValid(this.#checkpoints.at(-1)!)) {
-      this.#checkpoints.pop();
+      dropped.push(this.#checkpoints.pop()!);
     }
     const checkpoint = this.#checkpoints.at(-1);
-    const engine = this.#engine;
     if (!checkpoint || !engine || !this.#copyAddress) {
       this.#discard();
       this.#state = 'start';
       return;
     }
     const memory = new Uint8Array(engine.memory.buffer);
+    for (const { replaced } of dropped) {
+      writePages(memory, replaced, this.#copyAddress);
+    }
     const restore = (start: number, end: number): void => {
       memory.copyWithin(start, this.#copyAddress + start, this.#copyAddress + end);
     };
@@ -601,9 +655,11 @@ export class TexSession {
       restore(checkpoint.ranges[i]!, checkpoint.ranges[i + 1]!);
     }
     written.forEach((page) => restore(page, page + PAGE));
-    checkpoint.pages.forEach((page, i) =>
-      memory.set(checkpoint.contents.subarray(i * PAGE, (i + 1) * PAGE), page),
-    );
+    writePages(memory, checkpoint.pages, 0);
+    if ('hlx_copy_moved' in engine.instance.exports) {
+      // The memory may be from before the engine moved the copy.
+      engine.call('hlx_copy_moved', this.#copyAddress);
+    }
     engine.restoreFiles(checkpoint.files);
     this.#shipped = checkpoint.shipped;
     this.#outputEnd = checkpoint.outputEnd;
@@ -616,6 +672,7 @@ export class TexSession {
   #discard(): void {
     this.#engine = null;
     this.#checkpoints = [];
+    this.#checkpointing = true;
     this.#copyAddress = 0;
     this.#stack = 0;
   }
@@ -635,7 +692,6 @@ export class TexSession {
   }
 }
 
-const PAGE = 4096;
 /** Space for lists of ranges and pages, after the copy of the memory. */
 const LIST_SPACE = 4 * 1024 * 1024;
 const NEWLINE = 10;

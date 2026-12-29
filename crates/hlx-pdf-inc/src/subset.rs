@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 
 use hlx_scene::{ContentHash, FontResource};
 use subsetter::GlyphRemapper;
@@ -8,7 +7,7 @@ use crate::allocator::ObjIdAllocator;
 use crate::error::PdfError;
 use crate::font_registry::{
     CidWidthEntry, LiveFontRefs, ParsedFontMetrics, REFS_PER_LIVE_FONT, encode_compact_w_array,
-    most_frequent_width,
+    most_frequent_width, write_tounicode_cmap,
 };
 
 /// A single deduplicated, subsetted OpenType/TrueType font face ready for clean PDF export.
@@ -26,6 +25,8 @@ pub(crate) struct SubsetFont {
     pub(crate) remapped_default_width: u16,
     pub(crate) remapped_w_entries: Vec<CidWidthEntry>,
     pub(crate) tounicode_cmap: String,
+    /// Texts of glyphs in that stream, by their number in the whole font.
+    pub(crate) texts: BTreeMap<u16, String>,
     pub(crate) refs: LiveFontRefs,
 }
 
@@ -104,7 +105,11 @@ pub(crate) fn build_subset_font(
 
     let remapped_default_width = most_frequent_width(&remapped_widths);
     let remapped_w_entries = encode_compact_w_array(&remapped_widths, remapped_default_width);
-    let tounicode_cmap = build_subset_tounicode_cmap(&tounicode_mappings);
+    let tounicode_cmap = write_tounicode_cmap(
+        tounicode_mappings
+            .iter()
+            .map(|(&gid, text)| (gid, text.as_str())),
+    );
 
     if alloc.remaining() < REFS_PER_LIVE_FONT {
         return Err(PdfError::ObjectIdExhausted);
@@ -127,6 +132,7 @@ pub(crate) fn build_subset_font(
         remapped_default_width,
         remapped_w_entries,
         tounicode_cmap,
+        texts: observed_unicode.clone(),
         refs,
     })
 }
@@ -145,42 +151,4 @@ fn compute_subset_tag(content_hash: ContentHash, remapper: &GlyphRemapper) -> St
         tag.push((b'A' + (b % 26)) as char);
     }
     tag
-}
-
-/// Generates a deterministic ISO 32000-2 §9.10.3 `/ToUnicode` CMap supporting multi-codepoint
-/// ligatures (`fi`, `fl`, `ffi`) and UTF-16BE surrogate pairs for non-BMP Unicode math symbols.
-fn build_subset_tounicode_cmap(mappings: &BTreeMap<u16, String>) -> String {
-    let mut out = String::new();
-    out.push_str("/CIDInit /ProcSet findresource begin\n");
-    out.push_str("12 dict begin\n");
-    out.push_str("begincmap\n");
-    out.push_str("/CIDSystemInfo <<\n");
-    out.push_str("  /Registry (Adobe)\n");
-    out.push_str("  /Ordering (UCS)\n");
-    out.push_str("  /Supplement 0\n");
-    out.push_str(">> def\n");
-    out.push_str("/CMapName /Adobe-Identity-UCS def\n");
-    out.push_str("/CMapType 2 def\n");
-    out.push_str("1 begincodespacerange\n");
-    out.push_str("<0000> <FFFF>\n");
-    out.push_str("endcodespacerange\n");
-
-    let entries: Vec<(u16, &str)> = mappings.iter().map(|(&gid, s)| (gid, s.as_str())).collect();
-    for chunk in entries.chunks(100) {
-        let _ = writeln!(out, "{} beginbfchar", chunk.len());
-        for &(gid, text) in chunk {
-            let _ = write!(out, "<{gid:04X}> <");
-            for unit in text.encode_utf16() {
-                let _ = write!(out, "{unit:04X}");
-            }
-            out.push_str(">\n");
-        }
-        out.push_str("endbfchar\n");
-    }
-
-    out.push_str("endcmap\n");
-    out.push_str("CMapName currentdict /CMap defineresource pop\n");
-    out.push_str("end\n");
-    out.push_str("end\n");
-    out
 }

@@ -1,5 +1,7 @@
 import { gunzipSync } from 'fflate';
 
+import { texFormatOf } from './texFormat.ts';
+
 /** `index.json` of the packed TeX Live tree; see `tools/xetex-wasm/pack.py`. */
 export interface TreeIndex {
   /** Name of each blob. */
@@ -43,7 +45,7 @@ export class TexTree {
     }
     this.#contents.set(`${TREE_ROOT}/ls-R`, new TextEncoder().encode(listing));
     // The engines look for the directory of their own program.
-    for (const program of ['xetex', 'pdftex', 'bibtex', 'makeindex']) {
+    for (const program of ['xetex', 'pdftex', 'luahbtex', 'bibtex', 'makeindex']) {
       this.add(`${TREE_ROOT}/bin/${program}`, new Uint8Array());
     }
   }
@@ -105,6 +107,9 @@ export class TexTree {
     if (needsBiber(source)) {
       names.add('hlx-biber.pl');
     }
+    if (texFormatOf(source) === 'luahbtex-lualatex') {
+      LUALATEX_FILES.forEach((name) => names.add(name));
+    }
     for (const [path, blob] of this.#blobOf) {
       if (names.has(path.slice(path.lastIndexOf('/') + 1))) {
         add(blob);
@@ -151,6 +156,33 @@ export class TexTree {
     this.#unpacked.add(blob);
   }
 }
+
+/** What LuaLaTeX reads for every document, besides its format. */
+const LUALATEX_FILES = [
+  'texmf.cnf',
+  'lualatexquotejobname.lua',
+  'lualibs.lua',
+  'lualibs-basic.lua',
+  'lualibs-extended.lua',
+  'luaotfload.lua',
+  'luaotfload-main.lua',
+  'luaotfload-configuration.lua',
+  'luaotfload-fallback.lua',
+  'luaotfload-colors.lua',
+  'luaotfload-harf-define.lua',
+  'luaotfload-names.luc',
+  'fontloader-basics-gen.lua',
+  'fontloader-2023-08-19.lua',
+  'lua-uni-case.lua',
+  'UnicodeData.txt',
+  'Scripts.txt',
+  'ScriptExtensions.txt',
+  'WordBreakProperty.txt',
+  'CaseFolding.txt',
+  'lmroman10-regular.luc',
+  'texfonts.map',
+  'pdftex.map',
+];
 
 /** Whether LaTeX source loads `biblatex` in a way that needs Biber. */
 export function needsBiber(source: string): boolean {

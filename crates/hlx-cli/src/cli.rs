@@ -34,7 +34,7 @@ pub enum BackendArg {
     Rust,
     /// Checkpointed XeTeX/Tectonic worker backend (`hlx-backend-tex`).
     Tex,
-    /// Full LaTeX with XeTeX or pdfTeX in WebAssembly, without an installed TeX (`hlx-backend-wasmtex`).
+    /// Full LaTeX with pdfTeX, LuaHBTeX or XeTeX in WebAssembly, without an installed TeX (`hlx-backend-wasmtex`).
     #[value(name = "wasmtex")]
     WasmTex,
 }

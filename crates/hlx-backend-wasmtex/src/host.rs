@@ -41,6 +41,20 @@ const MAX_TABLE: usize = 1 << 20;
 /// Time that an engine gets to reach a safe point after its run was cancelled.
 const CANCEL_GRACE: Duration = Duration::from_millis(500);
 
+/// Where LuaLaTeX keeps what it has read from fonts.
+const CACHE: &str = "/texmf/luatex-cache/";
+
+/// Folders there from which later runs may read. `luamplib` compares the times of its files, which do
+/// not tell here whether a file of the project is newer.
+const KEPT_CACHES: [&str; 2] = ["generic/fonts/", "luatexja/"];
+
+/// Bytes that count as output for every file name that a run uses, and for each byte of it. All
+/// checkpoints together have up to 32 copies of the names.
+const NAME_COST: (usize, usize) = (4096, 32);
+
+/// Files below [`CACHE`] by their paths.
+pub(crate) type Cache = Arc<BTreeMap<String, Arc<[u8]>>>;
+
 /// Reason to leave an engine through its host, which unwinds it like an exception.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Signal {
@@ -141,6 +155,8 @@ pub(crate) struct FileState {
     written: BTreeMap<String, usize>,
     /// Project files that were read, or looked for.
     pub(crate) reads: BTreeMap<String, ReadRecord>,
+    /// What the names of all these files count, see [`NAME_COST`].
+    name_size: usize,
 }
 
 impl FileState {
@@ -157,7 +173,7 @@ impl FileState {
 }
 
 /// Saved [`FileState`], with the lengths of all outputs.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct SavedFiles {
     pub(crate) state: FileState,
     lengths: Vec<usize>,
@@ -271,15 +287,19 @@ pub(crate) struct HostState {
     tree: Arc<TexTree>,
     memory: Option<Memory>,
     pub(crate) files: FileState,
-    /// Contents of the files that were written. A prefix of them is an earlier state, because
-    /// engines only go back to fill in the length of a PDF stream, never across a safe point.
+    /// Contents of the files that were written. A prefix of each is its earlier state: a program that
+    /// changes what a saved state needs goes on with a copy of the file.
     outputs: Vec<Vec<u8>>,
+    /// Lengths of the outputs in the last saved state.
+    saved_lengths: Vec<usize>,
     output_size: usize,
     terminal: Vec<u8>,
     pub(crate) limiter: MemoryLimiter,
     pub(crate) watchdog: Watchdog,
     /// Pages and checkpoints of XeTeX.
     pub(crate) pass: Option<Pass>,
+    /// What earlier runs wrote below [`CACHE`].
+    pub(crate) cache: Cache,
     /// What later runs of Biber start from.
     pub(crate) loaded: Option<Loaded>,
 }
@@ -303,6 +323,7 @@ impl HostState {
             memory: None,
             files: FileState::default(),
             outputs: Vec::new(),
+            saved_lengths: Vec::new(),
             output_size: 0,
             terminal: Vec::new(),
             limiter: MemoryLimiter {
@@ -313,6 +334,7 @@ impl HostState {
             watchdog: Watchdog::new(&limits),
             limits,
             pass,
+            cache: Cache::default(),
             loaded: None,
         }
     }
@@ -348,6 +370,24 @@ impl HostState {
         })
     }
 
+    /// Adds what this run wrote below [`CACHE`] to what earlier ones did.
+    pub(crate) fn updated_cache(&self) -> Cache {
+        let mut cache = self.cache.clone();
+        for (path, index) in &self.files.written {
+            let is_kept = path
+                .strip_prefix(CACHE)
+                .is_some_and(|name| KEPT_CACHES.iter().any(|folder| name.starts_with(folder)));
+            if is_kept
+                && self.tree.stat(path).is_none()
+                && let Some(bytes) = self.outputs.get(*index)
+                && cache.get(path).is_none_or(|old| **old != **bytes)
+            {
+                Arc::make_mut(&mut cache).insert(path.clone(), Arc::from(bytes.as_slice()));
+            }
+        }
+        cache
+    }
+
     /// The last thing that the engine said on the terminal.
     pub(crate) fn last_words(&self) -> String {
         let text = String::from_utf8_lossy(&self.terminal);
@@ -360,10 +400,11 @@ impl HostState {
         &self.terminal
     }
 
-    pub(crate) fn save_files(&self) -> SavedFiles {
+    pub(crate) fn save_files(&mut self) -> SavedFiles {
+        self.saved_lengths = self.outputs.iter().map(Vec::len).collect();
         SavedFiles {
             state: self.files.clone(),
-            lengths: self.outputs.iter().map(Vec::len).collect(),
+            lengths: self.saved_lengths.clone(),
         }
     }
 
@@ -374,12 +415,37 @@ impl HostState {
             output.truncate(*length);
         }
         self.output_size = self.outputs.iter().map(Vec::len).sum();
+        self.saved_lengths.clone_from(&saved.lengths);
         self.files = saved.state.clone();
+    }
+
+    /// Adds `bytes` of output, and fails if that is too much.
+    fn charge(&mut self, bytes: usize) -> Result<()> {
+        self.output_size = self.output_size.saturating_add(bytes);
+        self.check_output()
+    }
+
+    /// Adds a file name to those that the run uses.
+    fn charge_name(&mut self, name: &str) -> Result<()> {
+        let (fixed, for_byte) = NAME_COST;
+        self.files.name_size += fixed + for_byte * name.len();
+        self.check_output()
+    }
+
+    fn check_output(&self) -> Result<()> {
+        let limit = self.limits.output;
+        if self.output_size.saturating_add(self.files.name_size) > limit {
+            return Err(fault(WasmTexError::OutputLimit { limit }));
+        }
+        Ok(())
     }
 
     /// Reads a project file for the run and notes that its output depends on it.
     fn note_read(&mut self, path: &str) -> Result<Option<Arc<[u8]>>> {
         let contents = lock(&self.project).read(path).map_err(fault)?;
+        if !self.files.reads.contains_key(path) {
+            self.charge_name(path)?;
+        }
         self.files
             .reads
             .entry(path.to_owned())
@@ -404,7 +470,15 @@ impl HostState {
         let source = match written {
             Some(index) if !write || append => Source::Output(index),
             _ if write => {
-                self.outputs.push(Vec::new());
+                self.charge_name(&path)?;
+                let kept = match in_project(&path) {
+                    _ if !append => None,
+                    Some(path) => self.note_read(path)?,
+                    None => self.cache.get(&path).cloned(),
+                };
+                let kept = kept.map(|contents| contents.to_vec()).unwrap_or_default();
+                self.charge(kept.len())?;
+                self.outputs.push(kept);
                 let index = self.outputs.len() - 1;
                 self.files.written.insert(path.clone(), index);
                 Source::Output(index)
@@ -412,7 +486,10 @@ impl HostState {
             _ => {
                 let source = match in_project(&path) {
                     Some(path) => self.note_read(path)?.map(|_| Source::Project),
-                    None => self.tree.read(&path).map_err(fault)?.map(Source::Tree),
+                    None => match self.cache.get(&path) {
+                        Some(bytes) => Some(Source::Tree(Arc::clone(bytes))),
+                        None => self.tree.read(&path).map_err(fault)?.map(Source::Tree),
+                    },
                 };
                 match source {
                     Some(source) => source,
@@ -464,6 +541,9 @@ impl HostState {
             }
             return Ok((1, contents.len()));
         }
+        if self.cache.contains_key(&path) {
+            return Ok((1, 1));
+        }
         // Files of the tree have no size here, because that would unpack them.
         Ok(match self.tree.stat(&path) {
             Some(EntryKind::File) => (1, 1),
@@ -500,7 +580,59 @@ impl HostState {
         }
     }
 
+    /// Gives the file `fd` a copy of its contents if a write would change what a saved state needs.
+    fn keep_saved_contents(&mut self, fd: i32) -> Result<()> {
+        let Some(Descriptor {
+            position,
+            source: Source::Output(index),
+            writable: true,
+            ..
+        }) = self.files.descriptors.get(&fd)
+        else {
+            return Ok(());
+        };
+        let (position, index) = (*position, *index);
+        if self
+            .saved_lengths
+            .get(index)
+            .is_none_or(|saved| position >= *saved)
+        {
+            return Ok(());
+        }
+        let copy = self.outputs.get(index).cloned().unwrap_or_default();
+        self.charge(copy.len())?;
+        self.outputs.push(copy);
+        let new = self.outputs.len() - 1;
+        for file in self.files.descriptors.values_mut() {
+            if let Source::Output(used) = &mut file.source
+                && *used == index
+            {
+                *used = new;
+            }
+        }
+        for used in self
+            .files
+            .written
+            .values_mut()
+            .filter(|used| **used == index)
+        {
+            *used = new;
+        }
+        Ok(())
+    }
+
     fn write(&mut self, fd: i32, data: &[u8]) -> Result<()> {
+        if !data.is_empty() {
+            self.keep_saved_contents(fd)?;
+        }
+        let is_output = self
+            .files
+            .descriptors
+            .get(&fd)
+            .is_some_and(|file| file.writable && matches!(file.source, Source::Output(_)));
+        if is_output {
+            self.charge(data.len())?;
+        }
         let output = match self.files.descriptors.get_mut(&fd) {
             Some(file) => match file.source {
                 Source::Output(index) if file.writable => {
@@ -515,10 +647,6 @@ impl HostState {
             return Ok(());
         };
         let limit = self.limits.output;
-        self.output_size += data.len();
-        if self.output_size > limit {
-            return Err(fault(WasmTexError::OutputLimit { limit }));
-        }
         // An engine may seek anywhere, but not make the file larger than its limit by that.
         let end = file.position.saturating_add(data.len());
         if end > limit {

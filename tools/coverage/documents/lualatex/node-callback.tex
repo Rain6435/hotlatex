@@ -1,0 +1,15 @@
+% !TeX program = lualatex
+\documentclass{article}
+\usepackage{xcolor}
+\directlua{
+  luatexbase.add_to_callback("pre_linebreak_filter", function(head)
+    for n in node.traverse_id(node.id("glyph"), head) do
+      if n.char == string.byte("e") then n.yoffset = tex.sp("1.5pt") end
+    end
+    return head
+  end, "raise e")
+}
+\begin{document}
+Every letter e in this sentence sits a little higher than the others, even here.
+\textcolor{red}{Here the letters are red as well.}
+\end{document}
