@@ -10,6 +10,7 @@
 - Typesets LuaLaTeX documents with real LuaHBTeX, which is downloaded for the documents that need it.
 - Typesets documents for `latex` and dvips, with pictures of PSTricks, as on the command line.
 - Makes the bibliographies of `biblatex` with Biber, which is downloaded for the documents that need it.
+- Shows code of `minted` in colours, as on the command line. New code appears without colours at first, and gets them a moment later.
 - Can be put online as a public demo on a free host; see [`web/demo`](web/demo/README.md).
 - Shows one pane at a time on phones, with a switch between the source and the PDF.
 - Fits pages to the width of the viewer with the zoom level "Fit".
@@ -33,6 +34,8 @@
 - Makes indexes, glossaries and lists of symbols with `--backend wasmtex`, with the real MakeIndex: `makeidx`, `imakeidx`, `index`, `glossaries`, `nomencl` and `doc` work without another command. They were missing without a warning. This needs the [TeX files](tools/xetex-wasm/README.md) to be built again.
 - Makes the bibliographies of `biblatex` with `--backend wasmtex`, with the real Biber, once [its files](tools/biber-wasm/README.md) are in the TeX directory. Its messages appear as warnings.
 - Typesets LuaLaTeX documents with real LuaHBTeX with `--backend wasmtex`, once [its files](tools/luatex-wasm/README.md) are in the TeX directory. Lua code, `luacode`, `luamplib`, `luatexja` and everything else that needs Lua works. A document gets LuaLaTeX if it has a comment like `% !TeX program = lualatex`, runs Lua code, or loads a package that does.
+- Shows code of the package `minted` in colours with `--backend wasmtex`, with the real Pygments, once [its files](tools/pygments-wasm/README.md) are in the TeX directory. No flag like `-shell-escape` is needed. Commands that a document gives never start a program; `hlx` answers the few that `minted` needs itself.
+- Typesets documents that externalize their TikZ pictures (`\tikzexternalize`) with `--backend wasmtex`, once the [formats](tools/xetex-wasm/README.md) are built again. The pictures are drawn in place. These documents stopped with an error.
 - Accepts the options `dvips`, `ps2pdf` and `dvipdfm` of `hyperref` with `--backend wasmtex`.
 - Reads only files in the folder of the main file with `--backend wasmtex`, also when a link leads elsewhere.
 - Contains the crate `option-ext` under the MPL 2.0, for the cache of the full LaTeX engine. All other crates have permissive licenses.
@@ -81,7 +84,7 @@ Full LaTeX on the command line (`--backend wasmtex`):
 - The TeX files, about 1 GB, are not part of the release and are not downloaded on their own.
 - It is tested on Linux only.
 - An edit that moves all later pages takes longer to settle than in the browser: about 240 ms in an 83-page book, although the edited page is ready after about 11 ms.
-- Xindy and `minted` don't work.
+- Xindy doesn't work, and neither do packages that call other programs with `\write18`, except `minted` 2. Version 3 of `minted`, which is newer than the packed TeX Live, doesn't work either.
 - Documents for `latex` and dvips have no transparency, as with the default settings of `ps2pdf`. The `landscape` special doesn't turn the page. PostScript in documents that use another engine is left out: with a warning by XeTeX, and without one by pdfTeX, as in TeX Live. Headers that a later page names do not change the pages before it.
 - In LuaLaTeX documents, fonts that Lua code makes up glyph by glyph are missing, with a warning. Glyphs of vertical Japanese text are not turned, with a warning.
 - `\today` prints 1 January 2024 unless `SOURCE_DATE_EPOCH` is set, so that results don't depend on the day.

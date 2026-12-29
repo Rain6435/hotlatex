@@ -7,6 +7,7 @@
 //! as structured JS `Error` objects without panicking.
 
 mod clock;
+mod command_files;
 mod core;
 mod error;
 mod js_convert;
@@ -20,6 +21,7 @@ use js_sys::{Function, Uint8Array};
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::{JsCast, JsValue};
 
+use crate::command_files::CommandFiles;
 pub use crate::core::WasmCore;
 pub use crate::error::{WasmComplianceIssue, WasmError, WasmErrorDetails};
 use crate::tex_files::TexFiles;
@@ -144,6 +146,46 @@ impl WasmHotLatexEngine {
     #[must_use]
     pub fn without_index_clashes(&self, glossary: &[u8]) -> Option<Vec<u8>> {
         hlx_index::without_clashes(glossary)
+    }
+
+    /// Answers a command that a document gives with `\write18`, and returns its exit status, or
+    /// `undefined` for a program that there is not. The functions work on the files of the document:
+    /// `read(path) => Uint8Array | null`, `write(path, contents)` and `remove(path)`.
+    /// `request(result, job)` notes that Pygments has to write the file `result` after this run of TeX.
+    pub fn run_command(
+        &self,
+        command: &str,
+        read: &Function,
+        write: &Function,
+        remove: &Function,
+        request: &Function,
+    ) -> Result<Option<i32>, JsValue> {
+        let mut files = CommandFiles {
+            read,
+            write,
+            remove,
+            request,
+        };
+        hlx_shell::run(command, &mut files)
+    }
+
+    /// Returns the standard input for Pygments, which writes the files `results` for `jobs`.
+    #[must_use]
+    pub fn pygments_input(&self, results: Vec<String>, jobs: Vec<String>) -> String {
+        let results = results.iter().map(String::as_str);
+        hlx_shell::batch(results.zip(jobs.iter().map(String::as_str)))
+    }
+
+    /// Returns a result for the case that Pygments wrote none.
+    #[must_use]
+    pub fn pygments_failure(&self, reason: &str) -> Vec<u8> {
+        hlx_shell::failure(reason)
+    }
+
+    /// Returns what went wrong according to a result of Pygments, or else `undefined`.
+    #[must_use]
+    pub fn pygments_warning(&self, result: &[u8]) -> Option<String> {
+        hlx_shell::warning(result)
     }
 
     /// Notes that the TeX engine saved its state after the pages so far.

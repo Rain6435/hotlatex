@@ -49,6 +49,7 @@ export function start(
 function makeFormat(site: string, name: string): void {
   const work: WorkFiles = new Map([
     [`/work/${name}.ini`, readFileSync(new URL(`${name}.ini`, import.meta.url))],
+    ['/work/hlx-latex.tex', readFileSync(new URL('../xetex-wasm/hlx-latex.tex', import.meta.url))],
   ]);
   const options = ['-ini', `${name}.ini`];
   const engine = start(openSite(site), options, work);

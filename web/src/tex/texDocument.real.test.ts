@@ -10,10 +10,11 @@ import { describe, expect, it } from 'vitest';
 import { initSync, WasmHotLatexEngine } from '../wasm-pkg/hlx_wasm.js';
 import type { VirtualAsset } from '../types/protocol.ts';
 import type { TexInstallation } from './loadTex.ts';
-import type { IndexPlan, IndexPlanner } from './indexes.ts';
+import type { IndexPlan } from './indexes.ts';
 import type { ConvertedFigure } from './projectFiles.ts';
 import { TexDocument } from './texDocument.ts';
 import { engineOf, type TexFormat } from './texFormat.ts';
+import type { TexHelper } from './texSession.ts';
 import { TexTree, TREE_ROOT } from './texTree.ts';
 
 const site = process.env.HLX_TEX_DIR ?? '';
@@ -27,6 +28,7 @@ function install(missing: TexFormat[] = []): TexInstallation {
   const bibtex = compile('bibtex.wasm');
   const makeindex = compile('makeindex.wasm');
   const biber = compile('biber.wasm');
+  const pygments = { python: compile('python.wasm'), library: read('python.zip') };
   const engines = {
     pdftex: compile('pdftex.wasm'),
     luahbtex: compile('luahbtex.wasm'),
@@ -44,16 +46,16 @@ function install(missing: TexFormat[] = []): TexInstallation {
         tree.add(`${TREE_ROOT}/web2c/${format}.fmt`, gunzipSync(read(`${format}.fmt.gz`)));
       }
       const tex = engines[engineOf(format)];
-      return { tex, bibtex, makeindex, biber: () => biber };
+      return { tex, bibtex, makeindex, biber: () => biber, pygments: () => pygments };
     },
     prefetch: async () => undefined,
   };
 }
 
-let engine: IndexPlanner | null = null;
+let engine: TexHelper | null = null;
 
 /** The engine that `npm run build:wasm` makes. */
-function planner(): IndexPlanner {
+function helper(): TexHelper {
   if (!engine) {
     const path = new URL('../wasm-pkg/hlx_wasm_bg.wasm', import.meta.url);
     initSync({ module: readFileSync(path) });
@@ -100,16 +102,32 @@ class Receiver {
     return { pdf: new TextEncoder().encode(FIGURE), warnings: ['a font is missing'] };
   }
 
-  plan_indexes(...pass: Parameters<IndexPlanner['plan_indexes']>): IndexPlan {
-    return planner().plan_indexes(...pass);
+  plan_indexes(...pass: Parameters<TexHelper['plan_indexes']>): IndexPlan {
+    return helper().plan_indexes(...pass);
   }
 
-  index_warnings(...run: Parameters<IndexPlanner['index_warnings']>): string[] {
-    return planner().index_warnings(...run);
+  index_warnings(...run: Parameters<TexHelper['index_warnings']>): string[] {
+    return helper().index_warnings(...run);
   }
 
   without_index_clashes(glossary: Uint8Array): Uint8Array | undefined {
-    return planner().without_index_clashes(glossary);
+    return helper().without_index_clashes(glossary);
+  }
+
+  run_command(...command: Parameters<TexHelper['run_command']>): number | undefined {
+    return helper().run_command(...command);
+  }
+
+  pygments_input(results: string[], jobs: string[]): string {
+    return helper().pygments_input(results, jobs);
+  }
+
+  pygments_failure(reason: string): Uint8Array {
+    return helper().pygments_failure(reason);
+  }
+
+  pygments_warning(result: Uint8Array): string | undefined {
+    return helper().pygments_warning(result);
   }
 }
 
@@ -247,6 +265,38 @@ describe.skipIf(site === '')('TexDocument', { timeout: 120_000 }, () => {
     await finish(second.document);
     const fresh = await typeset(source.replace('Two', 'Three'), database('Lamport, Leslie'));
     expect(withoutDates(second.receiver.pages)).toEqual(withoutDates(fresh.receiver.pages));
+  });
+
+  it.each([
+    ['pdftex-pdflatex', ''],
+    ['pdftex-latex', '\\usepackage{pstricks}'],
+    ['xelatex', '\\usepackage{fontspec}'],
+    ['luahbtex-lualatex', '\\usepackage{fontspec,luacode}'],
+  ])('highlights code with %s, also after edits', async (format, preamble) => {
+    let source = latex(
+      `${preamble}\\usepackage{minted}`,
+      '\\begin{minted}[autogobble]{python}\n  def first(): pass\n\\end{minted}\n' +
+        '\\mintinline{c}{int a_b;}\n\\newpage\nLast',
+    );
+    const { document, receiver } = await typeset(source);
+    expect(document.format).toBe(format);
+    expect(receiver.log).toContain('Output written on');
+    expect(receiver.log).not.toMatch(/Pygments:|without Pygments|^! /m);
+    for (const [old, replacement] of [
+      ['def first', 'class Second'],
+      ['Last', 'The last'],
+      ['{python}', '{unknown}'],
+      ['{unknown}', '{ruby}'],
+    ] as const) {
+      const startByte = source.indexOf(old);
+      await document.edit([{ startByte, endByte: startByte + old.length, replacement }], 0);
+      await finish(document);
+      source = source.replace(old, replacement);
+      const fresh = await typeset(source);
+      expect(withoutDates(receiver.pages)).toEqual(withoutDates(fresh.receiver.pages));
+      const isUnknown = receiver.log.includes("Pygments: no lexer for alias 'unknown' found");
+      expect(isUnknown).toBe(replacement === '{unknown}');
+    }
   });
 
   it('goes from Biber to BibTeX and back', async () => {

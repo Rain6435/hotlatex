@@ -38,9 +38,19 @@ pub(crate) struct Runtime {
     makeindex: OnceLock<Option<Module>>,
     /// Compiled for the first document that needs it; `None` if the bundle does not have it.
     biber: OnceLock<Option<Module>>,
+    /// Python with Pygments, compiled for the first document that needs it; `None` if the bundle does
+    /// not have it.
+    pygments: OnceLock<Option<Pygments>>,
     /// Set by the first run of Biber.
     pub(crate) loaded_biber: OnceLock<Loaded>,
     ticker: Ticker,
+}
+
+/// The highlighter for code, see `tools/pygments-wasm`.
+pub(crate) struct Pygments {
+    pub(crate) python: Module,
+    /// `python.zip`, with Pygments and the modules of Python that it needs.
+    pub(crate) library: Arc<[u8]>,
 }
 
 /// How a call into an engine ended.
@@ -81,6 +91,7 @@ impl Runtime {
             bibtex: OnceLock::new(),
             makeindex: OnceLock::new(),
             biber: OnceLock::new(),
+            pygments: OnceLock::new(),
             loaded_biber: OnceLock::new(),
             ticker: Ticker::start(engine.clone())?,
             engine,
@@ -147,6 +158,24 @@ impl Runtime {
         }
         let module = compile_optional(&self.engine, self.source.as_ref(), "biber")?;
         Ok(self.biber.get_or_init(|| module).as_ref())
+    }
+
+    /// Returns `None` if the bundle has no Pygments.
+    pub(crate) fn pygments(&self) -> Result<Option<&Pygments>, WasmTexError> {
+        if let Some(pygments) = self.pygments.get() {
+            return Ok(pygments.as_ref());
+        }
+        let library = self.source.read("python.zip")?;
+        let pygments =
+            match library {
+                Some(library) => compile_optional(&self.engine, self.source.as_ref(), "python")?
+                    .map(|python| Pygments {
+                        python,
+                        library: Arc::from(library),
+                    }),
+                None => None,
+            };
+        Ok(self.pygments.get_or_init(|| pygments).as_ref())
     }
 
     /// Prepares a new instance of `module` without running it.

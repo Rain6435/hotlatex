@@ -1,0 +1,11 @@
+% Part of all formats for LaTeX that is read after LaTeX itself: changes to packages that depend on
+% other programs.
+\catcode`\@=11
+% TikZ lets another run of LaTeX make each picture. There can be none, and the picture looks the same
+% where it is.
+\AddToHook{begindocument}{%
+  \ifcsname tikzexternal@externalizefig@systemcall\endcsname
+    \def\tikzexternal@externalizefig@systemcall{\tikzexternal@normalpicture@nographics}%
+  \fi
+}
+\catcode`\@=12

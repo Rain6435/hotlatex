@@ -62,13 +62,33 @@ interface Descriptor {
 /** State of an engine outside its memory. */
 export interface FileState {
   descriptors: Map<number, Descriptor>;
-  outputs: Map<string, { file: OutputFile; length: number }>;
+  outputs: Map<string, OutputEntry>;
   reads: Map<string, ReadRecord>;
+}
+
+interface OutputEntry {
+  file: OutputFile;
+  length: number;
+  /** Whether a command of the document wrote it. Each run makes such files again. */
+  isByCommand: boolean;
+}
+
+/** Answers the commands of a document; see `hlx-shell`. */
+export interface CommandRunner {
+  run_command(
+    command: string,
+    read: (path: string) => Uint8Array | null,
+    write: (path: string, contents: Uint8Array) => void,
+    remove: (path: string) => void,
+    request: (result: string, job: string) => void,
+  ): number | undefined;
 }
 
 export interface EngineHooks {
   safePoint?(events: number): void;
   tick?(): void;
+  /** Without it, all commands fail. */
+  commands?: CommandRunner;
 }
 
 /** Thrown through an engine to end its run. */
@@ -84,6 +104,19 @@ export class EngineExit extends Error {
 const ENOENT = 44;
 const EBADF = 8;
 const EPERM = 63;
+const ENOSYS = 52;
+
+/** Kinds of files for programs that ask for them. */
+const CHARACTER_DEVICE = 2;
+const DIRECTORY = 3;
+const REGULAR_FILE = 4;
+/** Flags of `path_open`: to create a file, or to empty it. */
+const WRITES = 1 | 8;
+
+/** Empty file by which LaTeX packages tell Unix from Windows. */
+const NO_FILE = '/dev/null';
+/** Status of a shell that does not find a program, as `system` returns it. */
+const NOT_FOUND = 127 << 8;
 
 /** Runs one instance of an engine and gives it files. */
 export class EngineHost {
@@ -96,6 +129,8 @@ export class EngineHost {
   readonly work: WorkFiles;
   files: FileState = { descriptors: new Map(), outputs: new Map(), reads: new Map() };
   terminal = '';
+  /** Jobs for Pygments, by the files for their results. */
+  readonly requests = new Map<string, string>();
   #time = 0n;
   readonly #tree: TexTree;
   readonly #decoder = new TextDecoder();
@@ -161,13 +196,23 @@ export class EngineHost {
         proc_exit: (status: number) => {
           throw new EngineExit(status);
         },
+        ...this.#folderFunctions(),
       },
-      env: { emscripten_notify_memory_growth: () => undefined },
+      env: {
+        emscripten_notify_memory_growth: () => undefined,
+        ...(hooks.commands && {
+          _emscripten_system: (command: number) =>
+            // Without a command, the question is whether there is a shell.
+            command === 0 ? 1 : this.#runCommand(hooks.commands!, this.#string(command)),
+        }),
+      },
     };
     // Pipes, sockets and programs, which TeX only uses if asked to.
     for (const { module: namespace, name, kind } of WebAssembly.Module.imports(module)) {
       if (kind === 'function') {
-        (imports[namespace] ??= {})[name] ??= () => -52;
+        // Only the functions of Emscripten return negative numbers for errors.
+        const error = namespace === 'wasi_snapshot_preview1' ? ENOSYS : -ENOSYS;
+        (imports[namespace] ??= {})[name] ??= () => error;
       }
     }
     this.instance = new WebAssembly.Instance(module, imports as WebAssembly.Imports);
@@ -199,7 +244,9 @@ export class EngineHost {
     }
     return {
       descriptors: new Map([...descriptors].map(([fd, file]) => [fd, { ...file }])),
-      outputs: new Map([...outputs].map(([path, { file }]) => [path, { file, length: file.length }])),
+      outputs: new Map(
+        [...outputs].map(([path, entry]) => [path, { ...entry, length: entry.file.length }]),
+      ),
       reads: new Map([...reads].map(([path, record]) => [path, { ...record }])),
     };
   }
@@ -230,7 +277,7 @@ export class EngineHost {
         const kept = append && (!isProject || this.#noteRead(path)) ? this.work.get(path) : null;
         output = OutputFile.of(kept ?? new Uint8Array());
       }
-      this.files.outputs.set(path, { file: output, length: output.length });
+      this.files.outputs.set(path, { file: output, length: output.length, isByCommand: false });
     } else {
       output = this.files.outputs.get(path)?.file ?? null;
       if (output) {
@@ -240,7 +287,8 @@ export class EngineHost {
           return -ENOENT;
         }
       } else {
-        contents = this.work.get(path) ?? this.#tree.read(path);
+        contents =
+          path === NO_FILE ? new Uint8Array() : (this.work.get(path) ?? this.#tree.read(path));
         if (!contents) {
           return -ENOENT;
         }
@@ -279,7 +327,7 @@ export class EngineHost {
         length = this.work.get(path)!.length;
       }
     } else {
-      const found = this.work.has(path) ? 'file' : this.#tree.stat(path);
+      const found = this.work.has(path) || path === NO_FILE ? 'file' : this.#tree.stat(path);
       kind = found === 'file' ? 1 : found === 'directory' ? 2 : 0;
     }
     this.#view().setInt32(size, length, true);
@@ -379,6 +427,153 @@ export class EngineHost {
       record.closed = true;
     }
     return this.files.descriptors.delete(fd) || fd < 3 ? 0 : EBADF;
+  }
+
+  /** Carries out a command of the document. No other program starts. */
+  #runCommand(runner: CommandRunner, command: string): number {
+    const status = runner.run_command(
+      command,
+      (name) => {
+        const path = resolvePath(name);
+        const output = this.files.outputs.get(path);
+        if (output) {
+          return output.file.view().slice();
+        }
+        if (!path.startsWith(`${WORK}/`)) {
+          return this.#tree.read(path);
+        }
+        if (!this.#noteRead(path)) {
+          return null;
+        }
+        const contents = this.work.get(path)!;
+        const record = this.files.reads.get(path)!;
+        record.end = contents.length;
+        record.closed = true;
+        return contents;
+      },
+      (name, contents) => {
+        const file = OutputFile.of(contents);
+        const entry = { file, length: file.length, isByCommand: true };
+        this.files.outputs.set(resolvePath(name), entry);
+      },
+      (name) => {
+        this.files.outputs.delete(resolvePath(name));
+      },
+      (result, job) => {
+        this.requests.set(result, job);
+      },
+    );
+    return status === undefined ? NOT_FOUND : status << 8;
+  }
+
+  // --- Programs that open files by folder, as Python does ------------------------------------------
+
+  /** Opens the root directory, and puts a file with `input` in place of the standard input. */
+  openRoot(input: Uint8Array): void {
+    const file = { position: 0, output: null, writable: false };
+    this.files.descriptors.set(0, { ...file, path: '/dev/stdin', contents: input });
+    this.files.descriptors.set(3, { ...file, path: '/', contents: new Uint8Array() });
+  }
+
+  #folderFunctions(): Record<string, (...args: number[]) => number> {
+    const kind = (fd: number): number | null => {
+      const file = this.files.descriptors.get(fd);
+      if (!file) {
+        return fd < 3 ? CHARACTER_DEVICE : null;
+      }
+      return file.path === '/' ? DIRECTORY : REGULAR_FILE;
+    };
+    const pathAt = (folder: number, name: number, length: number): string | null => {
+      const bytes = new Uint8Array(this.memory.buffer, name, length);
+      return kind(folder) === DIRECTORY ? resolvePath(`/${this.#decoder.decode(bytes)}`) : null;
+    };
+    const describe = (out: number, type: number, size: number): number => {
+      new Uint8Array(this.memory.buffer, out, 64).fill(0);
+      const view = this.#view();
+      view.setUint8(out + 16, type);
+      // One name.
+      view.setUint8(out + 24, 1);
+      view.setUint32(out + 32, size, true);
+      return 0;
+    };
+    return {
+      fd_prestat_get: (fd, out) => {
+        if (kind(fd) !== DIRECTORY) {
+          return EBADF;
+        }
+        // A folder, and the length of its name.
+        this.#view().setUint32(out!, 0, true);
+        this.#view().setUint32(out! + 4, 1, true);
+        return 0;
+      },
+      fd_prestat_dir_name: (fd, name) => {
+        if (kind(fd) !== DIRECTORY) {
+          return EBADF;
+        }
+        this.#view().setUint8(name!, '/'.charCodeAt(0));
+        return 0;
+      },
+      path_open: (folder, _follow, name, length, flags, _rights, _inherited, mode, out) => {
+        const path = pathAt(folder!, name!, length!);
+        if (path === null) {
+          return EBADF;
+        }
+        const fd = this.#open(path, (flags! & WRITES) !== 0, (mode! & 1) !== 0);
+        if (fd < 0) {
+          return -fd;
+        }
+        this.#view().setUint32(out!, fd, true);
+        return 0;
+      },
+      path_filestat_get: (folder, _follow, name, length, out) => {
+        const path = pathAt(folder!, name!, length!);
+        if (path === null) {
+          return EBADF;
+        }
+        if (path === '/') {
+          return describe(out!, DIRECTORY, 0);
+        }
+        // The size goes where the description overwrites it.
+        const found = this.#stat(path, out!);
+        const size = this.work.get(path)?.length ?? this.#view().getInt32(out!, true);
+        if (found === 0) {
+          return ENOENT;
+        }
+        return describe(out!, found === 1 ? REGULAR_FILE : DIRECTORY, size);
+      },
+      fd_filestat_get: (fd, out) => {
+        const type = kind(fd!);
+        if (type === null) {
+          return EBADF;
+        }
+        const file = this.files.descriptors.get(fd!);
+        return describe(out!, type, file ? this.#contents(file).length : 0);
+      },
+      fd_fdstat_get: (fd, out) => {
+        const type = kind(fd!);
+        if (type === null) {
+          return EBADF;
+        }
+        // All rights, for the file and for those in it.
+        new Uint8Array(this.memory.buffer, out, 24).fill(0xff, 8).fill(0, 0, 8);
+        this.#view().setUint8(out!, type);
+        return 0;
+      },
+      fd_tell: (fd, out) => {
+        const file = this.files.descriptors.get(fd!);
+        if (!file) {
+          return EBADF;
+        }
+        this.#view().setBigUint64(out!, BigInt(file.position), true);
+        return 0;
+      },
+      // The same bytes every time, so that equal input leads to equal output.
+      random_get: (address, length) => {
+        const bytes = new Uint8Array(this.memory.buffer, address, length);
+        bytes.forEach((_, index) => (bytes[index] = index));
+        return 0;
+      },
+    };
   }
 
   #view(): DataView {

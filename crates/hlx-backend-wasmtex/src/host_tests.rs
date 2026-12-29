@@ -23,7 +23,8 @@ const PRELUDE: &str = r#"
     (import "hlx" "stat" (func $stat (param i32 i32) (result i32)))
     (import "hlx" "unlink" (func $unlink (param i32) (result i32)))
     (import "hlx" "safe_point" (func $safe_point (param i32)))
-    (import "env" "system" (func $system (param i32) (result i32)))
+    (import "env" "popen" (func $popen (param i32) (result i32)))
+    (import "env" "_emscripten_system" (func $system (param i32) (result i32)))
     (import "wasi_snapshot_preview1" "fd_read"
         (func $read (param i32 i32 i32 i32) (result i32)))
     (import "wasi_snapshot_preview1" "fd_write"
@@ -37,6 +38,9 @@ const PRELUDE: &str = r#"
     (data (i32.const 140) "../../etc/passwd\00")
     (data (i32.const 160) "/texmf/tex/a.sty\00")
     (data (i32.const 180) "out.txt\00")
+    (data (i32.const 200) "rm main.tex && uname > out.txt\00")
+    (data (i32.const 240) "cat main.tex\00")
+    (data (i32.const 260) "/dev/null\00")
     (func $buffer (param $address i32) (param $length i32)
         (i32.store (i32.const 16) (local.get $address))
         (i32.store (i32.const 20) (local.get $length)))
@@ -199,9 +203,27 @@ fn only_the_project_and_the_tex_tree_exist() {
         -63
     );
     assert_eq!(
-        exit_status("(call $exit (call $system (i32.const 100)))"),
+        exit_status("(call $exit (call $popen (i32.const 100)))"),
         -52
     );
+}
+
+#[test]
+fn commands_work_on_the_files_of_the_run() {
+    let run = |name: i32| format!("(call $system (i32.const {name}))");
+    // The project's own file stays, and the output has what `uname` says.
+    let code = format!("(drop {}) (call $exit_with_byte (i32.const 180))", run(200));
+    assert_eq!(exit_status(&code), i32::from(b'L'));
+    let code = format!("(drop {}) (call $exit_with_byte (i32.const 100))", run(200));
+    assert_eq!(exit_status(&code), i32::from(b'A'));
+    let exit = |call: &str| exit_status(&format!("(call $exit {call})"));
+    assert_eq!(exit(&run(200)), 0);
+    // There is a shell, but no such program.
+    assert_eq!(exit(&run(0)), 1);
+    assert_eq!(exit(&run(240)), 127 << 8);
+    // Packages look for this file, which is empty.
+    let open = "(call $open (i32.const 260) (i32.const 0) (i32.const 0))";
+    assert_eq!(exit(open), 3);
 }
 
 #[test]

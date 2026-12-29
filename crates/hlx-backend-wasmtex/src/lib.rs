@@ -22,6 +22,7 @@ mod host;
 mod project;
 mod runtime;
 mod session;
+mod wasi;
 
 pub use crate::backend::WasmTexBackend;
 pub use crate::bundle::{BundleSource, DirectoryBundle};

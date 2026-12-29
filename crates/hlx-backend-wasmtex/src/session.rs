@@ -21,7 +21,7 @@ use crate::format::{
 };
 use crate::host::{Cache, HostState, ReadRecord, is_source};
 use crate::project::{Change, Project, SharedProject, WORK, lock};
-use crate::runtime::{self, Outcome, Runtime};
+use crate::runtime::{self, Outcome, Pygments, Runtime};
 
 /// Passes after which cross-references that keep changing are left as they are.
 const MAX_PASSES: u32 = 5;
@@ -116,6 +116,8 @@ pub(crate) struct Session {
     biber_run: Option<BiberRun>,
     /// What MakeIndex has sorted, by the file that it wrote.
     indexes: BTreeMap<String, IndexRun>,
+    /// Files with results of Pygments that the project has.
+    listings: BTreeSet<String>,
     /// What LuaLaTeX has found out about the fonts of the project.
     font_cache: Cache,
     /// Files that the last pass wrote, if it reached its end.
@@ -161,6 +163,7 @@ impl Session {
             biber_run: None,
             notes: Vec::new(),
             indexes: BTreeMap::new(),
+            listings: BTreeSet::new(),
             font_cache: Cache::default(),
             written: None,
             restart_reason: None,
@@ -321,13 +324,17 @@ impl Session {
                 name.to_owned(),
                 "-interaction=nonstopmode".to_owned(),
                 "-synctex=-1".to_owned(),
+                // LaTeX only looks for converted figures if it could convert them itself, and
+                // `minted` wants to give commands, too. The host answers them without any program.
+                "-shell-escape".to_owned(),
             ];
-            arguments.push(match output {
-                // LaTeX only looks for converted figures if it could convert them itself. No
-                // command is allowed, and there is none to run.
-                PageFormat::Pdf | PageFormat::Dvi => "-shell-restricted".to_owned(),
-                PageFormat::Xdv => "-no-pdf".to_owned(),
-            });
+            if is_lua {
+                // Otherwise, it would load its library for network connections with that.
+                arguments.push("--nosocket".to_owned());
+            }
+            if output == PageFormat::Xdv {
+                arguments.push("-no-pdf".to_owned());
+            }
             arguments.extend([format!("-jobname={}", self.job_name), main]);
             let mut state = self.host_state(arguments, Some(pass));
             if is_lua {
@@ -470,11 +477,14 @@ impl Session {
         Ok(())
     }
 
-    /// Runs BibTeX, Biber and MakeIndex if necessary, and decides whether the document is ready. Returns `false` if that
-    /// was cancelled, in which case it has to be done again.
+    /// Runs Pygments, BibTeX, Biber and MakeIndex if necessary, and decides whether the document is
+    /// ready. Returns `false` if that was cancelled, in which case it has to be done again.
     fn finish_bibliography(&mut self, cancel: &CancelToken) -> Result<bool, WasmTexError> {
         let mut warnings = Vec::new();
-        if !self.run_makeindex(cancel, &mut warnings)? || !self.run_biber(cancel, &mut warnings)? {
+        if !self.run_pygments(cancel, &mut warnings)?
+            || !self.run_makeindex(cancel, &mut warnings)?
+            || !self.run_biber(cancel, &mut warnings)?
+        {
             return Ok(false);
         }
         let failure = match self.run_bibtex(cancel) {
@@ -700,6 +710,7 @@ impl Session {
         self.bibtex_run = None;
         self.biber_run = None;
         self.indexes.clear();
+        self.listings.clear();
         let mut project = lock(&self.project);
         let main = project.main().to_owned();
         let figures = Arc::clone(project.figures());
@@ -958,6 +969,104 @@ impl Session {
             lock(&self.project).forget(output);
         }
         Ok(true)
+    }
+
+    /// Lets Pygments highlight the code that the last pass could only show without colours. Returns
+    /// `false` if that was cancelled.
+    fn run_pygments(
+        &mut self,
+        cancel: &CancelToken,
+        warnings: &mut Vec<String>,
+    ) -> Result<bool, WasmTexError> {
+        let Some(store) = &self.store else {
+            return Ok(true);
+        };
+        let state = store.data();
+        let is_result = |path: &&String| path.starts_with(hlx_shell::RESULTS);
+        let read: BTreeSet<&String> = state.files.reads.keys().filter(is_result).collect();
+        // Listings that the document no longer has.
+        self.listings.retain(|path| {
+            let is_used = read.contains(path);
+            if !is_used {
+                lock(&self.project).forget(path);
+            }
+            is_used
+        });
+        let mut jobs = BTreeMap::new();
+        for path in &read {
+            if let Some(job) = state.requests.get(*path)
+                && lock(&self.project).read(path)?.is_none()
+            {
+                jobs.insert(path.as_str(), job.as_str());
+            }
+        }
+        if !jobs.is_empty() {
+            let Some(pygments) = self.runtime.pygments()? else {
+                warnings.push(
+                    "Code has no colours, because the TeX files are without Pygments".to_owned(),
+                );
+                return Ok(true);
+            };
+            let Some(results) = self.highlight(pygments, &jobs, cancel)? else {
+                return Ok(false);
+            };
+            for (path, result) in results {
+                lock(&self.project).write(&path, &result);
+                self.listings.insert(path);
+            }
+        }
+        for path in &self.listings {
+            let result = lock(&self.project).read(path)?;
+            warnings.extend(result.and_then(|result| hlx_shell::warning(&result)));
+        }
+        Ok(true)
+    }
+
+    /// Returns the results of `jobs`, or `None` if that was cancelled.
+    fn highlight(
+        &self,
+        pygments: &Pygments,
+        jobs: &BTreeMap<&str, &str>,
+        cancel: &CancelToken,
+    ) -> Result<Option<BTreeMap<String, Vec<u8>>>, WasmTexError> {
+        /// Where Python finds its modules.
+        const LIBRARY: &str = "/python.zip";
+        let arguments = ["python", "-S", "-B", LIBRARY].map(str::to_owned).to_vec();
+        let mut state = self.host_state(arguments, None);
+        state.environment = [
+            "PYTHONHOME=/".to_owned(),
+            format!("PYTHONPATH={LIBRARY}"),
+            "PYTHONHASHSEED=0".to_owned(),
+        ]
+        .to_vec();
+        state.cache = Arc::new(BTreeMap::from([(
+            LIBRARY.to_owned(),
+            Arc::clone(&pygments.library),
+        )]));
+        let input = hlx_shell::batch(jobs.iter().map(|(path, job)| (*path, *job)));
+        state.set_input(input.as_bytes());
+        state.open_root();
+        let (mut store, instance) = self.runtime.instantiate(&pygments.python, state)?;
+        store.data_mut().watchdog.expect_no_progress();
+        let result = self.finish_program(&mut store, cancel, move |store| {
+            let start = instance.get_typed_func::<(), ()>(&mut *store, "_start")?;
+            start.call(store, ())
+        });
+        // Listings without a result would be tried again and again.
+        let reason = match result {
+            Ok(None) => return Ok(None),
+            Ok(Some(_)) => store.data().last_words(),
+            Err(error) => error.to_string(),
+        };
+        let results = jobs.keys().map(|path| {
+            let result = store.data().output(&format!("{WORK}/{path}"));
+            let result = match result {
+                [] => hlx_shell::failure(&reason),
+                result => result.to_vec(),
+            };
+            ((*path).to_owned(), result)
+        });
+        Ok(Some(results.collect()))
     }
 
     /// Whether the project itself has a file, whatever TeX or another program wrote in its place.

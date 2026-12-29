@@ -1,6 +1,5 @@
 import type { Utf8EditDelta, VirtualAsset } from '../types/protocol.ts';
 import { WORK } from './engineHost.ts';
-import type { IndexPlanner } from './indexes.ts';
 import type { TexInstallation } from './loadTex.ts';
 import type { ConvertedFigure } from './projectFiles.ts';
 import {
@@ -25,6 +24,7 @@ import {
   type StepResult,
   type TexModules,
   type TexSink,
+  type TexHelper,
 } from './texSession.ts';
 import { loadedPackages, TREE_ROOT } from './texTree.ts';
 
@@ -38,7 +38,7 @@ const BACKGROUND_MS = 48;
 const VIEWPORT_MS = 500;
 
 /** The part of `WasmHotLatexEngine` that takes the pages. */
-export interface PageReceiver extends IndexPlanner {
+export interface PageReceiver extends TexHelper {
   tex_page(xdv: Uint8Array, synctex: Uint8Array): void;
   tex_pdf_page(pdf: Uint8Array, info: string, synctex: Uint8Array): void;
   tex_pdf_end(pdf: Uint8Array): void;

@@ -8,9 +8,16 @@ import {
   writePages,
   type Checkpoint,
 } from './checkpoints.ts';
-import { EngineHost, WORK, type FileState, type ReadRecord } from './engineHost.ts';
+import {
+  EngineHost,
+  WORK,
+  type CommandRunner,
+  type FileState,
+  type ReadRecord,
+} from './engineHost.ts';
 import { originalOf, ProjectFiles, sameBytes, type ConvertedFigure } from './projectFiles.ts';
 import { Indexes, type IndexPlanner } from './indexes.ts';
+import { Pygments, type PygmentsHelper, type PygmentsProgram } from './pygments.ts';
 import { engineOf, type TexFormat } from './texFormat.ts';
 import type { TexTree } from './texTree.ts';
 
@@ -61,7 +68,12 @@ export interface TexModules {
   makeindex: WebAssembly.Module | null;
   /** Gives Biber, which is downloaded when a document needs it. The same applies to it. */
   biber: () => WebAssembly.Module | null;
+  /** The same for Pygments. */
+  pygments: () => PygmentsProgram | null;
 }
+
+/** What the page's own engine does for TeX. */
+export type TexHelper = IndexPlanner & CommandRunner & PygmentsHelper;
 
 /** Page that TeX finished, as the bytes that it added to its output files. */
 export interface ShippedPage {
@@ -150,6 +162,8 @@ export class TexSession {
   readonly #hasBibliography: boolean;
   readonly #indexes: Indexes;
   readonly #biber: Biber;
+  readonly #pygments: Pygments;
+  readonly #helper: TexHelper;
 
   /** Paths of `files` are relative to the project directory, as is `mainPath`. */
   constructor(
@@ -160,8 +174,9 @@ export class TexSession {
     mainPath: string,
     files: Map<string, Uint8Array>,
     convertFigure: (source: Uint8Array) => ConvertedFigure,
-    indexPlanner: IndexPlanner,
+    helper: TexHelper,
   ) {
+    this.#helper = helper;
     this.#modules = modules;
     this.#tree = tree;
     this.#format = format;
@@ -173,7 +188,8 @@ export class TexSession {
     );
     this.#main = this.#work.get(this.#mainPath) ?? new Uint8Array();
     this.#hasBibliography = this.#work.has(this.#outputPath('bbl'));
-    this.#indexes = new Indexes(modules.makeindex, tree, this.#work, indexPlanner);
+    this.#indexes = new Indexes(modules.makeindex, tree, this.#work, helper);
+    this.#pygments = new Pygments(modules.pygments, tree, this.#work, helper);
     this.#biber = new Biber(modules.biber, tree, this.#work, this.#jobName);
   }
 
@@ -256,6 +272,7 @@ export class TexSession {
       this.#tree,
       this.#work,
       {
+        commands: this.#helper,
         safePoint: (events) => this.#safePoint(events),
         tick: () => {
           if (performance.now() - this.#passStart > STUCK_MS) {
@@ -272,9 +289,9 @@ export class TexSession {
 
   /** The engine as it is called, and environment variables for it. */
   #program(): { program: string[]; variables: string[] } {
-    // LaTeX only looks for converted figures if it could convert them itself. There is no command
-    // to run.
-    const shell = '-shell-restricted';
+    // LaTeX only looks for converted figures if it could convert them itself, and `minted` wants to
+    // give commands, too. The host answers them without any program.
+    const shell = '-shell-escape';
     switch (this.#format) {
       case 'pdftex-plain':
         return {
@@ -293,12 +310,16 @@ export class TexSession {
         };
       case 'luahbtex-lualatex':
         return {
-          program: ['/texmf/bin/luahbtex', '-progname=lualatex', shell],
+          // Without the last option, it would load its library for network connections.
+          program: ['/texmf/bin/luahbtex', '-progname=lualatex', shell, '--nosocket'],
           variables: LUATEX_VARIABLES,
         };
       case 'pdflatex':
       case 'xelatex':
-        return { program: ['/texmf/bin/xetex', '-progname=xelatex', '-no-pdf'], variables: [] };
+        return {
+          program: ['/texmf/bin/xetex', '-progname=xelatex', '-no-pdf', shell],
+          variables: [],
+        };
     }
   }
 
@@ -439,8 +460,8 @@ export class TexSession {
     const engine = this.#engine!;
     this.#passes += 1;
     let hasNewFigures = false;
-    for (const [path, { file }] of engine.files.outputs) {
-      if (/\.(log|xdv|dvi|synctex(\(busy\))?)$/.test(path) || path === this.#pagesPath) {
+    for (const [path, { file, isByCommand }] of engine.files.outputs) {
+      if (isByCommand || /\.(log|xdv|dvi|synctex(\(busy\))?)$/.test(path) || path === this.#pagesPath) {
         continue;
       }
       // The next pass reads the fonts that LuaTeX prepared, too.
@@ -457,11 +478,12 @@ export class TexSession {
         hasNewFigures ||= isForDvips || /\.e?ps$/i.test(path);
       }
     }
-    const biberWarnings = this.#biber.update(engine.files);
+    const otherWarnings = this.#pygments.update(engine.files, engine.requests);
+    otherWarnings.push(...this.#biber.update(engine.files));
     this.#runBibtex(engine.files.outputs.has(this.#outputPath('bcf')));
     let log = this.#log();
     const warnings = this.#indexes.sort(this.#jobName, log, engine.files);
-    warnings.push(...biberWarnings);
+    warnings.push(...otherWarnings);
     for (const warning of warnings) {
       log += `\nLaTeX Warning: ${warning}.\n\n`;
     }

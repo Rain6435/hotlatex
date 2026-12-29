@@ -1647,3 +1647,82 @@ fn figures_left_by_pdflatex_do_not_change_the_format() {
     let after = document.assert_like_new("header");
     assert_ne!(before, hashes(&after));
 }
+
+const WITH_CODE: &str = "\\documentclass{article}\n\\usepackage{minted}\n\\begin{document}\nWord\n\n\
+    \\begin{minted}[autogobble]{python}\n    def first():\n        return '%s' % 1\n\\end{minted}\n\
+    \\mintinline{c}{int a_b;}\n\n\\begin{minted}[style=monokai]{rust}\nfn last() {}\n\\end{minted}\n\
+    \\end{document}\n";
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn code_has_colours_that_follow_edits() {
+    let mut document = Document::text(WITH_CODE);
+    let output = document.converge();
+    assert!(output.converged);
+    assert_eq!(messages(&output), "");
+    let text = words(&output);
+    assert!(text.contains("deffirst():return"), "{text}");
+    let original = hashes(&output);
+
+    // The same text without colours.
+    let main = || ("main.tex".to_owned(), WITH_CODE.as_bytes().to_vec());
+    let plain = Document::new(vec![main()], config_without("python")).converge();
+    assert!(messages(&plain).contains("without Pygments"));
+    assert_eq!(words(&plain), text);
+    assert_ne!(hashes(&plain), original);
+
+    document.replace("main.tex", "last()", "end()");
+    document.assert_like_new("other code");
+    document.replace("main.tex", "Word", "Words");
+    document.assert_like_new("other text");
+    document.replace("main.tex", "{rust}", "{unknown}");
+    let output = document.converge();
+    // As with Pygments itself, there is an error besides, since the code is missing.
+    assert!(!errors(&output).is_empty());
+    let messages = messages(&output);
+    assert!(
+        messages.contains("Pygments: no lexer for alias 'unknown' found"),
+        "{messages}"
+    );
+    document.replace("main.tex", "{unknown}", "{rust}");
+    document.replace("main.tex", "Words", "Word");
+    document.replace("main.tex", "end()", "last()");
+    assert_eq!(hashes(&document.converge()), original);
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn all_engines_give_commands() {
+    for package in [
+        "",
+        "\\usepackage{fontspec}",
+        "\\usepackage{fontspec,luacode}",
+        "\\usepackage{pstricks}",
+    ] {
+        let source = WITH_CODE.replace(
+            "\\usepackage{minted}",
+            &format!("{package}\\usepackage{{minted}}"),
+        );
+        let output = Document::text(&source).converge();
+        assert_eq!(messages(&output), "", "{package}");
+        assert_eq!(output.pages.len(), 1, "{package}");
+    }
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn externalized_pictures_stay_in_place() {
+    let source = |setup: &str| {
+        format!(
+            "\\documentclass{{article}}\n\\usepackage{{tikz}}\\usetikzlibrary{{external}}{setup}\n\
+             \\begin{{document}}\nA \\tikz\\draw(0,0)circle(1); B\n\
+             \\begin{{tikzpicture}}\\node[draw]{{Node}};\\end{{tikzpicture}}\n\\end{{document}}\n"
+        )
+    };
+    let normal = Document::text(&source("")).converge();
+    for setup in ["\\tikzexternalize", "\\tikzexternalize[prefix=figures/]"] {
+        let output = Document::text(&source(setup)).converge();
+        assert_eq!(messages(&output), "", "{setup}");
+        assert_eq!(hashes(&output), hashes(&normal), "{setup}");
+    }
+}

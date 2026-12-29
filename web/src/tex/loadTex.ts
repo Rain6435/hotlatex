@@ -1,5 +1,6 @@
-import { needsBiber, TexTree, TREE_ROOT, type TreeIndex } from './texTree.ts';
+import { needsBiber, needsPygments, TexTree, TREE_ROOT, type TreeIndex } from './texTree.ts';
 import { engineOf, texFormatOf, type TexEngine, type TexFormat } from './texFormat.ts';
+import type { PygmentsProgram } from './pygments.ts';
 import type { TexModules } from './texSession.ts';
 
 /** TeX tree, and the engines for it. */
@@ -15,6 +16,8 @@ export interface TexInstallation {
 }
 
 const BIBER = 'biber.wasm';
+const PYTHON = 'python.wasm';
+const PYTHON_LIBRARY = 'python.zip';
 /** Pauses before another attempt at a download that has failed. */
 const RETRY_DELAYS_MS = [500, 2000];
 /** Time without any data after which a download counts as failed. */
@@ -51,6 +54,53 @@ export async function fetchWithRetries<T>(
     } finally {
       clearTimeout(timer);
     }
+  }
+}
+
+/** Program that only some documents need. */
+class LateProgram<T> {
+  readonly #load: () => Promise<T>;
+  readonly #loadNow: () => T;
+  #isLoading = false;
+  /** `null` if the server does not have it. */
+  #program: T | null | undefined;
+
+  constructor(load: () => Promise<T>, loadNow: () => T) {
+    this.#load = load;
+    this.#loadNow = loadNow;
+  }
+
+  /** Starts to download it, unless that was done before. */
+  prefetch(): void {
+    if (this.#isLoading) {
+      return;
+    }
+    this.#isLoading = true;
+    this.#load().then(
+      (program) => (this.#program ??= program),
+      (err: unknown) => {
+        // `now` tries again after other failures.
+        this.#isLoading = false;
+        if (err instanceof MissingFileError) {
+          this.#program ??= null;
+        }
+      },
+    );
+  }
+
+  /** Returns it at once, after a download if necessary. */
+  now(): T | null {
+    if (this.#program === undefined) {
+      try {
+        this.#program = this.#loadNow();
+      } catch (err) {
+        if (!(err instanceof MissingFileError)) {
+          throw err;
+        }
+        this.#program = null;
+      }
+    }
+    return this.#program;
   }
 }
 
@@ -139,27 +189,26 @@ export async function loadTex(
   };
   // Biber is large, so only documents that use it load it: early if their source says so, or else
   // when TeX is done.
-  let biber: WebAssembly.Module | null | undefined;
-  const prefetchBiber = once(async (path: string) => {
-    const module = await optional(path);
-    biber ??= module;
-  });
-  const biberNow = (): WebAssembly.Module | null => {
-    if (biber === undefined) {
-      try {
-        biber = new WebAssembly.Module(downloadNow(`${baseUrl}${BIBER}`) as BufferSource);
-      } catch (err) {
-        if (!(err instanceof MissingFileError)) {
-          throw err;
-        }
-        biber = null;
-      }
-    }
-    return biber;
-  };
+  const compileNow = (path: string): WebAssembly.Module =>
+    new WebAssembly.Module(downloadNow(baseUrl + path) as BufferSource);
+  const biber = new LateProgram(
+    () => compile(BIBER),
+    () => compileNow(BIBER),
+  );
+  // The same applies to the highlighter for code.
+  const pygments = new LateProgram<PygmentsProgram>(
+    async () => {
+      const [python, library] = await Promise.all([compile(PYTHON), download(PYTHON_LIBRARY)]);
+      return { python, library };
+    },
+    () => ({ python: compileNow(PYTHON), library: downloadNow(baseUrl + PYTHON_LIBRARY) }),
+  );
   const prefetch = async (tree: TexTree, text: string): Promise<void> => {
     if (needsBiber(text)) {
-      prefetchBiber(BIBER).catch(() => undefined);
+      biber.prefetch();
+    }
+    if (needsPygments(text)) {
+      pygments.prefetch();
     }
     await tree.prefetch(text, (blob) => download(`blobs/${blob}.gz`));
   };
@@ -182,7 +231,7 @@ export async function loadTex(
           downloadFormat(format),
         ]);
         tree.add(`${TREE_ROOT}/web2c/${format}.fmt`, contents);
-        return { tex, bibtex, makeindex, biber: biberNow };
+        return { tex, bibtex, makeindex, biber: () => biber.now(), pygments: () => pygments.now() };
       } catch (err) {
         if (err instanceof MissingFileError && engineOf(format) !== 'xetex') {
           return null;

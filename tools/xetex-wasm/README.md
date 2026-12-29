@@ -85,7 +85,9 @@ HLX_TEX_DIR=/tmp/xetex-wasm/site hlx compile --backend wasmtex main.tex
 
 ## Limits
 
-- xindy and shell escape (`minted`) are missing.
+- xindy is missing. Of the commands that a document gives with `\write18`, only a few are answered, which
+  `minted` needs; see [`hlx-shell`](../../crates/hlx-shell/src/lib.rs).
+- `hlx-latex.tex` lets TikZ draw externalized pictures in place, since they cannot get a run of their own.
 - `microtype` stretches no fonts with XeTeX. With pdfTeX, it does.
 - Large, rare font families are not packed; see `EXTRA_FAMILIES` in `pack.py`.
 
