@@ -1255,6 +1255,41 @@ fn page_background_colours_last_until_they_change() {
     assert_eq!(colors[4], Some(Color::gray(1.0).unwrap()));
 }
 
+#[test]
+fn pages_are_turned_as_a_viewer_shows_them() {
+    let link = "pdf:ann width 20bp height 10bp <</Subtype/Link/A<</S/URI/URI(http://x)>>>>";
+    let page = |angle: i32| {
+        let turn = format!("pdf:put @thispage <</Rotate {angle}>>");
+        let translated = translate_specials(&[&[
+            "pdf:pagesize width 100bp height 200bp",
+            &turn,
+            "pdf:literal direct 10 20 30 40 re f",
+            "pdf:dest (a) [@thispage /XYZ 0 150 null]",
+            link,
+        ]]);
+        assert_eq!(translated.warnings(), [""; 0]);
+        let page = &translated.pages[0];
+        let top = translated.translator.destinations()["a"].1;
+        let area = |item: &SceneItem| {
+            let Rect {
+                x,
+                y,
+                width,
+                height,
+            } = item.bbox;
+            [x, y, width, height].map(|value| value.round() as i32)
+        };
+        let items = [area(&page.items[0]), area(&page.items[1])];
+        let size = (page.size.width.round(), page.size.height.round());
+        (size, items[0], links(page)[0].0.width.round(), top)
+    };
+    // From the bottom left, the rectangle is 10 points to the right and 20 up.
+    assert_eq!(page(0), ((100.0, 200.0), [10, 140, 30, 40], 20.0, 50.0));
+    assert_eq!(page(90), ((200.0, 100.0), [20, 10, 40, 30], 10.0, 0.0));
+    assert_eq!(page(-90), ((200.0, 100.0), [140, 60, 40, 30], 10.0, 0.0));
+    assert_eq!(page(180), ((100.0, 200.0), [60, 20, 30, 40], 20.0, 150.0));
+}
+
 /// Files from `latex` say so in their first bytes, and dvips puts their pages on A4 paper.
 #[test]
 fn dvi_files_are_read_as_dvips_does() {
@@ -1294,7 +1329,7 @@ fn left_out_specials_and_annotations_are_reported_once() {
         "pdf:out 1 <</Title(One)/A<</S/Named/N/GoBack>>>>",
         "pdf:outline 1 <</Name(Two)>>",
         "pdf:docinfo<</Title(\\376\\377\\000T)/Producer(me)>>",
-        "pdf:put @thispage <</Rotate 90>>",
+        "pdf:put @pages <</Rotate 90>>",
         "pdf:docview <</PageLabels<</Kids[@a]>>>>",
         "pdf:put @catalog <</OCProperties<<>>>>",
         "background cmyk 0 0 0.2 0",
@@ -1320,7 +1355,7 @@ fn left_out_specials_and_annotations_are_reported_once() {
             "links and bookmarks that open other files or run actions are not clickable",
             "ignored a malformed PDF bookmark",
             "of the PDF document information, only the title, author, subject, keywords and creator are written",
-            "page rotation, as from pdflscape, is not applied",
+            "the rotation of all pages at once is not applied",
             "PDF page labels in an unknown form are not written; viewers number the pages from 1",
             "PDF layers are not supported; all layers are always shown",
             "PostScript specials, as used by PSTricks, are not supported",

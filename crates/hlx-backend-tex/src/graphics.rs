@@ -19,6 +19,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::specials::DestinationTable;
 use hlx_backend::{Diagnostic, DiagnosticCode, Severity};
 use hlx_scene::{
     BlendMode, Color, Compositing, FillRule, FillStyle, GroupItem, ImageItem, ItemId, LineCap,
@@ -195,6 +196,8 @@ pub(crate) struct PageGraphics {
     next_item_seq: u64,
     /// Colour of the page itself, unless it is white.
     background: Option<Color>,
+    /// Quarter turns clockwise with which a viewer shows this page.
+    turns: u8,
     warnings: Vec<XdvWarning>,
     /// Messages of [`Self::warn_once`] so far.
     reported: BTreeSet<String>,
@@ -241,6 +244,7 @@ impl PageGraphics {
             link: None,
             next_item_seq: 1,
             background: None,
+            turns: 0,
             warnings: Vec::new(),
             reported: BTreeSet::new(),
             objects: PdfObjects::default(),
@@ -311,6 +315,68 @@ impl PageGraphics {
             items.insert(0, background);
         }
         items
+    }
+
+    /// Takes the angle in degrees by which a viewer turns this page, as PDF writes it.
+    pub(crate) fn set_page_turn(&mut self, angle: &str) {
+        let angle = angle.trim().parse::<i32>().ok();
+        let turns = angle.filter(|angle| angle % 90 == 0);
+        let turns = turns.and_then(|angle| u8::try_from(angle.rem_euclid(360) / 90).ok());
+        match turns {
+            Some(turns) => self.turns = turns,
+            None => self.warn("ignored a page rotation that is no quarter turn".to_owned()),
+        }
+    }
+
+    /// Lays a finished page out as a viewer shows it. A page of the scene has no rotation of its
+    /// own, so its size and contents change instead.
+    pub(crate) fn turn_page(
+        &mut self,
+        items: Vec<SceneItem>,
+        size: Size,
+        page_index: u32,
+        destinations: &mut DestinationTable,
+    ) -> (Vec<SceneItem>, Size) {
+        let Size { width, height } = size;
+        let (matrix, turned) = match self.turns {
+            1 => ([0.0, 1.0, -1.0, 0.0, height, 0.0], (height, width)),
+            2 => ([-1.0, 0.0, 0.0, -1.0, width, height], (width, height)),
+            3 => ([0.0, -1.0, 1.0, 0.0, 0.0, width], (height, width)),
+            _ => return (items, size),
+        };
+        let (Ok(transform), Ok(turned)) = (Transform2D::new(matrix), Size::new(turned.0, turned.1))
+        else {
+            return (items, size);
+        };
+        let is_link = |item: &SceneItem| matches!(item.kind, SceneKind::LinkAnnotation(_));
+        let (mut links, children): (Vec<_>, Vec<_>) = items.into_iter().partition(is_link);
+        for item in &mut links {
+            item.bbox = transform.transform_rect(item.bbox);
+            if let SceneKind::LinkAnnotation(link) = &mut item.kind {
+                link.rect = transform.transform_rect(link.rect);
+            }
+        }
+        for (page, top) in destinations.values_mut() {
+            if *page == page_index {
+                // Only the height is known, which says nothing about a page on its side.
+                let is_upside_down = self.turns == 2;
+                *top = if is_upside_down { height - *top } else { 0.0 };
+            }
+        }
+        let id = self.alloc_item_id();
+        let group = GroupItem {
+            transform,
+            clip: None,
+            clip_rule: FillRule::NonZero,
+            opacity: 1.0,
+            compositing: Compositing::default(),
+            children,
+        };
+        match SceneItem::group(id, SpanId::DETACHED, None, group) {
+            Ok(item) => links.insert(0, item),
+            Err(error) => self.warn(format!("a page cannot be turned: {error}")),
+        }
+        (links, turned)
     }
 
     /// Sets the colour of this page and those that follow.

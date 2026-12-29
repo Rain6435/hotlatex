@@ -497,7 +497,11 @@ impl XdvTranslator {
                 let page_index = self.page_counter;
                 self.page_counter = self.page_counter.saturating_add(1);
                 let items = self.gfx.end_page();
-                let page = PageScene::new(page_index, self.current_page_size, items, resources)?;
+                let size = self.current_page_size;
+                let (items, size) =
+                    self.gfx
+                        .turn_page(items, size, page_index, &mut self.destinations);
+                let page = PageScene::new(page_index, size, items, resources)?;
                 Ok(StepOutcome::EmittedPage(page))
             }
             // push
@@ -1884,6 +1888,11 @@ impl XdvTranslator {
                     && !(self.document).set_page_labels(labels, |value| gfx.dictionary(value))
                 {
                     self.gfx.warn_once(unsupported::PAGE_LABELS.to_owned());
+                }
+            }
+            "thispage" => {
+                if let Some(angle) = find_entry(entries, "Rotate") {
+                    self.gfx.set_page_turn(angle);
                 }
             }
             _ => {}

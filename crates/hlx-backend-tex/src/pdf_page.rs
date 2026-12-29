@@ -277,11 +277,15 @@ impl PdfPageTranslator {
         self.used_bytes = 0;
         let own: Entries = page
             .iter()
-            .filter(|(key, _)| key != "MediaBox")
+            .filter(|(key, _)| key != "MediaBox" && key != "Rotate")
             .cloned()
             .collect();
         for message in unsupported::put_into("thispage", &own) {
             self.gfx.warn_once(message);
+        }
+
+        if let Some(angle) = find_entry(&page, "Rotate") {
+            self.gfx.set_page_turn(angle);
         }
 
         let resources = find_entry(&page, "Resources");
@@ -318,6 +322,9 @@ impl PdfPageTranslator {
         let index = self.page_count;
         self.page_count = self.page_count.saturating_add(1);
         let items = without_magnification(self.gfx.end_page());
+        let (items, size) = self
+            .gfx
+            .turn_page(items, size, index, &mut self.destinations);
         Ok(PageScene::new(index, size, items, to.resources)?)
     }
 

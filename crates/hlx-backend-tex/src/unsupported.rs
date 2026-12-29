@@ -21,7 +21,7 @@ const POSTSCRIPT: &str = "PostScript specials, as used by PSTricks, are not supp
 const TPIC: &str = "emTeX and tpic line drawing specials, as used by eepic, are not drawn";
 const HYPERTEX: &str = "links of hyperref's `hypertex` driver are not supported";
 const LANDSCAPE: &str = "the `landscape` special is not supported; the page is not turned";
-const ROTATION: &str = "page rotation, as from pdflscape, is not applied";
+const ROTATION: &str = "the rotation of all pages at once is not applied";
 const BOXES: &str = "page boxes such as the crop box are not applied";
 const TRANSITIONS: &str = "page transitions are not supported";
 const LAYERS: &str = "PDF layers are not supported; all layers are always shown";
@@ -143,7 +143,7 @@ pub(crate) fn put_into(name: &str, entries: &Entries) -> Vec<String> {
         .iter()
         .filter_map(|(key, value)| {
             Some(match key.as_str() {
-                "Rotate" if is_page => ROTATION,
+                "Rotate" if is_page && name != "thispage" => ROTATION,
                 "CropBox" | "BleedBox" | "TrimBox" | "ArtBox" | "MediaBox" if is_page => BOXES,
                 // `beamer` asks on every page for `R`, which replaces the page like no transition.
                 "Trans" if is_page && name_value(value, "S") != Some("R") => TRANSITIONS,
