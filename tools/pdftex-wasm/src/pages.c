@@ -1,0 +1,114 @@
+/* Tells the host of pdfTeX what a finished page needs besides its bytes in the PDF file.
+ *
+ * pdfTeX writes fonts and the names of link targets at the end of the document. The host learns
+ * them from `hlx_page_info` instead.
+ *
+ * This file is part of the engine and therefore under the GNU GPL, version 2 or later. */
+#include "ptexlib.h"
+#include <emscripten.h>
+#include <stdarg.h>
+
+/* `obj_type_dest` in pdftex.web. */
+#define DESTINATIONS 5
+/* `call`, `cs_token_flag` and `null` there. */
+#define MACRO 113
+#define CONTROL_SEQUENCE 4095
+#define NO_NODE (-268435455)
+
+static int for_pages = -1;
+/* Where the bytes of the last page begin in the PDF file. */
+static longinteger page_start, page_end;
+
+/* Whether the host reads the pages from the PDF file, which it says in the environment. */
+int hlx_for_pages(void) {
+    if (for_pages < 0)
+        for_pages = getenv("HLX_PAGES") != NULL;
+    return for_pages;
+}
+
+/* Called at the end of `pdf_ship_out` for a page. */
+void hlx_pdf_page_end(void) {
+    page_start = page_end;
+    page_end = pdfgone + pdfptr;
+}
+
+struct writer {
+    char *out;
+    int capacity, length;
+};
+
+static void add(struct writer *w, const char *format, ...) {
+    int space = w->length < w->capacity ? w->capacity - w->length : 0;
+    va_list arguments;
+    va_start(arguments, format);
+    w->length += vsnprintf(space ? w->out + w->length : NULL, space, format, arguments);
+    va_end(arguments);
+}
+
+/* Replacement text of the macro `name`, which has no parameters and holds only characters, or NULL. */
+static const char *macro(const char *name, char *text, int size) {
+    int length = strlen(name), start = bufsize - length - 1;
+    boolean saved = nonewcontrolsequence;
+    memcpy(&buffer[start], name, length);
+    nonewcontrolsequence = true;
+    int p = idlookup(start, length);
+    nonewcontrolsequence = saved;
+    if (zeqtb[p].hh.b0 < MACRO || zeqtb[p].hh.b0 > MACRO + 3)
+        return NULL;
+    int end = 0;
+    for (int q = zmem[zmem[zeqtb[p].hh.v.RH].hh.v.RH].hh.v.RH; q != NO_NODE; q = zmem[q].hh.v.RH) {
+        int token = zmem[q].hh.v.LH;
+        if (token >= CONTROL_SEQUENCE || end + 1 >= size)
+            return NULL;
+        text[end++] = token % 256;
+    }
+    text[end] = 0;
+    return text;
+}
+
+/* `pgf` collects the resources of all pages in three objects, which it writes at the very end. */
+static void add_shared_resources(struct writer *w) {
+    static const char *const tables[][2] = {
+        {"pgf@sys@pdf@extgs@objnum", "pgf@sys@pgf@resource@list@extgs"},
+        {"pgf@sys@pdf@pattern@objnum", "pgf@sys@pgf@resource@list@patterns"},
+        {"pgf@sys@pdf@colrospaces@objnum", "pgf@sys@pgf@resource@list@colorspaces"},
+    };
+    static char number[32], text[1 << 18];
+    for (int i = 0; i < 3; i++)
+        if (macro(tables[i][0], number, sizeof number) && macro(tables[i][1], text, sizeof text))
+            add(w, "O\t%s\t<<%s>>\n", number, text);
+}
+
+/* Describes the last page in lines of text with fields between tabs, and returns the length. If that
+   is not less than `capacity`, the text is cut off.
+
+   P page_object
+   F number tfm_name font_file encoding_file slant extend
+   D destination_object name
+   O object dictionary */
+EMSCRIPTEN_KEEPALIVE int hlx_page_info(char *out, int capacity) {
+    struct writer w = {out, capacity, 0};
+    add(&w, "P\t%d\n", (int)pdflastpage);
+    for (int f = 1; f <= fontptr; f++) {
+        /* Fonts with a negative number share the object of another one. */
+        if (!fontused[f] || pdffontnum[f] <= 0)
+            continue;
+        const char *file = "", *encoding = "";
+        int slant = 0, extend = 1000;
+        if (hasfmentry(f) && !is_pk((fm_entry *)pdffontmap[f])) {
+            fm_entry *entry = (fm_entry *)pdffontmap[f];
+            file = entry->ff_name ? entry->ff_name : "";
+            encoding = entry->encname ? entry->encname : "";
+            slant = entry->slant;
+            extend = entry->extend ? entry->extend : 1000;
+        }
+        add(&w, "F\t%d\t%s\t%s\t%s\t%d\t%d\n", f, makecstring(fontname[f]), file, encoding, slant,
+            extend);
+    }
+    for (int k = headtab[DESTINATIONS]; k != 0; k = objtab[k].int1)
+        /* Names are strings, which have negative numbers here. */
+        if (objtab[k].int0 < 0 && objtab[k].int2 >= page_start)
+            add(&w, "D\t%d\t%s\n", k, makecstring(-objtab[k].int0));
+    add_shared_resources(&w);
+    return w.length;
+}

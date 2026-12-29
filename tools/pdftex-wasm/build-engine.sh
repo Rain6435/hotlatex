@@ -95,7 +95,7 @@ add web2c "$TEX_INC" "$W2C"/lib/{basechsuffix,chartostring,coredump,eofeoln,fpri
 add pdftex "$TEX_INC $XPDF_INC $SYNCTEX -DHLX_PDFTEX" "$GEN"/{pdftex0,pdftexini,pdftex-pool}.c \
     "$W2C/pdftexdir/pdftexextra.c" "$W2C/synctexdir/synctex.c" "$W2C/libmd5/md5.c" \
     "$W2C"/pdftexdir/{avl,avlstuff,epdf,mapfile,pkin,subfont,tounicode,utils,vfpacket,writeenc,writefont,writeimg,writejbig2,writejpg,writepng,writet1,writet3,writettf,writezip}.c \
-    "$W2C/pdftexdir/pdftoepdf.cc" "$HERE/../xetex-wasm/src/host.c"
+    "$W2C/pdftexdir/pdftoepdf.cc" "$HERE/../xetex-wasm/src/host.c" "$HERE/src/pages.c"
 
 if [ -s "$JOB_LIST" ]; then
     echo "compiling $(wc -l <"$JOB_LIST") files"
