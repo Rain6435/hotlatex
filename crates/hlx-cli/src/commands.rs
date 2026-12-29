@@ -29,16 +29,25 @@ pub(crate) fn run_compile(
     let mut diagnostics = workspace.take_encoding_notes();
     diagnostics.extend(init.diagnostics);
     let (error_count, warning_count) = print_diagnostics(&diagnostics, &workspace);
-    if error_count > 0 {
-        return Err(CliError::CompileFailed { error_count });
+    // As with TeX, a document with errors still has pages to look at.
+    if error_count == 0 || init.page_count > 0 {
+        write_file_atomic(&output_path, &init.pdf_bytes)?;
     }
-
-    write_file_atomic(&output_path, &init.pdf_bytes)?;
     let page_word = if init.page_count == 1 {
         "page"
     } else {
         "pages"
     };
+    if error_count > 0 {
+        if init.page_count > 0 {
+            println!(
+                "Wrote {} ({} {page_word}) in spite of the errors",
+                output_path.display(),
+                init.page_count
+            );
+        }
+        return Err(CliError::CompileFailed { error_count });
+    }
     let warn_suffix = if warning_count > 0 {
         format!(", {warning_count} warning(s)")
     } else {

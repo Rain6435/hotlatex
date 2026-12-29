@@ -233,6 +233,10 @@ fn hlx_compile_default_output_and_diagnostics_exit_codes() {
         bad_stderr.contains("error[MissingFile]"),
         "expected MissingFile error in stderr:\n{bad_stderr}"
     );
+    // The rest of the document is there to look at.
+    let bad_pdf = fs::read(dir.path().join("bad.pdf")).unwrap();
+    assert!(bad_pdf.starts_with(b"%PDF-"));
+    assert!(String::from_utf8_lossy(&bad_out.stdout).contains("in spite of the errors"));
 
     // Invalid CLI flag should exit with code 2.
     let arg_out = Command::new(HLX_BIN)
@@ -629,4 +633,31 @@ fn full_latex_asks_for_the_encoding_that_is_not_named() {
     for expected in ["Invalid UTF-8 byte", "main.tex:2:1", "[latin1]{inputenc}"] {
         assert!(report.contains(expected), "{report}");
     }
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn full_latex_prints_the_date_of_the_computer() {
+    let dir = TempDir::new("wasmtex_date");
+    let main = dir.path().join("main.tex");
+    let source = "\\documentclass{article}\\begin{document}\n\
+        \\errmessage{It is \\number\\year-\\number\\month-\\number\\day}x\n\\end{document}";
+    fs::write(&main, source).unwrap();
+    let report = |date: Option<&str>| {
+        let mut command = Command::new(HLX_BIN);
+        command.args(["compile", "--backend", "wasmtex"]).arg(&main);
+        match date {
+            Some(date) => command.env("SOURCE_DATE_EPOCH", date),
+            None => command.env_remove("SOURCE_DATE_EPOCH"),
+        };
+        String::from_utf8_lossy(&command.output().unwrap().stderr).into_owned()
+    };
+    let today = || {
+        let today = chrono::Local::now().format("It is %Y-%-m-%-d.");
+        today.to_string()
+    };
+    let (before, now, after) = (today(), report(None), today());
+    assert!(now.contains(&before) || now.contains(&after), "{now}");
+    let fixed = report(Some("1000000000"));
+    assert!(fixed.contains("It is 2001-9-9."), "{fixed}");
 }

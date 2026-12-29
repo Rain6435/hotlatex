@@ -18,6 +18,7 @@ path = "src/main.rs"
 
 [dependencies]
 blake3.workspace = true
+chrono.workspace = true
 clap.workspace = true
 ctrlc.workspace = true
 encoding_rs.workspace = true
