@@ -233,6 +233,10 @@ fn hlx_compile_default_output_and_diagnostics_exit_codes() {
         bad_stderr.contains("error[MissingFile]"),
         "expected MissingFile error in stderr:\n{bad_stderr}"
     );
+    // The rest of the document is there to look at.
+    let bad_pdf = fs::read(dir.path().join("bad.pdf")).unwrap();
+    assert!(bad_pdf.starts_with(b"%PDF-"));
+    assert!(String::from_utf8_lossy(&bad_out.stdout).contains("in spite of the errors"));
 
     // Invalid CLI flag should exit with code 2.
     let arg_out = Command::new(HLX_BIN)

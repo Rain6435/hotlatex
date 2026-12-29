@@ -37,6 +37,7 @@
 - Shows code of the package `minted` in colours with `--backend wasmtex`, with the real Pygments, once [its files](tools/pygments-wasm/README.md) are in the TeX directory. No flag like `-shell-escape` is needed. Commands that a document gives never start a program; `hlx` answers the few that `minted` needs itself.
 - Typesets documents that externalize their TikZ pictures (`\tikzexternalize`) with `--backend wasmtex`, once the [formats](tools/xetex-wasm/README.md) are built again. The pictures are drawn in place, except finished ones that come with the project and fit the source. These documents stopped with an error.
 - Gives packages that read the output of a program, as `svg` and `hardwrap` do, an empty output if the program is missing, once the [engines](tools/xetex-wasm/README.md) are built again.
+- `hlx compile` writes the pages of a document with errors, as TeX does, and still ends with status 1. Until now it wrote nothing.
 - Accepts the options `dvips`, `ps2pdf` and `dvipdfm` of `hyperref` with `--backend wasmtex`.
 - Reads only files in the folder of the main file with `--backend wasmtex`, also when a link leads elsewhere.
 - Contains the crate `option-ext` under the MPL 2.0, for the cache of the full LaTeX engine. All other crates have permissive licenses.
@@ -90,7 +91,6 @@ Full LaTeX on the command line (`--backend wasmtex`):
 - Documents for `latex` and dvips have no transparency, as with the default settings of `ps2pdf`. The `landscape` special doesn't turn the page. PostScript in documents that use another engine is left out: with a warning by XeTeX, and without one by pdfTeX, as in TeX Live. Headers that a later page names do not change the pages before it.
 - In LuaLaTeX documents, fonts that Lua code makes up glyph by glyph are missing, with a warning. Glyphs of vertical Japanese text are not turned, with a warning.
 - `\today` prints 1 January 2024 unless `SOURCE_DATE_EPOCH` is set, so that results don't depend on the day.
-- A document with errors gives no PDF.
 - A few things in PostScript figures are not drawn, with a warning: triangle shadings with their points in an array, clips along the outline of a line, and filters that read from a procedure.
 
 ## v0.2.0
