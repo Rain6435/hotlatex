@@ -334,6 +334,11 @@ impl HostState {
         line.unwrap_or("it gave no reason").trim().to_owned()
     }
 
+    /// Everything that the engine said on the terminal.
+    pub(crate) fn terminal(&self) -> &[u8] {
+        &self.terminal
+    }
+
     pub(crate) fn save_files(&self) -> SavedFiles {
         SavedFiles {
             state: self.files.clone(),

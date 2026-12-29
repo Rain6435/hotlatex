@@ -432,3 +432,60 @@ pub struct ConvertedFigure {
     /// What the PDF file lacks, or why there is none.
     pub warnings: Vec<String>,
 }
+
+/// One call of MakeIndex; see [`hlx_index::Job`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WasmIndexJob {
+    /// Arguments of the program, without its name.
+    pub arguments: Vec<String>,
+    /// File with the unsorted entries.
+    pub input: String,
+    /// File that LaTeX reads in its next run.
+    pub output: String,
+    /// File for what MakeIndex says about the entries.
+    pub transcript: String,
+    /// Whether the input belongs to the package `glossaries`.
+    pub is_glossary: bool,
+}
+
+impl From<hlx_index::Job> for WasmIndexJob {
+    fn from(job: hlx_index::Job) -> Self {
+        Self {
+            arguments: job.arguments,
+            input: job.input,
+            output: job.output,
+            transcript: job.transcript,
+            is_glossary: job.is_glossary,
+        }
+    }
+}
+
+impl From<WasmIndexJob> for hlx_index::Job {
+    fn from(job: WasmIndexJob) -> Self {
+        Self {
+            arguments: job.arguments,
+            input: job.input,
+            output: job.output,
+            transcript: job.transcript,
+            is_glossary: job.is_glossary,
+        }
+    }
+}
+
+/// What the page has to do about indexes after a run of LaTeX; see [`hlx_index::Plan`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WasmIndexPlan {
+    pub jobs: Vec<WasmIndexJob>,
+    /// Why some lists will be missing or look different.
+    pub warnings: Vec<String>,
+}
+
+impl From<hlx_index::Plan> for WasmIndexPlan {
+    fn from(plan: hlx_index::Plan) -> Self {
+        Self {
+            jobs: plan.jobs.into_iter().map(WasmIndexJob::from).collect(),
+            warnings: plan.warnings,
+        }
+    }
+}

@@ -43,7 +43,7 @@ export class TexTree {
     }
     this.#contents.set(`${TREE_ROOT}/ls-R`, new TextEncoder().encode(listing));
     // The engines look for the directory of their own program.
-    for (const program of ['xetex', 'pdftex', 'bibtex']) {
+    for (const program of ['xetex', 'pdftex', 'bibtex', 'makeindex']) {
       this.add(`${TREE_ROOT}/bin/${program}`, new Uint8Array());
     }
   }

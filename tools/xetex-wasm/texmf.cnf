@@ -7,6 +7,7 @@ TEXINPUTS.bibtex = .
 TEXINPUTS = .;!!/texmf/tex/{xelatex,latex,xetex,generic,plain,}//
 BIBINPUTS = .;!!/texmf/bibtex/bib//
 BSTINPUTS = .;!!/texmf/bibtex/bst//
+INDEXSTYLE = .;!!/texmf/makeindex//
 TFMFONTS = .;!!/texmf/fonts/tfm//
 VFFONTS = .;!!/texmf/fonts/vf//
 T1FONTS = .;!!/texmf/fonts/type1//

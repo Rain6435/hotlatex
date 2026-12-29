@@ -9,7 +9,7 @@ See [T26](../../docs/tasks/T26-pdftex.md) and [T29](../../docs/tasks/T29-pdftex-
 
 This needs Ubuntu 24.04, about 1.5 GB of disk space, [Emscripten](https://emscripten.org) and Node.js
 22.18 or later. The sources come from Ubuntu's archive, with `deb-src` enabled, and match its TeX Live 2023.
-The packed TeX Live and `bibtex.wasm` are those of [XeTeX](../xetex-wasm/README.md), so build
+The packed TeX Live, `bibtex.wasm` and `makeindex.wasm` are those of [XeTeX](../xetex-wasm/README.md), so build
 them first.
 
 ```bash
@@ -47,7 +47,7 @@ directory, and XeTeX for documents that need it. The web app does so with `pdfte
 
 ## Limits
 
-- The limits of the packed TeX Live apply: Biber, MakeIndex and shell escape are missing.
+- The limits of the packed TeX Live apply: Biber, xindy and shell escape are missing.
 - pdfTeX reads no EPS figures itself. `hlx` converts them when LaTeX asks for the result.
 - With `HLX_PAGES`, pdfTeX does not embed fonts that exist only as pictures, since `hlx` draws them.
   `run.ts compile` ends with an error for most of them, because `make-fonts.py` makes only one size.

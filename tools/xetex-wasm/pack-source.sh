@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Collects the source code of xetex.wasm, bibtex.wasm and, if it is there, pdftex.wasm in `$1/source`.
+# Collects the source code of xetex.wasm, bibtex.wasm, makeindex.wasm and, if it is there, pdftex.wasm in `$1/source`.
 # It has to be offered to everyone who gets these files, as they contain code under the GNU GPL.
 #
 # The source packages have to be those that the two build-engine.sh have compiled, in `$WORK/src` and
@@ -26,9 +26,9 @@ packages() {
     done
 }
 list=$(packages "$HERE/build-engine.sh" "$WORK")
-engines="xetex.wasm and bibtex.wasm"
+engines="xetex.wasm, bibtex.wasm and makeindex.wasm"
 if [ -e "$SITE/pdftex.wasm" ]; then
-    engines="xetex.wasm, bibtex.wasm and pdftex.wasm"
+    engines="xetex.wasm, bibtex.wasm, makeindex.wasm and pdftex.wasm"
     # Both engines may come from the same packages.
     more=$(packages "$HERE/../pdftex-wasm/build-engine.sh" "$PDFTEX_WORK")
     list=$(sort -u <<<"$list"$'\n'"$more")
@@ -52,6 +52,7 @@ while read -r package version; do
 done <<<"$list"
 
 cp /usr/share/common-licenses/GPL-2 "$SITE/source/GPL-2.txt"
+cp "$WORK/src/texlive-bin/texk/makeindexk/COPYING" "$SITE/source/MakeIndex-licence.txt"
 
 # The scripts and code of hotlatex that turn them into the engines.
 rm -f "$SITE/source/hotlatex-"*
@@ -62,11 +63,11 @@ cat >"$SITE/source/README.txt" <<TEXT
 Source code of $engines
 ======================================================
 
-These are XeTeX, BibTeX and pdfTeX, compiled to WebAssembly with Emscripten
+These are XeTeX, BibTeX, MakeIndex and pdfTeX, compiled to WebAssembly with Emscripten
 $EMSCRIPTEN. They come from the Ubuntu source packages in this folder, with
 the changes that hotlatex-tex-wasm.tar.gz makes to them. XeTeX and pdfTeX are
 under the GNU General Public License, version 2 or later, or contain code that
-is; see GPL-2.txt.
+is; see GPL-2.txt. MakeIndex has a licence of its own; see MakeIndex-licence.txt.
 
 To build them, unpack hotlatex-tex-wasm.tar.gz, put the source packages in
 /tmp/xetex-wasm/src and /tmp/pdftex-wasm/src, and follow the README.md in

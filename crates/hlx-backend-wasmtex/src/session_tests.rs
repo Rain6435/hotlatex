@@ -113,7 +113,12 @@ struct Test {
 impl Test {
     fn new(engine: &str, bib: &str, stall: Duration) -> Self {
         let mut files = bundle("macros").0;
-        for (name, code) in [("xetex", engine), ("bibtex", BIBTEX)] {
+        for (name, code) in [
+            ("xetex", engine),
+            ("bibtex", BIBTEX),
+            // Any program will do.
+            ("makeindex", BIBTEX),
+        ] {
             let code = wat(code);
             files.0.insert(format!("{name}-exnref.wasm"), code);
         }
@@ -184,6 +189,41 @@ fn a_cancelled_bibtex_runs_again() {
     test.session.update(&test.vfs, &touched).unwrap();
     assert_eq!(test.run(), Progress::Reached);
     assert!(test.session.is_settled() && test.generated("main.bbl"));
+}
+
+#[test]
+fn a_cancelled_makeindex_runs_again() {
+    let log = format!("runsystem(makeindex -o main.bbl main.aux)...disabled.\n{LOG}");
+    let mut test = Test::new(&xetex(&log, 0), "Loop", Duration::from_secs(30));
+    assert_eq!(test.run_and_cancel(), Progress::Cancelled);
+    assert!(test.session.indexes.is_empty() && test.session.bibliography_input.is_none());
+    // Lists that the document had before are still known, so that they can go.
+    for output in ["main.bbl", "gone.ind"] {
+        let job = Job {
+            arguments: Vec::new(),
+            input: "main.aux".to_owned(),
+            output: output.to_owned(),
+            transcript: String::new(),
+            is_glossary: false,
+        };
+        lock(&test.session.project).write(output, b"old");
+        let run = IndexRun {
+            job,
+            files: Vec::new(),
+            sorted: Some(b"old".to_vec()),
+            warnings: Vec::new(),
+        };
+        test.session.indexes.insert(output.to_owned(), run);
+    }
+    assert_eq!(test.run_and_cancel(), Progress::Cancelled);
+    assert_eq!(test.session.indexes.len(), 2);
+    test.vfs.mount_file("refs.bib", b"fine".to_vec()).unwrap();
+    let touched = BTreeSet::from(["refs.bib".to_owned()]);
+    test.session.update(&test.vfs, &touched).unwrap();
+    assert_eq!(test.run(), Progress::Reached);
+    assert!(test.session.is_settled());
+    assert_eq!(test.session.indexes.len(), 1);
+    assert!(!test.generated("gone.ind"));
 }
 
 #[test]

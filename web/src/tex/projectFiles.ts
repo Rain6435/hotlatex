@@ -53,3 +53,7 @@ export function originalOf(path: string): string | null {
 export function convertedName(path: string): string | null {
   return path.endsWith('.eps') ? `${path.slice(0, -'.eps'.length)}${CONVERTED}` : null;
 }
+
+export function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && a.every((byte, i) => byte === b[i]);
+}

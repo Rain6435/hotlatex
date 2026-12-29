@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Compiles XeTeX and BibTeX to WebAssembly: `$OUT/xetex.wasm` and `$OUT/bibtex.wasm`.
+# Compiles XeTeX, BibTeX and MakeIndex to WebAssembly: `$OUT/xetex.wasm`, `$OUT/bibtex.wasm` and
+# `$OUT/makeindex.wasm`.
 #
 # Needs Ubuntu 24.04 with `deb-src` enabled, the packages listed in README.md, and `emcc` on PATH.
 # The sources come from Ubuntu, so they match the TeX Live packages that `pack.py` collects.
@@ -146,6 +147,10 @@ add kpathsea "-DHAVE_CONFIG_H -DMAKE_KPSE_DLL=0 -I$GEN -I$GEN/kpathsea -I$TL/tex
 add web2c "$TEX_INC" "$W2C"/lib/{basechsuffix,chartostring,coredump,eofeoln,fprintreal,input2int,inputint,main,openclose,printversion,setupvar,uexit,usage,version,zround}.c
 add bibtex "$TEX_INC" "$GEN/bibtex.c"
 add bibtex "" "$HERE/src/host.c"
+add makeindex "-DHAVE_CTYPE_H -DHAVE_STRING_H -DHAVE_STRCHR -DHAVE_STRRCHR -DHAVE_LOCALE_H
+    -DHAVE_SETLOCALE -DTEX_LIVE_VERSION=\"2023\" -I$GEN -I$GEN/kpathsea -I$TL/texk" \
+    "$TL"/texk/makeindexk/{genind,mkind,qsort,scanid,scanst,sortid}.c
+add makeindex "" "$HERE/src/host.c"
 add xetex "$TEX_INC $SYNCTEX -DHLX_XETEX" "$GEN"/{xetex0,xetexini,xetex-pool,XeTeX_ext}.c \
     "$W2C/xetexdir/xetexextra.c" "$W2C/synctexdir/synctex.c" "$W2C/libmd5/md5.c" "$HERE/src/host.c" \
     "$W2C"/xetexdir/{XeTeX_pic,trans}.c "$W2C"/xetexdir/image/{bmpimage,jpegimage,mfileio,numbers,pngimage}.c \
@@ -168,12 +173,13 @@ for group in web2c kpathsea icu harfbuzz graphite freetype teckit png zlib pplib
     libraries+=("$OBJ/$group.a")
 done
 emcc $LINK -sMAXIMUM_MEMORY=512MB "$OBJ"/bibtex/*.o "${libraries[@]:0:2}" -o "$OUT/bibtex.wasm"
+emcc $LINK -sMAXIMUM_MEMORY=512MB "$OBJ"/makeindex/*.o "${libraries[1]}" -o "$OUT/makeindex.wasm"
 em++ $LINK -sMAXIMUM_MEMORY=2GB "$OBJ"/xetex/*.o "${libraries[@]}" \
     -o "$OUT/xetex.wasm"
 
 # Browsers still differ in which form of exceptions they know, but Wasmtime only takes the final one.
 # `--all-features` would add extensions that it refuses.
-for engine in xetex bibtex; do
+for engine in xetex bibtex makeindex; do
     "$(em-config BINARYEN_ROOT)/bin/wasm-opt" --enable-simd --enable-bulk-memory \
         --enable-bulk-memory-opt --enable-nontrapping-float-to-int --enable-sign-ext \
         --enable-mutable-globals --enable-exception-handling --enable-reference-types \

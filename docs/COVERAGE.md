@@ -93,12 +93,6 @@ pdfTeX ([T29](tasks/T29-pdftex-in-the-web-page.md)), passes on the same 130. The
 | `\newcommand\nl{\\}` in a table | no new row |
 | `\input` inside an environment | the file is missing |
 
-### Full LaTeX, without a warning
-
-| Input | Result |
-| --- | --- |
-| `makeidx`, `glossaries` | the index and the list are missing |
-
 ### Full LaTeX, with a warning
 
 | Input | Result |
@@ -109,6 +103,9 @@ pdfTeX ([T29](tasks/T29-pdftex-in-the-web-page.md)), passes on the same 130. The
 | Bookmarks that open other files or run actions | shown, but do nothing |
 | `\attachfile` | missing |
 | `\special{ps:...}` | missing |
+| `glossaries` with the option `xindy`, or with `bib2gls` | the lists are missing, unless the project contains the finished files |
+| `splitidx` without its option `split`, `imakeidx` with `splitindex` | the same |
+| `imakeidx` with the option `xindy` | the index is sorted by MakeIndex instead |
 
 The documents above were not run again since these warnings were added.
 
@@ -117,7 +114,7 @@ The documents above were not run again since these warnings were added.
 - **Not drawn:** pictures of PSTricks, which are PostScript code.
 - **LuaLaTeX only:** `luacode` and Arabic with `babel`. Arabic with `polyglossia` works.
 - **Not XeTeX:** pdfTeX primitives and letterspacing with `microtype`, which work with pdfTeX, and `\directlua`.
-- **Missing tools:** Biber, `minted`, TikZ externalization.
+- **Missing tools:** Biber, xindy, bib2gls, `minted`, TikZ externalization.
 - **Not LaTeX:** plain TeX and AMS-TeX documents need pdfTeX and its plain format.
 
 `svjour3` is not part of TeX Live, and the Devanagari font of the test comes from the system.
@@ -126,6 +123,9 @@ The documents above were not run again since these warnings were added.
 
 - The live preview draws knockout groups as ordinary ones, and blend modes in a group that is not isolated do not mix with the page. `hayro` lacks both. The PDF file has them.
 - An opacity set for a form without a transparency group, in which another form has one, also goes to the items of the inner form (XeTeX only).
+- An index is sorted with the default style if its own is only named on the user's command line for
+  MakeIndex. `imakeidx`, `glossaries`, `nomencl` and `doc` name theirs in the document. A sorted `.ind` file that comes with a project is
+  replaced if the document writes index entries.
 - A named link without a target is written although it leads nowhere.
 - PDF/UA-2 asks for structure destinations; links and bookmarks lead to pages instead. Exports have not been checked with veraPDF.
 - Bookmarks and links keep the horizontal position of the view, while `xelatex` also sets it.

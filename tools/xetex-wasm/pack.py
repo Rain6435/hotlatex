@@ -25,9 +25,9 @@ ROOTS = [
     pathlib.Path("/var/lib/texmf"),
 ]
 
-# What the engines and BibTeX read, by directory below a root.
+# What the engines, BibTeX and MakeIndex read, by directory below a root.
 WANTED = re.compile(
-    r"^(tex/(latex|generic|xelatex|xetex|plain|amstex)|bibtex/(bib|bst|csf)"
+    r"^(tex/(latex|generic|xelatex|xetex|plain|amstex)|bibtex/(bib|bst|csf)|makeindex"
     r"|fonts/(opentype|truetype|type1|tfm|vf|pk|enc|cmap|map|misc))/"
 )
 UNWANTED = re.compile(

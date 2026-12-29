@@ -7,8 +7,10 @@ import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 
+import { initSync, WasmHotLatexEngine } from '../wasm-pkg/hlx_wasm.js';
 import type { VirtualAsset } from '../types/protocol.ts';
 import type { TexInstallation } from './loadTex.ts';
+import type { IndexPlan, IndexPlanner } from './indexes.ts';
 import type { ConvertedFigure } from './projectFiles.ts';
 import { TexDocument } from './texDocument.ts';
 import { usesPdftex, type TexFormat } from './texFormat.ts';
@@ -23,6 +25,7 @@ function install(missing: TexFormat[] = []): TexInstallation {
     read(`blobs/${blob}.gz`),
   );
   const bibtex = compile('bibtex.wasm');
+  const makeindex = compile('makeindex.wasm');
   const engines = { pdftex: compile('pdftex.wasm'), xetex: compile('xetex.wasm') };
   const added = new Set<TexFormat>();
   return {
@@ -35,10 +38,22 @@ function install(missing: TexFormat[] = []): TexInstallation {
         added.add(format);
         tree.add(`${TREE_ROOT}/web2c/${format}.fmt`, gunzipSync(read(`${format}.fmt.gz`)));
       }
-      return { tex: usesPdftex(format) ? engines.pdftex : engines.xetex, bibtex };
+      return { tex: usesPdftex(format) ? engines.pdftex : engines.xetex, bibtex, makeindex };
     },
     prefetch: async () => undefined,
   };
+}
+
+let engine: IndexPlanner | null = null;
+
+/** The engine that `npm run build:wasm` makes. */
+function planner(): IndexPlanner {
+  if (!engine) {
+    const path = new URL('../wasm-pkg/hlx_wasm_bg.wasm', import.meta.url);
+    initSync({ module: readFileSync(path) });
+    engine = new WasmHotLatexEngine(undefined);
+  }
+  return engine;
 }
 
 /** Keeps the pages, each as the bytes of all pages up to it. */
@@ -77,6 +92,18 @@ class Receiver {
   convert_figure(): ConvertedFigure {
     this.figures += 1;
     return { pdf: new TextEncoder().encode(FIGURE), warnings: ['a font is missing'] };
+  }
+
+  plan_indexes(...pass: Parameters<IndexPlanner['plan_indexes']>): IndexPlan {
+    return planner().plan_indexes(...pass);
+  }
+
+  index_warnings(...run: Parameters<IndexPlanner['index_warnings']>): string[] {
+    return planner().index_warnings(...run);
+  }
+
+  without_index_clashes(glossary: Uint8Array): Uint8Array | undefined {
+    return planner().without_index_clashes(glossary);
   }
 }
 
@@ -161,6 +188,30 @@ describe.skipIf(site === '')('TexDocument', { timeout: 120_000 }, () => {
     expect(receiver.pages[0]).toContain('/Subtype /Form');
     expect(receiver.log).toContain("Figure `figure.eps': a font is missing.");
     expect(receiver.figures).toBe(1);
+  });
+
+  it.each(['', '\\usepackage{fontspec}'])('sorts indexes and glossaries %s', async (fonts) => {
+    const source = latex(
+      `${fonts}\\usepackage{imakeidx}\\makeindex[options=-s own.ist]\\usepackage{glossaries}` +
+        '\\makeglossaries\\newglossaryentry{b}{name=b,description={Text}}',
+      'One\\index{b}\\gls{b}\\gls[format=textbf]{b}\\newpage\nTwo\\index{a}\n' +
+        '\\printindex\\printglossaries',
+    );
+    const style = (text: string) => [{ path: 'own.ist', bytes: new TextEncoder().encode(text) }];
+    const missing = await typeset(source);
+    expect(missing.receiver.log).toContain("cannot make `main.ind': Index style file own.ist not");
+    const plain = await typeset(source, style('delim_0 " "'));
+    expect(plain.receiver.log).not.toContain('MakeIndex');
+    expect(withoutDates(plain.receiver.pages)).not.toEqual(withoutDates(missing.receiver.pages));
+
+    const dotted = await typeset(source, style('delim_0 "\\\\dotfill "'));
+    expect(withoutDates(dotted.receiver.pages)).not.toEqual(withoutDates(plain.receiver.pages));
+    const startByte = source.indexOf('Two');
+    const replacement = '\\newpage Three';
+    await dotted.document.edit([{ startByte, endByte: startByte + 3, replacement }], 2);
+    await finish(dotted.document);
+    const fresh = await typeset(source.replace('Two', replacement), style('delim_0 "\\\\dotfill "'));
+    expect(withoutDates(dotted.receiver.pages)).toEqual(withoutDates(fresh.receiver.pages));
   });
 
   it('leaves documents for dvips to XeTeX until their setup changes', async () => {

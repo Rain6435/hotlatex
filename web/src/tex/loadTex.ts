@@ -137,14 +137,25 @@ export async function loadTex(
   for (const loading of [downloadFormat(wanted), engineOf(wanted)]) {
     loading.catch(() => undefined);
   }
-  const [bibtex, tree] = await Promise.all([compile('bibtex.wasm'), openTree()]);
+  // Older TeX files come without MakeIndex.
+  const compileMakeindex = compile('makeindex.wasm').catch((err: unknown) => {
+    if (err instanceof MissingFileError) {
+      return null;
+    }
+    throw err;
+  });
+  const [bibtex, makeindex, tree] = await Promise.all([
+    compile('bibtex.wasm'),
+    compileMakeindex,
+    openTree(),
+  ]);
   return {
     tree,
     async load(format) {
       try {
         const [tex, contents] = await Promise.all([engineOf(format), downloadFormat(format)]);
         tree.add(`${TREE_ROOT}/web2c/${format}.fmt`, contents);
-        return { tex, bibtex };
+        return { tex, bibtex, makeindex };
       } catch (err) {
         if (err instanceof MissingFileError && usesPdftex(format)) {
           return null;

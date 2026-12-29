@@ -103,6 +103,7 @@ The order and the owners are in the [plan](M7-plan.md). The choice of engine is 
 | **T28** | [T28-more-tex-files.md](T28-more-tex-files.md) | `tools/xetex-wasm`, `tools/pdftex-wasm`, `hlx-backend-wasmtex`, `hlx-backend-tex` | T26, T27 |
 | **T29** | [T29-pdftex-in-the-web-page.md](T29-pdftex-in-the-web-page.md) | `web/`, `hlx-wasm`, `tools/xetex-wasm` | T26, T27, T28 |
 | **T30** | [T30-transparency-groups.md](T30-transparency-groups.md) | `hlx-scene`, `hlx-pdf-inc`, `hlx-backend-tex` | T21, T26 |
+| **T31** | [T31-indexes-and-glossaries.md](T31-indexes-and-glossaries.md) | `hlx-index` (new), `hlx-backend-wasmtex`, `hlx-wasm`, `web/`, `tools/xetex-wasm` | T26, T28, T29 |
 
 
 ## Agent Execution Protocol
