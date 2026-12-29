@@ -22,11 +22,11 @@ export function preambleOf(source: string): string {
 
 /** The format that `source` asks for. */
 export function texFormatOf(source: string): TexFormat {
-  const preamble = preambleOf(source);
-  if (isPlain(preamble)) {
+  // Comments of plain TeX documents may mention `\begin{document}` too.
+  if (isPlain(source)) {
     return 'pdftex-plain';
   }
-  return needsXelatex(preamble) ? 'xelatex' : 'pdftex-pdflatex';
+  return needsXelatex(preambleOf(source)) ? 'xelatex' : 'pdftex-pdflatex';
 }
 
 /**

@@ -17,7 +17,7 @@ for file in index.json pdftex.wasm pdftex-pdflatex.fmt.gz xetex.wasm pdflatex.fm
 done
 # Every engine needs its source code beside it.
 for engine in xetex bibtex pdftex; do
-    if [ -e "$TEX/$engine.wasm" ] && ! grep -q "$engine.wasm" "$TEX/source/README.txt"; then
+    if [ -e "$TEX/$engine.wasm" ] && ! grep -qF "$engine.wasm" "$TEX/source/README.txt"; then
         echo "the source code of $engine.wasm is missing; run tools/xetex-wasm/pack-source.sh again" >&2
         exit 1
     fi

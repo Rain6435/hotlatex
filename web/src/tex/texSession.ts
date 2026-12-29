@@ -1,6 +1,6 @@
 import { lacksSources } from './bibliography.ts';
 import { EngineHost, WORK, type FileState, type ReadRecord } from './engineHost.ts';
-import { ProjectFiles, type ConvertedFigure } from './projectFiles.ts';
+import { originalOf, ProjectFiles, type ConvertedFigure } from './projectFiles.ts';
 import { usesPdftex, type TexFormat } from './texFormat.ts';
 import type { TexTree } from './texTree.ts';
 
@@ -385,7 +385,7 @@ export class TexSession {
       end = engine.output(this.#pagesPath).slice(this.#outputEnd);
       for (const path of engine.files.reads.keys()) {
         for (const warning of this.#work.warnings(path)) {
-          const name = path.slice(WORK.length + 1);
+          const name = (originalOf(path) ?? path).slice(WORK.length + 1);
           log += `\nLaTeX Warning: Figure \`${name}': ${warning}.\n\n`;
         }
       }

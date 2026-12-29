@@ -133,6 +133,17 @@ describe.skipIf(site === '')('TexDocument', { timeout: 120_000 }, () => {
     expect(withoutDates(receiver.pages)).toEqual(withoutDates(fresh.receiver.pages));
   });
 
+  it('notices plain TeX behind a comment about LaTeX', async () => {
+    const source = '% no \\begin{document} here\nHello\n';
+    const receiver = new Receiver();
+    const document = new TexDocument(install(), receiver, 'main.tex', source, []);
+    expect(document.format).toBe('pdftex-pdflatex');
+    const startByte = source.length;
+    await document.edit([{ startByte, endByte: startByte, replacement: '\\bye\n' }], 0);
+    expect(document.format).toBe('pdftex-plain');
+    expect(receiver.pages).toHaveLength(1);
+  });
+
   it('waits for the visible page after an edit of the preamble', async () => {
     const source = latex('', 'Text');
     const { document, receiver } = await typeset(source);
@@ -148,7 +159,7 @@ describe.skipIf(site === '')('TexDocument', { timeout: 120_000 }, () => {
     const { document, receiver } = await typeset(source, [ASSET]);
     expect(document.format).toBe('pdftex-pdflatex');
     expect(receiver.pages[0]).toContain('/Subtype /Form');
-    expect(receiver.log).toContain("Figure `figure-eps-converted-to.pdf': a font is missing.");
+    expect(receiver.log).toContain("Figure `figure.eps': a font is missing.");
     expect(receiver.figures).toBe(1);
   });
 

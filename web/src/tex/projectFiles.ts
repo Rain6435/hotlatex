@@ -38,11 +38,15 @@ export class ProjectFiles extends Map<string, Uint8Array> {
   }
 
   #figure(path: string): ConvertedFigure | undefined {
-    const source = path.endsWith(CONVERTED)
-      ? super.get(`${path.slice(0, -CONVERTED.length)}.eps`)
-      : undefined;
+    const original = originalOf(path);
+    const source = original === null ? undefined : super.get(original);
     return source && this.#convert(source);
   }
+}
+
+/** Path of the figure that a file named by `epstopdf` is made of. */
+export function originalOf(path: string): string | null {
+  return path.endsWith(CONVERTED) ? `${path.slice(0, -CONVERTED.length)}.eps` : null;
 }
 
 /** Path that `epstopdf` gives to the PDF file of a figure. */

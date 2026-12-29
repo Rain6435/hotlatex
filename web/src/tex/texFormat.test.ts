@@ -44,6 +44,7 @@ describe('isPlain', () => {
   it.each([
     '\\input amstex\n\\documentstyle{amsppt}\n\\begin{x}',
     'Hello\n\\bye\n',
+    '% no \\begin{document} here\nHello\n\\bye\n',
     '\\magnification=\\magstep1\nText\n\\end',
     '\\def\\section#1{{\\bf #1}}\n\\section{A}\n\\bye',
     '\\def\\begin#1{}\\begin{abstract}\n\\end % done',

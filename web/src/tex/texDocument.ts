@@ -238,11 +238,16 @@ export class TexDocument {
   }
 
   #readPreamble(): void {
-    this.#preamble = preambleOf(new TextDecoder().decode(this.#source));
-    this.#preambleEnd = this.#preamble.endsWith(BEGIN_DOCUMENT)
-      ? new TextEncoder().encode(this.#preamble).length
-      : Infinity;
-    this.#sourceFormat = texFormatOf(this.#preamble);
+    const source = new TextDecoder().decode(this.#source);
+    this.#preamble = preambleOf(source);
+    this.#sourceFormat = texFormatOf(source);
+    const lastLine = this.#preamble.slice(this.#preamble.lastIndexOf('\n') + 1);
+    // In a comment, or in plain TeX, `\begin{document}` ends nothing.
+    const isEnded =
+      lastLine.endsWith(BEGIN_DOCUMENT) &&
+      !lastLine.includes('%') &&
+      this.#sourceFormat !== 'pdftex-plain';
+    this.#preambleEnd = isEnded ? new TextEncoder().encode(this.#preamble).length : Infinity;
   }
 
   /** Downloads what the next step needs. */

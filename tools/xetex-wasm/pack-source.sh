@@ -26,7 +26,9 @@ packages() {
     done
 }
 list=$(packages "$HERE/build-engine.sh" "$WORK")
+engines="xetex.wasm and bibtex.wasm"
 if [ -e "$SITE/pdftex.wasm" ]; then
+    engines="xetex.wasm, bibtex.wasm and pdftex.wasm"
     # Both engines may come from the same packages.
     more=$(packages "$HERE/../pdftex-wasm/build-engine.sh" "$PDFTEX_WORK")
     list=$(sort -u <<<"$list"$'\n'"$more")
@@ -57,7 +59,7 @@ tar -czf "$SITE/source/hotlatex-tex-wasm.tar.gz" --owner=0 --group=0 --sort=name
     -C "$HERE/../.." LICENSE-MIT LICENSE-APACHE tools/xetex-wasm tools/pdftex-wasm web/src/tex
 
 cat >"$SITE/source/README.txt" <<TEXT
-Source code of xetex.wasm, bibtex.wasm and pdftex.wasm
+Source code of $engines
 ======================================================
 
 These are XeTeX, BibTeX and pdfTeX, compiled to WebAssembly with Emscripten
