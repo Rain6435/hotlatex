@@ -6,6 +6,7 @@ members = [
     "crates/hlx-scene",
     "crates/hlx-spatial",
     "crates/hlx-pdf-inc",
+    "crates/hlx-ps",
     "crates/hlx-backend",
     "crates/hlx-backend-tex",
     "crates/hlx-backend-wasmtex",
@@ -45,6 +46,7 @@ hlx-span = { path = "crates/hlx-span" }
 hlx-scene = { path = "crates/hlx-scene" }
 hlx-spatial = { path = "crates/hlx-spatial" }
 hlx-pdf-inc = { path = "crates/hlx-pdf-inc" }
+hlx-ps = { path = "crates/hlx-ps" }
 hlx-backend = { path = "crates/hlx-backend" }
 hlx-backend-tex = { path = "crates/hlx-backend-tex" }
 hlx-backend-wasmtex = { path = "crates/hlx-backend-wasmtex" }
@@ -77,6 +79,7 @@ subsetter = { version = "0.2.6", default-features = false }
 krilla = "0.8.2"
 hayro = "0.10.0"
 hayro-syntax = "0.10.0"
+hayro-ccitt = "0.6.0"
 
 # Parsing
 tree-sitter = "0.27.3"

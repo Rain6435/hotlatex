@@ -1,0 +1,240 @@
+//! Whole programs. Most of them check themselves and end in an error if a result is wrong.
+
+use std::fmt::Write as _;
+
+use crate::{FontSource, NoFonts, PsError, bounding_box, convert};
+
+const HEADER: &str = "%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 10 20 110 70\n\
+    /same { 2 copy eq { pop pop } { (wrong) cvn cvx exec } ifelse } def\n";
+
+fn warnings(program: &str) -> Vec<String> {
+    let source = format!("{HEADER}{program}");
+    convert(source.as_bytes(), &NoFonts).map_or_else(|e| vec![e.to_string()], |f| f.warnings)
+}
+
+#[track_caller]
+fn passes(program: &str) {
+    assert_eq!(warnings(program), Vec::<String>::new(), "{program}");
+}
+
+/// The operators on the page, without compression.
+fn page(program: &str) -> String {
+    let source = format!("{HEADER}{program}");
+    let figure = convert(source.as_bytes(), &NoFonts).expect("a figure");
+    assert_eq!(figure.warnings, Vec::<String>::new());
+    contents(&figure.pdf)
+}
+
+/// All packed streams of a PDF file, one after the other.
+fn contents(pdf: &[u8]) -> String {
+    let mut text = String::new();
+    let mut at = 0;
+    while let Some(start) = pdf[at..].windows(7).position(|w| w == b"stream\n") {
+        at += start + 7;
+        let rest = &pdf[at..];
+        let end = rest.windows(9).position(|w| w == b"endstream");
+        let plain = rest[..end.unwrap_or(rest.len())].to_vec();
+        let bytes = miniz_oxide::inflate::decompress_to_vec_zlib(rest).unwrap_or(plain);
+        let _ = writeln!(text, "{}", String::from_utf8_lossy(&bytes));
+    }
+    text
+}
+
+#[test]
+fn the_language_computes() {
+    passes("7 2 idiv 3 same -7 2 mod -1 same 7 2 div 3.5 same 2 10 exp 1024.0 same");
+    passes("1 2 3 3 1 roll 2 same 1 same 3 same");
+    passes("0 1 1 10 { add } for 55 same 0 3 { 1 add } repeat 3 same");
+    passes("[1 2 3] { } forall 3 same 2 same 1 same");
+    passes("0 { 1 add dup 5 eq { exit } if } loop 5 same");
+    passes("/a 5 def /b { a } def b 5 same 1 dict begin /a 6 def b 6 same end b 5 same");
+    passes("(hello) dup 1 (a) putinterval (hallo) same");
+    passes("(abcd) (bc) search { (a) same (bc) same (d) same } { nothing } ifelse");
+    passes("(12 abc) token { 12 same (abc) same } { nothing } ifelse");
+    passes("<< /x 1 /y [2 3] >> /y get 1 get 3 same");
+    passes("16#ff 255 same (1.5) cvr 1.5 same 10 3 string cvs (10) same");
+    passes("<~87cURDZ~> (Hello) same <~5sdq,77>~> length 6 same");
+}
+
+#[test]
+fn errors_are_caught() {
+    passes("{ nothing } stopped true same $error /errorname get /undefined same clear");
+    passes("{ 1 (a) add } stopped true same (a) same 1 same");
+    passes("{ stop } stopped true same { 1 } stopped false same 1 same");
+    // A figure may have its own answer to an error.
+    passes("errordict /undefined { pop 4 } put nothing 4 same");
+    passes("errordict /handleerror get exec");
+    let found = warnings("1 nothing 2");
+    assert_eq!(found.len(), 1);
+    assert!(found[0].contains("undefined in `nothing`"), "{found:?}");
+}
+
+#[test]
+fn restore_takes_definitions_back() {
+    passes("/a 1 def save /a 2 def /b 3 def restore a 1 same /b where { nothing } if");
+    passes("/a [1 2] def save a 0 5 put restore a 0 get 1 same");
+    // Global memory stays.
+    passes("true setglobal /d 1 dict def false setglobal save d /a 2 put restore d /a get 2 same");
+    passes("save save /a 1 def restore /a 2 def restore /a where { nothing } if");
+    passes("save 5 setlinewidth restore currentlinewidth 1.0 same");
+}
+
+#[test]
+fn files_are_read_from_the_program() {
+    passes("currentfile 5 string readstring\nhello true same (hello) same");
+    passes("currentfile /ASCIIHexDecode filter 2 string readstring\n4142> true same (AB) same");
+    passes(
+        "currentfile /ASCII85Decode filter 9 string readstring\n87cURDZ~> false same (Hello) same",
+    );
+    passes("currentfile 3 string readhexstring 41\n42 43 true same (ABC) same");
+    // A row of eight white dots, then four black and four white ones.
+    passes(
+        "<9B20> << /K -1 /Columns 8 /Rows 2 >> /CCITTFaxDecode filter 2 string readstring pop \
+         0 get 255 same",
+    );
+}
+
+#[test]
+fn paths_become_pdf() {
+    let page =
+        page("10 20 moveto 30 40 lineto 2 setlinewidth stroke 1 0 0 setrgbcolor 0 0 5 5 rectfill");
+    assert!(page.contains("10 20 m\n30 40 l\nS"), "{page}");
+    assert!(page.contains("1 0 0 rg"), "{page}");
+}
+
+#[test]
+fn paths_have_values() {
+    passes(
+        "0 0 moveto 3 4 lineto currentpoint 4.0 same 3.0 same pathbbox 4.0 same 3.0 same pop pop",
+    );
+    passes(
+        "newpath { 1 2 3 4 setbbox 1 2 moveto 3 4 lineto } uappend currentpoint 4.0 same 3.0 same",
+    );
+    passes("1 2 moveto false upath newpath uappend currentpoint 2.0 same 1.0 same");
+    passes("[[0 0 9 9 1 2 3 4] <00 01 03>] uappend currentpoint 4.0 same 3.0 same");
+    passes("5 5 moveto [[0 0 9 9 1 2] <0001>] ufill currentpoint 5.0 same 5.0 same");
+    passes("0 0 moveto 0 90 rlineto 0 0 5 0 90 arc clippath clipsave clip cliprestore");
+}
+
+#[test]
+fn fonts_of_the_figure_show_text() {
+    let font = "/F << /FontType 3 /FontMatrix [.1 0 0 .1 0 0] /FontBBox [0 0 10 10] \
+        /Encoding 256 array dup 65 /box put \
+        /BuildGlyph { pop pop 10 0 0 0 9 9 setcachedevice 0 0 9 9 rectfill } >> definefont pop \
+        /F findfont 20 scalefont setfont ";
+    passes(&format!("{font} (AA) stringwidth 0.0 same 40.0 same"));
+    passes(&format!(
+        "{font} 1 1 moveto (AA) show currentpoint 1.0 same 41.0 same"
+    ));
+    let page = page(&format!("{font} 1 1 moveto (A) show"));
+    // Its procedure draws on the page: the box is 18 points wide.
+    assert!(page.contains("1 1 m\n19 1 l\n19 19 l"), "{page}");
+}
+
+#[test]
+fn missing_fonts_are_reported() {
+    let found = warnings("/Helvetica findfont 10 scalefont setfont 0 0 moveto (a) show");
+    assert!(found.iter().any(|w| w.contains("Helvetica")), "{found:?}");
+}
+
+#[test]
+fn the_box_comes_from_the_comments() {
+    let find = |text: &str| bounding_box(text.as_bytes());
+    let expected = Some([1.0, 2.0, 3.0, 4.0]);
+    assert_eq!(
+        find("%!\n%%BoundingBox: 1 2 3 4\n%%BoundingBox: 0 0 9 9"),
+        expected
+    );
+    assert_eq!(
+        find("%!\r%%BoundingBox: (atend)\r%%BoundingBox: 1 2 3 4\r"),
+        expected
+    );
+    assert_eq!(find("%!\n%%BoundingBox: 3 4 1 2"), None);
+    // A preview for Windows around the program.
+    let mut file = b"\xc5\xd0\xd3\xc6".to_vec();
+    file.extend(30u32.to_le_bytes());
+    file.extend(27u32.to_le_bytes());
+    file.resize(30, 0);
+    file.extend(b"%!\n%%BoundingBox: 1 2 3 4\n\n\n");
+    assert_eq!(bounding_box(&file), expected);
+    assert!(convert(&file, &NoFonts).is_ok());
+    assert!(matches!(
+        convert(b"\x89PNG", &NoFonts),
+        Err(PsError::NotPostScript)
+    ));
+}
+
+#[test]
+fn endless_programs_end() {
+    for program in [
+        "{ } loop",
+        "{ 1 } loop",
+        "/a { a } def a",
+        "/a { a 1 } def a",
+        "{ [ 1 1 1000 { } for ] } loop",
+        "/s 65000 string def /a [ 5000 { s } repeat ] def { 65000 string pop } loop",
+        "errordict /undefined { pop nothing } put nothing",
+        "errordict /undefined { nothing } put nothing",
+        "{ save } loop",
+        "{ gsave } loop",
+        "save { /a 1 def } loop",
+        "0 0 moveto { 1 1 rlineto } loop",
+        "0 0 moveto { 1 1 lineto currentpoint clip } loop",
+        "{ 0 0 1 1 rectfill } loop",
+        "/p { << /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 1 1] /XStep 1 /YStep 1 \
+         /PaintProc { pop p } >> matrix makepattern setpattern 0 0 9 9 rectfill } def p",
+        "/F << /FontType 3 /FontMatrix [1 0 0 1 0 0] /FontBBox [0 0 1 1] /Encoding [ /a ] \
+         /BuildGlyph { pop pop (\\000) show } >> definefont setfont 0 0 moveto (\\000) show",
+        "60000 60000 8 matrix { (a) } image",
+    ] {
+        assert!(!warnings(program).is_empty(), "{program}");
+    }
+}
+
+#[test]
+fn deep_values_do_no_harm() {
+    passes("/a [] def 100000 { /a [ a ] def } repeat");
+    passes("/a 1 dict def 50000 { /a << /b a >> def } repeat");
+    passes("/a 1 array def a 0 a put /d 1 dict def d /d d put");
+    let nested = "{".repeat(100_000);
+    assert!(!warnings(&nested).is_empty());
+    let nested = format!("{}{}", "{".repeat(100_000), "}".repeat(100_000));
+    let _ = warnings(&format!("{nested} pop"));
+    let _ = warnings(&"[".repeat(300_000));
+    let _ = warnings(&"(".repeat(300_000));
+}
+
+struct Broken;
+
+impl FontSource for Broken {
+    fn load(&self, name: &str) -> Option<Vec<u8>> {
+        // An endless font, a damaged one and an empty one.
+        Some(match name.len() % 3 {
+            0 => b"%!\n{ } loop".to_vec(),
+            1 => b"\x80\x01\xff\xff\xff\xff%!".to_vec(),
+            _ => Vec::new(),
+        })
+    }
+}
+
+#[test]
+fn damaged_figures_give_no_panic() {
+    let whole = format!(
+        "{HEADER}/Times-Roman findfont 9 scalefont setfont 20 20 moveto (abc) show \
+         /Helvetica-Bold findfont setfont (abc) show /Symbol findfont setfont (abc) show \
+         gsave 0 0 9 9 rectclip 4 2 8 [4 0 0 -2 0 2] {{ <00ff00ff> }} image grestore \
+         << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 9 9] /Function \
+         << /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 1 1] /N 1 >> >> shfill \
+         8 8 false [8 0 0 8 0 0] currentfile /ASCII85Decode filter imagemask\n87cURDZ~>\n\
+         [1 2 3] 0 setdash 1 1 5 5 rectstroke 0 0 9 0 360 arc eofill showpage"
+    );
+    let bytes = whole.as_bytes();
+    for end in HEADER.len()..bytes.len() {
+        let _ = convert(&bytes[..end], &Broken);
+        // A character that is left out or doubled changes what follows.
+        let without = [&bytes[..end], &bytes[end + 1..]].concat();
+        let _ = convert(&without, &NoFonts);
+        let twice = [&bytes[..=end], &bytes[end..]].concat();
+        let _ = convert(&twice, &NoFonts);
+    }
+}

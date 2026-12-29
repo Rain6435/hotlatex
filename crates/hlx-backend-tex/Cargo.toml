@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 hayro-syntax.workspace = true
 hlx-backend = { workspace = true, default-features = false }
+hlx-ps.workspace = true
 hlx-scene.workspace = true
 hlx-span.workspace = true
 hlx-vfs.workspace = true

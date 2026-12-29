@@ -27,6 +27,7 @@ pub mod media;
 mod pdf_literal;
 mod pdf_objects;
 mod pdf_page;
+mod postscript;
 pub mod protocol;
 pub mod retention;
 mod specials;

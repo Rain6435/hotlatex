@@ -1,4 +1,4 @@
-# Sequential Agent Task Backlog (`T01` – `T26`)
+# Sequential Agent Task Backlog (`T01` – `T27`)
 
 This directory contains the authoritative, sequential engineering specifications for building **`hotlatex` (`hlx`)** from scratch to a production-grade hot-reloading LaTeX-to-PDF engine, browser WASM editor, and CLI/SDK release.
 
@@ -99,6 +99,7 @@ The order and the owners are in the [plan](M7-plan.md). The choice of engine is 
 | **T24** | [T24-capability-model-and-fallback.md](T24-capability-model-and-fallback.md) | `hlx-backend`, `hlx-engine` | T10 |
 | **T25** | [T25-webassembly-tex-host.md](T25-webassembly-tex-host.md) | `hlx-backend-wasmtex` (new) | T20, T21 |
 | **T26** | [T26-pdftex.md](T26-pdftex.md) | `tools/pdftex-wasm`, `hlx-backend-wasmtex`, `hlx-backend-tex` | T21, T25 |
+| **T27** | [T27-postscript-figures.md](T27-postscript-figures.md) | `hlx-ps` (new), `hlx-backend-tex`, `hlx-backend-wasmtex` | T25, T26 |
 
 
 ## Agent Execution Protocol

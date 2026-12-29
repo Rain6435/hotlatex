@@ -20,6 +20,7 @@ use crate::fonts::{OutlineFont, TexFont, TexFontShape, VfCommand, VirtualShape, 
 use crate::graphics::{PageGraphics, XdvWarning, scene_matrix};
 use crate::media::probe_media;
 use crate::pdf_objects::{Entries, Pictures, find_entry, parse_entries};
+use crate::postscript::{FigureSpecial, Placement, PsCommand, parse_command};
 use crate::specials::{
     DestY, DestinationTable, dim_option, number_option, parse_color_spec, parse_dest,
     parse_image_args, parse_link_border, parse_link_target, parse_numbers, parse_pdf_color,
@@ -101,6 +102,8 @@ pub struct XdvTranslator {
     gfx: PageGraphics,
     destinations: DestinationTable,
     document: DocumentRecord,
+    /// Size and bounding box of the figure that `psfig` announced.
+    tex_figure: Option<[f64; 6]>,
     saw_preamble: bool,
     saw_post: bool,
 }
@@ -133,6 +136,7 @@ impl XdvTranslator {
             gfx: PageGraphics::new(),
             destinations: DestinationTable::new(),
             document: DocumentRecord::default(),
+            tex_figure: None,
             saw_preamble: false,
             saw_post: false,
         }
@@ -1286,6 +1290,14 @@ impl XdvTranslator {
             }
             return Ok(());
         }
+        if let Some(figure) = FigureSpecial::parse(trimmed) {
+            return self.place_postscript(&figure.path, &|area| figure.place(area), resources, {
+                vfs.zip(resolver)
+            });
+        }
+        if let Some(commands) = parse_command(trimmed) {
+            return self.run_postscript(commands, resources, vfs, resolver);
+        }
         if let ("color", args) = split_command(trimmed) {
             match split_command(args) {
                 ("push", spec) => self.push_color(parse_color_spec(spec), spec),
@@ -1298,6 +1310,88 @@ impl XdvTranslator {
         } else if let Some(message) = unsupported::plain_special(trimmed) {
             self.gfx.warn_once(message);
         }
+        Ok(())
+    }
+
+    fn run_postscript(
+        &mut self,
+        commands: Vec<PsCommand>,
+        resources: &mut ResourceRegistry,
+        vfs: Option<&Vfs>,
+        mut resolver: Option<&mut TexAssetResolver>,
+    ) -> Result<(), TexBridgeError> {
+        let cursor = self.cursor_point();
+        for command in commands {
+            match command {
+                PsCommand::Save => self.gfx.begin_transform(),
+                PsCommand::Restore => self.gfx.end_transform(),
+                PsCommand::Rotate(degrees) => self.gfx.concat_at(rotation(degrees), cursor),
+                PsCommand::Scale(x, y) => {
+                    self.gfx.concat_at([x, 0.0, 0.0, y, 0.0, 0.0], cursor);
+                }
+                PsCommand::StartFigure(numbers) => self.tex_figure = Some(numbers),
+                PsCommand::EndFigure => self.tex_figure = None,
+                PsCommand::Nothing => {}
+                PsCommand::PlotFile(path) => {
+                    let numbers = self.tex_figure;
+                    let place = |[left, bottom, ..]: [f64; 4]| {
+                        let Some([width, height, llx, lly, urx, ury]) = numbers else {
+                            let matrix = [1.0, 0.0, 0.0, 1.0, left, bottom];
+                            return Placement { matrix, clip: None };
+                        };
+                        let ratio =
+                            |size: f64, side: f64| if side > 0.0 { size / side } else { 1.0 };
+                        let (x, y) = (ratio(width, urx - llx), ratio(height, ury - lly));
+                        // The top of the figure is at the current point.
+                        let matrix = [x, 0.0, 0.0, y, x * (left - llx), y * (bottom - ury)];
+                        Placement { matrix, clip: None }
+                    };
+                    let files = vfs.zip(resolver.as_deref_mut());
+                    self.place_postscript(&path, &place, resources, files)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Draws a PostScript figure where `place` puts it, given its bounding box.
+    fn place_postscript(
+        &mut self,
+        path: &str,
+        place: &dyn Fn([f64; 4]) -> Placement,
+        resources: &mut ResourceRegistry,
+        files: Option<(&Vfs, &mut TexAssetResolver)>,
+    ) -> Result<(), TexBridgeError> {
+        let figure = files.and_then(|(vfs, resolver)| resolver.load_postscript(path, vfs));
+        let Some(figure) = figure else {
+            self.gfx
+                .warn_once(format!("the PostScript figure `{path}` cannot be read"));
+            return Ok(());
+        };
+        for warning in figure.warnings {
+            self.gfx.warn_once(format!("figure `{path}`: {warning}"));
+        }
+        let [left, bottom, right, top] = figure.bounding_box;
+        let size = Size {
+            width: right - left,
+            height: top - bottom,
+        };
+        let Placement { matrix, clip } = place(figure.bounding_box);
+        let image = (ImageFormat::PdfXObject, size, figure.hash);
+        let Some([x0, y0, x1, y1]) = clip else {
+            return self.place_image(image, 1, size, matrix, resources);
+        };
+        let cursor = self.cursor_point();
+        self.gfx.begin_transform();
+        self.gfx.concat_at(matrix, cursor);
+        let area = format!("{x0} {y0} {} {} re W n", x1 - x0, y1 - y0);
+        let mut pictures = Pictures {
+            resources,
+            resolver: None,
+        };
+        self.gfx.run_literal(&area, Some(cursor), &mut pictures)?;
+        self.place_image(image, 1, size, IDENTITY_MATRIX, resources)?;
+        self.gfx.end_transform();
         Ok(())
     }
 

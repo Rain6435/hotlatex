@@ -42,6 +42,7 @@ The built-in backend covers a part of LaTeX. [CHANGELOG.md](CHANGELOG.md) lists 
 crates/
 ├── hlx-vfs/             # Virtual filesystem, dirty tracking, content-addressed bundle loader
 ├── hlx-span/            # Stable syntax node SpanIds + incremental line/col mapping
+├── hlx-ps/              # PostScript and EPS figures to PDF, in pure Rust
 ├── hlx-scene/           # Per-page Scene IR (glyphs, paths, images, tags, spans) + page hashing
 ├── hlx-spatial/         # Per-page R*-tree spatial index + DirtyRect tile invalidation
 ├── hlx-pdf-inc/         # ISO 32000-2 §7.5.6 incremental PDF patcher + Balanced Page Tree + Compactor

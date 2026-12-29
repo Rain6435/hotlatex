@@ -70,7 +70,11 @@ fn run_with(body: &str, limits: Limits, cancel: &CancelToken) -> Outcome {
     let module = Module::new(runtime.xetex().engine(), code).unwrap();
     let mut vfs = Vfs::new();
     vfs.mount_file("main.tex", b"A".to_vec()).unwrap();
-    let project = Arc::new(Mutex::new(Project::new(vfs, "main.tex".to_owned())));
+    let project = Arc::new(Mutex::new(Project::new(
+        vfs,
+        "main.tex".to_owned(),
+        Arc::default(),
+    )));
     let tree = Arc::clone(&runtime.tree);
     let state = HostState::new(Vec::new(), 86_400, limits, project, tree, None);
     let (mut store, instance) = runtime.instantiate(&module, state).unwrap();

@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -19,6 +20,7 @@ use hlx_vfs::{BundleProvider, ContentHash, FileId, ResolutionTier, Vfs, normaliz
 
 use crate::backend::TexBridgeConfig;
 use crate::fonts::{FontFiles, FontLoader, Loaded, MapEntry, OutlineFont, TexFont};
+use crate::postscript::FigureFonts;
 use crate::protocol::HandshakeMode;
 
 /// Resolution tier that supplied an asset to the TeX worker.
@@ -193,6 +195,16 @@ pub struct TexAssetResolver {
     kpsewhich_env: Vec<(String, String)>,
     fonts: FontLoader,
     image_data: BTreeMap<ContentHash, Arc<[u8]>>,
+    /// PostScript figures by the hash of their files.
+    figures: BTreeMap<ContentHash, Option<ConvertedFigure>>,
+}
+
+/// PostScript figure that is a PDF file now.
+#[derive(Debug, Clone)]
+pub(crate) struct ConvertedFigure {
+    pub(crate) hash: ContentHash,
+    pub(crate) bounding_box: [f64; 4],
+    pub(crate) warnings: Vec<String>,
 }
 
 impl std::fmt::Debug for TexAssetResolver {
@@ -234,6 +246,7 @@ impl TexAssetResolver {
             kpsewhich_env: tex_search_env(config),
             fonts: FontLoader::default(),
             image_data: BTreeMap::new(),
+            figures: BTreeMap::new(),
         }
     }
 
@@ -273,6 +286,27 @@ impl TexAssetResolver {
         let asset = self.resolve_read(path, None, vfs)?;
         self.image_data.insert(asset.hash, Arc::clone(&asset.bytes));
         Some(asset)
+    }
+
+    /// Reads a PostScript figure and keeps it as a PDF file, or returns `None` if there is none.
+    pub(crate) fn load_postscript(&mut self, path: &str, vfs: &Vfs) -> Option<ConvertedFigure> {
+        let asset = self.resolve_read(path, None, vfs)?;
+        if let Some(known) = self.figures.get(&asset.hash) {
+            return known.clone();
+        }
+        let mut files = ResolverFontFiles {
+            resolver: self,
+            vfs,
+        };
+        let fonts = FigureFonts(RefCell::new(&mut files));
+        let figure = hlx_ps::convert(&asset.bytes, &fonts).ok();
+        let figure = figure.map(|figure| ConvertedFigure {
+            hash: self.add_picture(figure.pdf),
+            bounding_box: figure.bounding_box,
+            warnings: figure.warnings,
+        });
+        self.figures.insert(asset.hash, figure.clone());
+        figure
     }
 
     /// Keeps a picture that was made from specials.
