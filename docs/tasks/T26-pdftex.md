@@ -50,19 +50,41 @@ rounded as pdfTeX prints them, which is what other PDF readers get as well.
 
 ## Done
 
-- The engine runs in Node.js, makes its own `pdflatex` format and writes complete PDF files.
-- 21 of the 22 arXiv papers with a reference have the page count of TeX Live 2023 and at least 98% of
-  the longer words in place, measured on the PDF file that pdfTeX writes. The remaining one is AMS-TeX.
-  With `xetex.wasm`, 17 pass on the command line.
-- In Node.js, an older copy of the memory was put back once in each of the six documents, and the
-  engine then wrote a PDF with the same bytes.
+- `hlx compile --backend wasmtex` uses pdfTeX if the TeX directory has `pdftex.wasm` or
+  `pdftex-exnref.wasm` and `pdftex-pdflatex.fmt.gz`, and the document does not ask for XeTeX. If
+  `fontspec` turns out to be loaded anyway, it starts again with XeLaTeX.
+- Pages: text, rules, paths, colours, links, link targets, images, included PDF files and shadings.
+  Pages carry source positions from SyncTeX, like those of XeTeX.
+- Of the 22 arXiv papers with a reference, 18 have the page count of TeX Live 2023 and at least 95% of
+  the longer words in place. With XeTeX, 17 do. Two of the others are not UTF-8, which `hlx` refuses for
+  every engine, one is AMS-TeX, and one prints the current date, which moves its lines. It passes
+  against a reference with the same date. pdfTeX's own PDF file passes on 21.
+- Of the small documents, `acmart`, `tufte`, `microtype`, `microtype-tracking` and `pdftex-primitives`
+  pass with pdfTeX and not with XeTeX, and none the other way round.
+- An edit gives the same pages as a new compilation (`real_engine_tests.rs`).
+
+Times in Wasmtime on 2026-12-29, with other work on the same machine, as medians of 20 edits in the
+middle of the document (test `measure`):
+
+| Document | Edited page, pdfTeX | All pages, pdfTeX | Edited page, XeTeX | All pages, XeTeX |
+| --- | --- | --- | --- | --- |
+| Article, 8 pages | 13 ms | 36 ms | 13 ms | 31 ms |
+| The same with `microtype` and `hyperref` | 15 ms | 49 ms | 14 ms | 36 ms |
+| Book, 82 pages | 14 ms | 182 ms | 13 ms | 201 ms |
+| The same with `microtype` and `hyperref` | 16 ms | 265 ms | 16 ms | 280 ms |
 
 ## Still open
 
-- Points 2 to 5.
-- The web app and `hlx` still use XeTeX for everything.
-- Peak memory and time next to checkpoints are not measured.
-- Only the 22 papers and one small article were run, not the other documents of `tools/coverage`.
+- **EPS figures.** TeX Live converts them with Ghostscript. Here pdfTeX draws a frame with the file name, and
+  `hlx` warns. 1306.0085v1 counts as passed although its eight figures are missing, because only words are
+  compared. XeTeX does not draw them either.
+- Bookmarks, page labels, layers, form fields and attached files are not written, with a warning, as
+  with XeTeX. Inline images, blend modes, text that is stroked or invisible and text in a form that also
+  has a shading are left out with a warning.
+- Some viewers complain about missing fonts in pictures of `pgf` shadings. Those pictures contain no
+  text, but their resources name fonts that pdfTeX writes later.
+- The web app still uses XeTeX for everything.
+- `pack-source.sh` does not collect the sources of `pdftex.wasm` (point 5), so do not host it yet.
 
 ## Out of scope
 

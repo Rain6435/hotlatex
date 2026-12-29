@@ -2,8 +2,8 @@
 
 These scripts compile pdfTeX to WebAssembly, for documents that XeTeX only imitates: `microtype` with
 stretched fonts, pdfTeX's own commands, and packages that choose their driver by the engine. The
-engine makes its own PDF file. `hlx` and the web app do not use it yet; see
-[T26](../../docs/tasks/T26-pdftex.md).
+engine makes its own PDF file, from which `hlx compile --backend wasmtex` reads the pages. The web app does
+not use it yet; see [T26](../../docs/tasks/T26-pdftex.md).
 
 ## Build
 
@@ -28,10 +28,17 @@ writable copy of it.
 Make the format again after each change of the engine or of TeX Live. With `SOURCE_DATE_EPOCH`,
 `run.ts` sets a document at that time, which helps to compare its PDF with one from TeX Live.
 
+`hlx --tex-dir $site` uses pdfTeX once `pdftex-exnref.wasm` and `pdftex-pdflatex.fmt.gz` are in the
+directory, and XeTeX for documents that need it. Remove them to go back to XeTeX for all.
+
 ## How it works
 
 - `hooks.py` adds the calls to `../xetex-wasm/src/host.c`, which both engines share. They have the
   same exports and imports, except that `hlx_pending_dvi` describes bytes of the PDF file.
+- With `HLX_PAGES` in its environment, the engine writes for a host that reads each page as soon as it
+  is shipped: no object streams, no compression of pages and forms, and fonts of included PDF files
+  copied from there. `hlx_page_info` in `src/pages.c` describes what is not in the file yet: fonts, the
+  names of link targets, and the resources that `pgf` shares.
 - pdfTeX fills in the length of each PDF stream after it has written the stream, so its host has to
   support writes at an earlier position. This never happens across a safe point.
 - `texmf.cnf` differs from the one for XeTeX in the search path, and `pdflatex.ini` is that of TeX
@@ -41,6 +48,7 @@ Make the format again after each change of the engine or of TeX Live. With `SOUR
 
 - The limits of the packed TeX Live apply: Biber, MakeIndex and shell escape are missing, and
   so are some languages.
+- EPS figures are not drawn, since pdfTeX leaves them to Ghostscript.
 - Fonts without outlines need `mktexpk`, which is missing.
 
 ## Licence

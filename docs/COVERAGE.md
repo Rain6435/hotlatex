@@ -29,12 +29,25 @@ The built-in backend never passes on papers because it sets even plain paragraph
 other margins, no paragraph indent, ragged lines and no hyphenation. In 23 of the 30 everyday
 documents it said nothing about the difference.
 
-### pdfTeX, not yet part of hotlatex
+### With pdfTeX
 
-Real pdfTeX in WebAssembly ([T26](tasks/T26-pdftex.md)) passes on 21 of the same 22 arXiv papers. This is
-measured on the PDF file that pdfTeX writes, in Node.js on 2026-12-28, and not on output of hotlatex, whose
-translation of the pages can still lose something. The run used the date of the references. The
-other documents of the table were not run. The paper that fails is math/9906005, which is AMS-TeX.
+With real pdfTeX in WebAssembly ([T26](tasks/T26-pdftex.md)) next to XeTeX, `hlx compile --backend wasmtex`
+passes on this many of the same documents, measured on 2026-12-29. The XeTeX column is from the
+same day and build, without the arXiv papers.
+
+| Documents | With a reference | pdfTeX passes | XeTeX passes |
+| --- | --- | --- | --- |
+| arXiv papers | 22 | 18 | 17 (2026-12-28) |
+| Everyday LaTeX | 30 | 28 | 28 |
+| Classes | 15 | 12 | 10 |
+| Packages | 29 | 24 | 21 |
+| Engine features | 6 | 2 | 1 |
+| Languages | 9 | 2 | 2 |
+
+The four papers are 1606.00189 and hep-th/9906015 (not UTF-8), math/9906005 (AMS-TeX), and 2506.01282, whose
+lines move with the current date. That one passes against a reference with the same date.
+Paper 1306.0085 passes, but its eight EPS figures are missing in every engine here, with a warning.
+pdfTeX's own PDF file, before hotlatex reads it, passes on 21 papers.
 
 ## Why arXiv papers fail with full LaTeX
 
@@ -43,7 +56,7 @@ other documents of the table were not run. The paper that fails is math/9906005,
 | 1806.00674, 1906.00274, 2506.02360 | The paper comes with a `.bbl` file and without `.bib`, as arXiv asks. That build ran BibTeX anyway and replaced the list with an empty one. Fixed since; they pass on the command line. |
 | 1806.00265 | One interlaced PNG image stopped the whole document after the first page. Fixed since; it passes on the command line. |
 | 1606.00189, hep-th/9906015 | Command line only: `hlx` refuses source files that are not UTF-8. |
-| 2506.01282 | `microtype` cannot stretch fonts in XeTeX, so lines break elsewhere. |
+| 2506.01282 | `microtype` cannot stretch fonts in XeTeX, so lines break elsewhere. Fixed with pdfTeX. |
 | math/9906005 | AMS-TeX, not LaTeX. |
 | 1906.01441 | `hyperref` with the option `dvipdfm` is an error in XeTeX. Whether this explains the missing page is not checked. |
 | 1906.00487, 2506.01359 | Not known. They pass on the command line. |
@@ -92,7 +105,7 @@ The documents above were not run again since these warnings were added.
 ### Full LaTeX, with an error
 
 - **Not packed:** `CJKutf8`, `xeCJK`, `bidi`, `luacode`, `pstricks`, `amstex`, Arabic, Russian (T2A) and Vietnamese (T5).
-- **Not XeTeX:** pdfTeX primitives, `\directlua`, letterspacing with `microtype`.
+- **Not XeTeX:** pdfTeX primitives and letterspacing with `microtype`, which work with pdfTeX, and `\directlua`.
 - **Missing tools:** Biber, `minted`, TikZ externalization.
 - **Not LaTeX:** plain TeX and AMS-TeX documents.
 
