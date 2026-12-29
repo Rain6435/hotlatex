@@ -1,8 +1,8 @@
 """Packs a TeX Live installation into static files that the web app downloads piece by piece.
 
-Usage: pack.py OUTPUT_DIRECTORY [FONTS]
+Usage: pack.py OUTPUT_DIRECTORY [FONTS [PERL]]
 
-FONTS is the folder that make-fonts.py filled.
+FONTS is the folder that make-fonts.py filled, and PERL the one that ../biber-wasm/pack-perl.py did.
 
 Small files that are used together, such as a LaTeX package, share one blob; font outlines get a
 blob each. Blobs are gzip files named after their contents, so they can be cached forever.
@@ -96,6 +96,16 @@ def collect(roots):
     return files
 
 
+def collect_perl(folder):
+    """Returns the Perl modules and scripts of Biber, as {path: source}."""
+    return {
+        f"perl/{source.relative_to(folder).as_posix()}": source
+        for part in ["bin", "lib"]
+        for source in (folder / part).rglob("*")
+        if source.is_file()
+    }
+
+
 def group(files):
     """Splits the paths into lists that become one blob each."""
 
@@ -126,12 +136,18 @@ def group(files):
             yield from split(part, depth + 1)
 
     units = {}
+    perl = []
     for path in sorted(files):
-        if re.match(r"fonts/(opentype|truetype|type1)/", path):
+        if path.startswith("perl/") and not re.match(r"perl/lib/(unicore|Unicode/Collate)/", path):
+            # Biber loads most of these before it does anything.
+            perl.append(path)
+        elif re.match(r"fonts/(opentype|truetype|type1)/", path):
             units[path] = [path]
         else:
             depth = 4 if path.startswith("fonts/") else 3
             units.setdefault("/".join(path.split("/")[:depth]), []).append(path)
+    if perl:
+        yield perl
     for paths in units.values():
         yield from split(paths, 4)
 
@@ -172,9 +188,8 @@ def font_list(files):
     return "\n".join(sorted(set(lines))) + "\n"
 
 
-def write_licenses(output, files):
-    """Copies the licence texts of all packages that `files` come from, and lists the packages."""
-    sources = {str(source) for source in files.values()}
+def write_licenses(output, sources):
+    """Copies the licence texts of all packages with one of `sources`, and lists the packages."""
     licenses = output / "licenses"
     licenses.mkdir(exist_ok=True)
     rows = []
@@ -195,6 +210,7 @@ def write_licenses(output, files):
                     f"    source: https://launchpad.net/ubuntu/+source/{source}/{version}\n")
     (licenses / "PACKAGES.txt").write_text(
         "The fonts, macros and styles in ../blobs come unchanged from these Ubuntu packages.\n"
+        "Only the documentation inside Biber's Perl modules is left out.\n"
         "Metafont made the pictures in fonts/pk and the metrics in fonts/tfm/public/cm-super from them.\n\n"
         + "\n".join(rows),
         encoding="utf-8",
@@ -213,7 +229,13 @@ def main():
     files["fonts.list"] = generated / "fonts.list"
     files["web2c/texmf.cnf"] = pathlib.Path(__file__).with_name("texmf.cnf")
 
-    write_licenses(output, files)
+    sources = {str(source) for source in files.values()}
+    if len(sys.argv) > 3:
+        perl = pathlib.Path(sys.argv[3])
+        files.update(collect_perl(perl))
+        sources.update((perl / "origins.txt").read_text(encoding="utf-8").splitlines())
+
+    write_licenses(output, sources)
     groups = list(group(files))
     with concurrent.futures.ThreadPoolExecutor() as pool:
         names = list(pool.map(lambda paths: write_blob(output, files, paths), groups))

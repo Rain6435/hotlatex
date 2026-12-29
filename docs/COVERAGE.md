@@ -106,6 +106,7 @@ pdfTeX ([T29](tasks/T29-pdftex-in-the-web-page.md)), passes on the same 130. The
 | `glossaries` with the option `xindy`, or with `bib2gls` | the lists are missing, unless the project contains the finished files |
 | `splitidx` without its option `split`, `imakeidx` with `splitindex` | the same |
 | `imakeidx` with the option `xindy` | the index is sorted by MakeIndex instead |
+| `\addbibresource[location=remote]`, `\addbibresource[glob]{*.bib}` | the bibliography is missing |
 
 The documents above were not run again since these warnings were added.
 
@@ -114,7 +115,7 @@ The documents above were not run again since these warnings were added.
 - **Not drawn:** pictures of PSTricks, which are PostScript code.
 - **LuaLaTeX only:** `luacode` and Arabic with `babel`. Arabic with `polyglossia` works.
 - **Not XeTeX:** pdfTeX primitives and letterspacing with `microtype`, which work with pdfTeX, and `\directlua`.
-- **Missing tools:** Biber, xindy, bib2gls, `minted`, TikZ externalization.
+- **Missing tools:** xindy, bib2gls, `minted`, TikZ externalization.
 - **Not LaTeX:** plain TeX and AMS-TeX documents need pdfTeX and its plain format.
 
 `svjour3` is not part of TeX Live, and the Devanagari font of the test comes from the system.

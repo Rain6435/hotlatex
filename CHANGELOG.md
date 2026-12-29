@@ -7,6 +7,7 @@
 - Typesets with full LaTeX in the page: pdfTeX or XeTeX runs in the browser and downloads the packages and fonts that a document needs. This needs files that are built and hosted separately; see [`tools/xetex-wasm`](tools/xetex-wasm/README.md).
 - Uses the same engines as the command line: real pdfTeX for pdfLaTeX documents, plain TeX and AMS-TeX, and XeTeX for the others. EPS and PostScript figures are drawn. A page without [pdfTeX's files](tools/pdftex-wasm/README.md) uses XeTeX for all LaTeX documents.
 - Makes indexes, glossaries and lists of symbols, as on the command line.
+- Makes the bibliographies of `biblatex` with Biber, which is downloaded for the documents that need it.
 - Can be put online as a public demo on a free host; see [`web/demo`](web/demo/README.md).
 - Shows one pane at a time on phones, with a switch between the source and the PDF.
 - Fits pages to the width of the viewer with the zoom level "Fit".
@@ -28,6 +29,7 @@
 - Typesets plain TeX and AMS-TeX documents with `--backend wasmtex`, if pdfTeX and its plain format are in the TeX directory.
 - Finds more of TeX Live with `--backend wasmtex`, once the [TeX files](tools/xetex-wasm/README.md) are built again: Chinese, Japanese, Korean, Arabic, Hebrew, Russian, Vietnamese and other languages, and fonts that exist only as pictures, such as `bbm`.
 - Makes indexes, glossaries and lists of symbols with `--backend wasmtex`, with the real MakeIndex: `makeidx`, `imakeidx`, `index`, `glossaries`, `nomencl` and `doc` work without another command. They were missing without a warning. This needs the [TeX files](tools/xetex-wasm/README.md) to be built again.
+- Makes the bibliographies of `biblatex` with `--backend wasmtex`, with the real Biber, once [its files](tools/biber-wasm/README.md) are in the TeX directory. Its messages appear as warnings.
 - Accepts the options `dvips`, `ps2pdf` and `dvipdfm` of `hyperref` with `--backend wasmtex`.
 - Reads only files in the folder of the main file with `--backend wasmtex`, also when a link leads elsewhere.
 - Contains the crate `option-ext` under the MPL 2.0, for the cache of the full LaTeX engine. All other crates have permissive licenses.
@@ -73,7 +75,7 @@ Full LaTeX on the command line (`--backend wasmtex`):
 - The TeX files, about 1 GB, are not part of the release and are not downloaded on their own.
 - It is tested on Linux only.
 - An edit that moves all later pages takes longer to settle than in the browser: about 240 ms in an 83-page book, although the edited page is ready after about 11 ms.
-- Biber, xindy, `minted`, pictures of PSTricks and LuaLaTeX documents don't work.
+- Xindy, `minted`, pictures of PSTricks and LuaLaTeX documents don't work.
 - `\today` prints 1 January 2024 unless `SOURCE_DATE_EPOCH` is set, so that results don't depend on the day.
 - A document with errors gives no PDF.
 - A few things in PostScript figures are not drawn, with a warning: triangle shadings with their points in an array, clips along the outline of a line, and filters that read from a procedure.

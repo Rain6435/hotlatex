@@ -196,7 +196,7 @@ fn a_cancelled_makeindex_runs_again() {
     let log = format!("runsystem(makeindex -o main.bbl main.aux)...disabled.\n{LOG}");
     let mut test = Test::new(&xetex(&log, 0), "Loop", Duration::from_secs(30));
     assert_eq!(test.run_and_cancel(), Progress::Cancelled);
-    assert!(test.session.indexes.is_empty() && test.session.bibliography_input.is_none());
+    assert!(test.session.indexes.is_empty() && test.session.bibtex_run.is_none());
     // Lists that the document had before are still known, so that they can go.
     for output in ["main.bbl", "gone.ind"] {
         let job = Job {

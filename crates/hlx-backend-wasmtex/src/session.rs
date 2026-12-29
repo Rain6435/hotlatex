@@ -9,6 +9,7 @@ use hlx_index::{Job, Pass as IndexPass};
 use hlx_vfs::{ContentHash, Vfs};
 use wasmtime::{Module, Store};
 
+use crate::biber;
 use crate::bibliography;
 use crate::checkpoint::{self, PageFormat, Pass};
 use crate::config::WasmTexConfig;
@@ -34,7 +35,7 @@ enum State {
     Start,
     /// The engine continues with its memory as it is.
     Resume,
-    /// TeX has reached the end of the document, but BibTeX and MakeIndex have not seen the citations and
+    /// TeX has reached the end of the document, but BibTeX, Biber and MakeIndex have not seen the citations and
     /// index entries yet.
     Bibliography,
     /// A pass is complete, but the document needs another one.
@@ -53,8 +54,15 @@ pub(crate) enum Progress {
 
 type FileHash = (String, Option<ContentHash>);
 
-/// What a BibTeX run depended on: the citations, and the files that it read.
-type BibliographyInput = (String, Vec<FileHash>);
+/// What BibTeX made of the citations.
+struct BibtexRun {
+    /// The commands in the `.aux` files, which also change for other reasons.
+    commands: String,
+    /// The other files that it read.
+    files: Vec<FileHash>,
+    /// The output, or `None` if the project's own file is better or there is none.
+    bibliography: Option<Vec<u8>>,
+}
 
 /// Finished run of MakeIndex.
 struct IndexRun {
@@ -63,6 +71,15 @@ struct IndexRun {
     files: Vec<FileHash>,
     /// The output, or `None` if there is none.
     sorted: Option<Vec<u8>>,
+    warnings: Vec<String>,
+}
+
+/// What Biber made of the citations.
+struct BiberRun {
+    /// The files that it read.
+    files: Vec<FileHash>,
+    /// The output, or `None` if there is none.
+    bibliography: Option<Vec<u8>>,
     warnings: Vec<String>,
 }
 
@@ -82,9 +99,8 @@ pub(crate) struct Session {
     /// Whether the cross-references of the last pass were up to date.
     settled: bool,
     last_edit: Option<Change>,
-    /// Whether the project came with a `.bbl` file.
-    has_bibliography: bool,
-    bibliography_input: Option<BibliographyInput>,
+    bibtex_run: Option<BibtexRun>,
+    biber_run: Option<BiberRun>,
     /// What MakeIndex has sorted, by the file that it wrote.
     indexes: BTreeMap<String, IndexRun>,
     /// Files that the last pass wrote, if it reached its end.
@@ -125,8 +141,8 @@ impl Session {
             passes: 0,
             settled: false,
             last_edit: None,
-            has_bibliography: false,
-            bibliography_input: None,
+            bibtex_run: None,
+            biber_run: None,
             notes: Vec::new(),
             indexes: BTreeMap::new(),
             written: None,
@@ -134,8 +150,6 @@ impl Session {
             finished_log: String::new(),
         };
         session.format = session.wanted_format()?;
-        let bibliography = session.output_name("bbl");
-        session.has_bibliography = lock(&session.project).read(&bibliography)?.is_some();
         Ok(session)
     }
 
@@ -395,11 +409,11 @@ impl Session {
         Ok(())
     }
 
-    /// Runs BibTeX and MakeIndex if necessary, and decides whether the document is ready. Returns `false` if that
+    /// Runs BibTeX, Biber and MakeIndex if necessary, and decides whether the document is ready. Returns `false` if that
     /// was cancelled, in which case it has to be done again.
     fn finish_bibliography(&mut self, cancel: &CancelToken) -> Result<bool, WasmTexError> {
         let mut warnings = Vec::new();
-        if !self.run_makeindex(cancel, &mut warnings)? {
+        if !self.run_makeindex(cancel, &mut warnings)? || !self.run_biber(cancel, &mut warnings)? {
             return Ok(false);
         }
         let failure = match self.run_bibtex(cancel) {
@@ -591,7 +605,8 @@ impl Session {
     fn use_format(&mut self, format: TexFormat, vfs: &Vfs) {
         self.format = format;
         self.passes = 0;
-        self.bibliography_input = None;
+        self.bibtex_run = None;
+        self.biber_run = None;
         self.indexes.clear();
         let mut project = lock(&self.project);
         let main = project.main().to_owned();
@@ -608,16 +623,23 @@ impl Session {
     /// Returns `false` if BibTeX was cancelled.
     fn run_bibtex(&mut self, cancel: &CancelToken) -> Result<bool, WasmTexError> {
         let aux = self.output_name("aux");
+        let bbl = self.output_name("bbl");
         let commands = bibliography::commands(&mut lock(&self.project), &aux)?;
         let Some(commands) = commands else {
-            self.bibliography_input = None;
+            if self.bibtex_run.take().is_some() && self.biber_run.is_none() {
+                lock(&self.project).forget(&bbl);
+            }
             self.notes.clear();
             return Ok(true);
         };
-        if let Some((known, files)) = &self.bibliography_input
-            && *known == commands
-            && self.is_unchanged(files)?
+        if let Some(run) = &self.bibtex_run
+            && run.commands == commands
+            && self.is_unchanged(&run.files)?
         {
+            // The project may have a new file of its own.
+            if let Some(bibliography) = &run.bibliography {
+                lock(&self.project).write(&bbl, bibliography);
+            }
             return Ok(true);
         }
         self.notes.clear();
@@ -631,14 +653,20 @@ impl Session {
         let missing = bibliography::missing_sources(&log);
         self.notes = missing.map(|line| format!("BibTeX: {line}")).collect();
         let bibliography = state.output(&output("bbl"));
-        let keep_supplied = self.has_bibliography && !self.notes.is_empty();
-        if !bibliography.is_empty() && !keep_supplied {
-            lock(&self.project).write(&self.output_name("bbl"), bibliography);
+        let keep_supplied = !self.notes.is_empty() && self.has_own_file(&bbl)?;
+        let is_usable = !bibliography.is_empty() && !keep_supplied;
+        let bibliography = is_usable.then(|| bibliography.to_vec());
+        match &bibliography {
+            Some(bibliography) => lock(&self.project).write(&bbl, bibliography),
+            None => lock(&self.project).forget(&bbl),
         }
-        // The commands stand for the `.aux` files, which also change for other reasons.
         let reads = state.files.reads.keys();
         let files = self.hash_files(reads.filter(|path| !path.ends_with(".aux")))?;
-        self.bibliography_input = Some((commands, files));
+        self.bibtex_run = Some(BibtexRun {
+            commands,
+            files,
+            bibliography,
+        });
         Ok(true)
     }
 
@@ -653,16 +681,126 @@ impl Session {
         let (mut store, instance) = self.runtime.instantiate(module, state)?;
         let start = instance.get_typed_func::<(), ()>(&mut store, "_start");
         let start = start.map_err(|error| WasmTexError::Protocol(error.to_string()))?;
+        let status = self.finish_program(&mut store, cancel, move |store| start.call(store, ()))?;
+        Ok(status.map(|status| (status, store)))
+    }
+
+    fn finish_program(
+        &self,
+        store: &mut Store<HostState>,
+        cancel: &CancelToken,
+        call: impl FnOnce(&mut Store<HostState>) -> wasmtime::Result<()> + Send,
+    ) -> Result<Option<i32>, WasmTexError> {
         store.data_mut().watchdog.resume(cancel);
-        match self
-            .runtime
-            .run(&mut store, move |store| start.call(store, ()))
-        {
-            Outcome::Exited(status) => Ok(Some((status, store))),
+        match self.runtime.run(store, call) {
+            Outcome::Exited(status) => Ok(Some(status)),
             Outcome::Failed(error) => Err(error),
             Outcome::Aborted => Ok(None),
             Outcome::Paused => Err(WasmTexError::Protocol("it reached a safe point".to_owned())),
         }
+    }
+
+    /// Makes the bibliography if the last pass wrote a control file for Biber. Returns `false` if
+    /// that was cancelled.
+    fn run_biber(
+        &mut self,
+        cancel: &CancelToken,
+        warnings: &mut Vec<String>,
+    ) -> Result<bool, WasmTexError> {
+        let control = self.output_name("bcf");
+        let Some(written) = &self.written else {
+            return Ok(true);
+        };
+        let output = self.output_name("bbl");
+        if !written.contains(&control) {
+            if self.biber_run.take().is_some() {
+                // BibTeX may be next, or the file that came with the project.
+                lock(&self.project).forget(&output);
+            }
+            return Ok(true);
+        }
+        let run = match self.biber_run.take() {
+            Some(run) if self.is_unchanged(&run.files)? => run,
+            old => match self.make_bibliography(cancel) {
+                Ok(Some(run)) => run,
+                Ok(None) => {
+                    // The next attempt decides about this one.
+                    self.biber_run = old;
+                    return Ok(false);
+                }
+                Err(error) => {
+                    warnings.push(format!("Biber stopped: {error}"));
+                    lock(&self.project).forget(&output);
+                    return Ok(true);
+                }
+            },
+        };
+        // Papers from arXiv often come with the finished `.bbl` file only, which counts again if
+        // there is no new one.
+        match &run.bibliography {
+            Some(bibliography) => lock(&self.project).write(&output, bibliography),
+            None => lock(&self.project).forget(&output),
+        }
+        warnings.extend(run.warnings.iter().cloned());
+        self.biber_run = Some(run);
+        Ok(true)
+    }
+
+    /// Runs Biber. Returns `None` if that was cancelled.
+    fn make_bibliography(&self, cancel: &CancelToken) -> Result<Option<BiberRun>, WasmTexError> {
+        let control = self.output_name("bcf");
+        let output = self.output_name("bbl");
+        let Some(module) = self.runtime.biber()? else {
+            let warning =
+                format!("`{output}' cannot be made, because the TeX files are without Biber");
+            return Ok(Some(BiberRun {
+                files: Vec::new(),
+                bibliography: None,
+                warnings: if self.has_own_file(&output)? {
+                    Vec::new()
+                } else {
+                    vec![warning]
+                },
+            }));
+        };
+        let arguments = vec!["biber".to_owned(), control];
+        let state = self.host_state(arguments, None);
+        let (mut store, instance) = self.runtime.instantiate(module, state)?;
+        store.data_mut().watchdog.expect_no_progress();
+        let loaded = self.runtime.loaded_biber.get();
+        let result = self.finish_program(&mut store, cancel, move |store| match loaded {
+            Some(loaded) => biber::resume(store, &instance, loaded),
+            None => {
+                let start = instance.get_typed_func::<(), ()>(&mut *store, "_start")?;
+                start.call(store, ())
+            }
+        });
+        if let Ok(None) = result {
+            return Ok(None);
+        }
+        if let Some(loaded) = store.data_mut().loaded.take() {
+            self.runtime.loaded_biber.get_or_init(|| loaded);
+        }
+
+        let state = store.data();
+        let written: BTreeSet<&str> = state.project_outputs().map(|(path, _)| path).collect();
+        let reads = state.files.reads.keys();
+        let files = self.hash_files(reads.filter(|path| !written.contains(path.as_str())))?;
+        let bibliography = state.output(&format!("{WORK}/{output}"));
+        // It also exits with an error if it only left out an entry. After a worse one, it writes
+        // nothing.
+        let is_usable = result.is_ok() && !bibliography.is_empty();
+        let bibliography = is_usable.then(|| bibliography.to_vec());
+        let warnings = match result {
+            // A run that takes too long or crashes would do so again.
+            Err(error) => vec![format!("Biber stopped: {error}")],
+            Ok(_) => biber::warnings(&String::from_utf8_lossy(state.terminal()), is_usable),
+        };
+        Ok(Some(BiberRun {
+            files,
+            bibliography,
+            warnings,
+        }))
     }
 
     /// Sorts the indexes and glossaries whose entries have changed. Returns `false` if that was
@@ -728,6 +866,11 @@ impl Session {
             lock(&self.project).forget(output);
         }
         Ok(true)
+    }
+
+    /// Whether the project itself has a file, whatever TeX or another program wrote in its place.
+    fn has_own_file(&self, path: &str) -> Result<bool, WasmTexError> {
+        Ok(lock(&self.project).read_vfs(path)?.is_some())
     }
 
     fn is_unchanged(&self, files: &[FileHash]) -> Result<bool, WasmTexError> {

@@ -11,6 +11,7 @@ use hlx_backend::CancelToken;
 use hlx_backend_tex::TexPageStream;
 use wasmtime::{Caller, Instance, Memory, Store, TypedFunc};
 
+use crate::biber;
 use crate::error::WasmTexError;
 use crate::host::{
     HostState, SavedFiles, Signal, engine_memory, protocol_error, read_numbers, slice, slice_mut,
@@ -149,7 +150,7 @@ fn pass(state: &mut HostState) -> Result<&mut Pass> {
     state
         .pass
         .as_mut()
-        .ok_or_else(|| protocol_error("only TeX has safe points"))
+        .ok_or_else(|| protocol_error("only TeX makes pages"))
 }
 
 /// Looks up the functions of the engine.
@@ -199,6 +200,9 @@ pub(crate) fn flush(store: &mut Store<HostState>) -> Result<()> {
 
 /// Called by the engine between two commands, if there are `events` or some time has passed.
 pub(crate) fn safe_point(mut caller: Caller<'_, HostState>, events: i32) -> Result<()> {
+    if caller.data().pass.is_none() {
+        return biber::keep(&mut caller);
+    }
     let now = Instant::now();
     let functions = pass(caller.data_mut())?.functions()?;
     if pass(caller.data_mut())?.stack.is_none() {

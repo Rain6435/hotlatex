@@ -1,4 +1,4 @@
-/* Connects XeTeX, pdfTeX and BibTeX, compiled to WebAssembly, to a JavaScript host.
+/* Connects XeTeX, pdfTeX, BibTeX, MakeIndex and Biber, compiled to WebAssembly, to a JavaScript host.
  *
  * Files: every libc file operation ends up in one of the `hlx` imports below. The host decides
  * where a file comes from and may fetch it on first use.
@@ -13,6 +13,7 @@
 #include <emscripten/stack.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,6 +30,16 @@ IMPORT(stat) int host_stat(const char *path, int *size);
 IMPORT(fstat) int host_fstat(int fd);
 IMPORT(unlink) int host_unlink(const char *path);
 
+#ifdef HLX_PERL
+#include "perl_files.h"
+#else
+static int open_fd(const char *path, int write, int append) { return host_open(path, write, append); }
+static int real_fd(int fd) { return fd; }
+static int find_folder(const char *path) { return -1; }
+static int make_folder(const char *path) { return -EEXIST; }
+static int remove_folder(const char *path) { return -ENOENT; }
+#endif
+
 static void fill_stat(struct stat *st, int kind, int size) {
     memset(st, 0, sizeof *st);
     st->st_mode = kind == 2 ? S_IFDIR | 0755 : S_IFREG | 0644;
@@ -38,12 +49,12 @@ static void fill_stat(struct stat *st, int kind, int size) {
 }
 
 int __syscall_openat(int dirfd, const char *path, int flags, ...) {
-    return host_open(path, (flags & O_ACCMODE) != O_RDONLY, (flags & O_APPEND) != 0);
+    return open_fd(path, (flags & O_ACCMODE) != O_RDONLY, (flags & O_APPEND) != 0);
 }
 
 int __syscall_stat64(const char *path, struct stat *st) {
     int size = 0;
-    int kind = host_stat(path, &size);
+    int kind = *path == 0 ? 0 : find_folder(path) >= 0 ? 2 : host_stat(path, &size);
     if (kind == 0)
         return -ENOENT;
     fill_stat(st, kind, size);
@@ -57,7 +68,7 @@ int __syscall_newfstatat(int dirfd, const char *path, struct stat *st, int flags
 }
 
 int __syscall_fstat64(int fd, struct stat *st) {
-    int size = host_fstat(fd);
+    int size = host_fstat(real_fd(fd));
     if (size < 0)
         return -EBADF;
     fill_stat(st, 1, size);
@@ -66,7 +77,7 @@ int __syscall_fstat64(int fd, struct stat *st) {
 
 int __syscall_faccessat(int dirfd, const char *path, int mode, int flags) {
     int size;
-    return host_stat(path, &size) == 0 ? -ENOENT : 0;
+    return find_folder(path) < 0 && host_stat(path, &size) == 0 ? -ENOENT : 0;
 }
 
 int __syscall_getcwd(char *buf, size_t size) {
@@ -75,9 +86,25 @@ int __syscall_getcwd(char *buf, size_t size) {
 }
 
 int __syscall_ioctl(int fd, int op, ...) { return -ENOTTY; }
-int __syscall_fcntl64(int fd, int cmd, ...) { return 0; }
-int __syscall_mkdirat(int dirfd, const char *path, mode_t mode) { return -EEXIST; }
-int __syscall_unlinkat(int dirfd, const char *path, int flags) { return host_unlink(path); }
+int __syscall_fcntl64(int fd, int cmd, ...) {
+#ifdef HLX_PERL
+    if (cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC) {
+        va_list arguments;
+        va_start(arguments, cmd);
+        int from = va_arg(arguments, int);
+        va_end(arguments);
+        return real_fd(fd) < 0 ? -EBADF : new_fd(real_fd(fd), from);
+    }
+    if (cmd == F_GETFL)
+        return real_fd(fd) < 0 ? -EBADF : O_RDWR;
+#endif
+    return 0;
+}
+int __syscall_mkdirat(int dirfd, const char *path, mode_t mode) { return make_folder(path); }
+int __syscall_rmdir(const char *path) { return remove_folder(path); }
+int __syscall_unlinkat(int dirfd, const char *path, int flags) {
+    return flags & AT_REMOVEDIR ? remove_folder(path) : host_unlink(path);
+}
 int __syscall_renameat(int d1, const char *from, int d2, const char *to) { return -EPERM; }
 ssize_t __syscall_readlinkat(int d, const char *path, char *buf, size_t n) { return -EINVAL; }
 int __syscall_getdents64(int fd, void *dirp, size_t count) { return 0; }

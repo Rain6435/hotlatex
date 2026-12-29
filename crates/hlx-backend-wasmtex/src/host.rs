@@ -13,6 +13,7 @@ use wasmtime::{
     ValType,
 };
 
+use crate::biber::Loaded;
 use crate::bundle::{EntryKind, TexTree};
 use crate::checkpoint::{self, Pass};
 use crate::config::Limits;
@@ -206,6 +207,11 @@ impl Watchdog {
         self.spent = Duration::ZERO;
     }
 
+    /// Leaves only the limit for the whole run, for programs that do not report any progress.
+    pub(crate) fn expect_no_progress(&mut self) {
+        self.stall = Duration::MAX;
+    }
+
     pub(crate) fn progress(&mut self, now: Instant) {
         self.progress_at = now;
     }
@@ -259,6 +265,7 @@ pub(crate) struct HostState {
     pub(crate) environment: Vec<String>,
     /// Seconds since 1970.
     date: u64,
+    clock_reads: u64,
     pub(crate) limits: Limits,
     pub(crate) project: SharedProject,
     tree: Arc<TexTree>,
@@ -273,6 +280,8 @@ pub(crate) struct HostState {
     pub(crate) watchdog: Watchdog,
     /// Pages and checkpoints of XeTeX.
     pub(crate) pass: Option<Pass>,
+    /// What later runs of Biber start from.
+    pub(crate) loaded: Option<Loaded>,
 }
 
 impl HostState {
@@ -288,6 +297,7 @@ impl HostState {
             arguments,
             environment: vec!["TEXMFCNF=/texmf/web2c".to_owned()],
             date,
+            clock_reads: 0,
             project,
             tree,
             memory: None,
@@ -303,12 +313,23 @@ impl HostState {
             watchdog: Watchdog::new(&limits),
             limits,
             pass,
+            loaded: None,
         }
     }
 
     /// Called about every [`crate::runtime::TICK`] while the engine runs.
     pub(crate) fn tick(&mut self) -> Result<()> {
         self.watchdog.check().map_err(Into::into)
+    }
+
+    /// The time in nanoseconds, which is always the same for TeX. For other programs, it goes on by
+    /// a microsecond with every look, since Biber waits for that to get unique names.
+    fn time(&mut self) -> u64 {
+        if self.pass.is_none() {
+            self.clock_reads += 1;
+        }
+        let date = self.date.saturating_mul(1_000_000_000);
+        date.saturating_add(self.clock_reads * 1000)
     }
 
     /// Contents of a file that this run wrote.
@@ -518,7 +539,7 @@ pub(crate) fn is_source(path: &str) -> bool {
     path.ends_with(".tex") || path.ends_with(".ltx")
 }
 
-fn memory(caller: &mut Caller<'_, HostState>) -> Result<Memory> {
+pub(crate) fn memory(caller: &mut Caller<'_, HostState>) -> Result<Memory> {
     if let Some(memory) = caller.data().memory {
         return Ok(memory);
     }
@@ -869,7 +890,7 @@ pub(crate) fn linker(module: &Module) -> Result<Linker<HostState>> {
         WASI,
         "clock_time_get",
         |mut caller: Caller<'_, HostState>, _clock: i32, _precision: i64, out: i32| {
-            let time = caller.data().date.saturating_mul(1_000_000_000);
+            let time = caller.data_mut().time();
             write(&mut caller, out, &time.to_le_bytes())?;
             Ok(0i32)
         },
