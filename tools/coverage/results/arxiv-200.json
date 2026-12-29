@@ -1,0 +1,3805 @@
+{
+ "engine": "wasmtex",
+ "limits": {
+  "text": 0.95,
+  "place": 0.95,
+  "graphics": 0.002,
+  "dpi": 50,
+  "reach": 3,
+  "pixel_difference": 64
+ },
+ "summary": {
+  "documents": 200,
+  "with_reference": 141,
+  "pass": 88,
+  "error": 21,
+  "position": 2,
+  "graphics": 30
+ },
+ "by_year": {
+  "1995-1999": {
+   "documents": 35,
+   "with_reference": 22,
+   "pass": 11,
+   "error": 6,
+   "graphics": 5
+  },
+  "2000-2004": {
+   "documents": 35,
+   "with_reference": 19,
+   "pass": 9,
+   "error": 3,
+   "graphics": 7
+  },
+  "2005-2009": {
+   "documents": 33,
+   "with_reference": 22,
+   "pass": 9,
+   "error": 6,
+   "graphics": 7
+  },
+  "2010-2014": {
+   "documents": 30,
+   "with_reference": 21,
+   "pass": 11,
+   "error": 4,
+   "position": 1,
+   "graphics": 5
+  },
+  "2015-2019": {
+   "documents": 30,
+   "with_reference": 24,
+   "pass": 19,
+   "position": 1,
+   "graphics": 4
+  },
+  "2020-2024": {
+   "documents": 30,
+   "with_reference": 26,
+   "pass": 22,
+   "error": 2,
+   "graphics": 2
+  },
+  "2025-2029": {
+   "documents": 7,
+   "with_reference": 7,
+   "pass": 7
+  }
+ },
+ "by_category": {
+  "astro-ph": {
+   "documents": 16,
+   "with_reference": 8,
+   "pass": 4,
+   "error": 1,
+   "position": 1,
+   "graphics": 2
+  },
+  "cond-mat": {
+   "documents": 23,
+   "with_reference": 14,
+   "pass": 5,
+   "error": 6,
+   "graphics": 3
+  },
+  "cs": {
+   "documents": 16,
+   "with_reference": 11,
+   "pass": 9,
+   "error": 1,
+   "graphics": 1
+  },
+  "econ": {
+   "documents": 1,
+   "with_reference": 0,
+   "pass": 0
+  },
+  "eess": {
+   "documents": 3,
+   "with_reference": 3,
+   "pass": 2,
+   "graphics": 1
+  },
+  "gr-qc": {
+   "documents": 6,
+   "with_reference": 3,
+   "pass": 2,
+   "graphics": 1
+  },
+  "hep-ex": {
+   "documents": 5,
+   "with_reference": 3,
+   "pass": 0,
+   "error": 1,
+   "graphics": 2
+  },
+  "hep-lat": {
+   "documents": 3,
+   "with_reference": 1,
+   "pass": 0,
+   "error": 1
+  },
+  "hep-ph": {
+   "documents": 15,
+   "with_reference": 12,
+   "pass": 7,
+   "error": 1,
+   "graphics": 4
+  },
+  "hep-th": {
+   "documents": 12,
+   "with_reference": 12,
+   "pass": 10,
+   "graphics": 2
+  },
+  "math": {
+   "documents": 39,
+   "with_reference": 34,
+   "pass": 25,
+   "error": 8,
+   "position": 1
+  },
+  "math-ph": {
+   "documents": 5,
+   "with_reference": 3,
+   "pass": 3
+  },
+  "nlin": {
+   "documents": 13,
+   "with_reference": 10,
+   "pass": 8,
+   "error": 1,
+   "graphics": 1
+  },
+  "nucl-ex": {
+   "documents": 4,
+   "with_reference": 2,
+   "pass": 0,
+   "graphics": 2
+  },
+  "nucl-th": {
+   "documents": 7,
+   "with_reference": 4,
+   "pass": 2,
+   "graphics": 2
+  },
+  "physics": {
+   "documents": 12,
+   "with_reference": 8,
+   "pass": 2,
+   "error": 1,
+   "graphics": 5
+  },
+  "q-bio": {
+   "documents": 3,
+   "with_reference": 2,
+   "pass": 2
+  },
+  "quant-ph": {
+   "documents": 13,
+   "with_reference": 8,
+   "pass": 4,
+   "graphics": 4
+  },
+  "stat": {
+   "documents": 4,
+   "with_reference": 3,
+   "pass": 3
+  }
+ },
+ "documents": [
+  {
+   "id": "0704.1239v4",
+   "category": "hep-th",
+   "year": 2007,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    19,
+    19
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "0704.1625v3",
+   "category": "math.PR",
+   "year": 2007,
+   "reference": "dvips",
+   "result": "error",
+   "message": "error: LaTeX Error: File `figures/standard_block' not found."
+  },
+  {
+   "id": "0706.1771v1",
+   "category": "math.CT",
+   "year": 2007,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    19,
+    19
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "0707.1109v2",
+   "category": "math.GT",
+   "year": 2007,
+   "reference": "pdflatex",
+   "result": "error",
+   "message": "error: backend error: backend failure: LaTeX produced no pages: LaTeX Error: File `cp1251.def' not found."
+  },
+  {
+   "id": "0708.1515v1",
+   "category": "astro-ph",
+   "year": 2007,
+   "result": "no reference",
+   "reason": "pdflatex: LaTeX Error: File `aastex.cls' not found.; dvips: LaTeX Error: File `aastex.cls' not found."
+  },
+  {
+   "id": "0710.0865v1",
+   "category": "cs.IT",
+   "year": 2007,
+   "result": "no reference",
+   "reason": "dvips: Undefined control sequence. \\@author ->\\authorblockN; pdflatex: Undefined control sequence. \\@author ->\\authorblockN"
+  },
+  {
+   "id": "0710.4790v1",
+   "category": "math-ph",
+   "year": 2007,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    9,
+    9
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "0802.1801v2",
+   "category": "cond-mat.mtrl-sci",
+   "year": 2008,
+   "result": "no reference",
+   "reason": "dvips: LaTeX Error: Invalid UTF-8 byte \"92.; pdflatex: LaTeX Error: Invalid UTF-8 byte \"92."
+  },
+  {
+   "id": "0804.0165v1",
+   "category": "physics.soc-ph",
+   "year": 2008,
+   "reference": "dvips",
+   "result": "error",
+   "message": "error: LaTeX Error: Unknown graphics extension: .ps."
+  },
+  {
+   "id": "0805.3343v3",
+   "category": "cond-mat.supr-con",
+   "year": 2008,
+   "result": "no reference",
+   "reason": "dvips: LaTeX Error: Unknown float option `c'.; pdflatex: LaTeX Error: Unknown float option `c'."
+  },
+  {
+   "id": "0809.0169v1",
+   "category": "nucl-th",
+   "year": 2008,
+   "reference": "dvips",
+   "result": "graphics",
+   "pages": [
+    11,
+    11
+   ],
+   "text": 0.993,
+   "place": 0.993,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 5,
+   "graphics": 0.0316,
+   "reported": []
+  },
+  {
+   "id": "0810.4160v1",
+   "category": "hep-th",
+   "year": 2008,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    34,
+    34
+   ],
+   "text": 0.999,
+   "place": 0.999,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "0812.0080v3",
+   "category": "math.RA",
+   "year": 2008,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    24,
+    24
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "0903.2161v1",
+   "category": "hep-ph",
+   "year": 2009,
+   "reference": "dvips",
+   "result": "error",
+   "message": "error: LaTeX Error: Unknown graphics extension: .ps."
+  },
+  {
+   "id": "0904.1346v3",
+   "category": "math.AP",
+   "year": 2009,
+   "reference": "dvips",
+   "result": "error",
+   "message": "error: Package hyperref Error: Wrong DVI mode driver option `ps2pdf',"
+  },
+  {
+   "id": "0907.0169v1",
+   "category": "physics.ins-det",
+   "year": 2009,
+   "result": "no reference",
+   "reason": "pdflatex: LaTeX Error: Invalid UTF-8 byte \"AD.; dvips: LaTeX Error: Invalid UTF-8 byte \"AD."
+  },
+  {
+   "id": "0907.5553v1",
+   "category": "math.CO",
+   "year": 2009,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    15,
+    15
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "0912.0686v1",
+   "category": "astro-ph.HE",
+   "year": 2009,
+   "result": "no reference",
+   "reason": "dvips: Package natbib Error: Bibliography not compatible with author-year citations.; pdflatex: Package natbib Error: Bibliography not compatible with author-year citations."
+  },
+  {
+   "id": "0912.3559v3",
+   "category": "cond-mat.quant-gas",
+   "year": 2009,
+   "result": "no reference",
+   "reason": "pdflatex: LaTeX Error: Invalid UTF-8 byte \"93.; dvips: LaTeX Error: Invalid UTF-8 byte \"93."
+  },
+  {
+   "id": "1003.4334v1",
+   "category": "math.MG",
+   "year": 2010,
+   "reference": "dvips",
+   "result": "error",
+   "message": "error: Package hyperref Error: Wrong DVI mode driver option `dvipdfm',"
+  },
+  {
+   "id": "1003.5559v3",
+   "category": "cond-mat.supr-con",
+   "year": 2010,
+   "result": "no reference",
+   "reason": "dvips: LaTeX Error: Invalid UTF-8 byte sequence (\u00e4fl).; pdflatex: LaTeX Error: Invalid UTF-8 byte sequence (\u00e4fl)."
+  },
+  {
+   "id": "1004.0632v1",
+   "category": "hep-th",
+   "year": 2010,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    52,
+    52
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 3,
+   "graphics": 0.0
+  },
+  {
+   "id": "1005.3643v1",
+   "category": "astro-ph.SR",
+   "year": 2010,
+   "result": "no reference",
+   "reason": "dvips: Class scrartcl Error: undefined old font command `\\sf'.; pdflatex: Class scrartcl Error: undefined old font command `\\sf'."
+  },
+  {
+   "id": "1008.1754v1",
+   "category": "math.PR",
+   "year": 2010,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    57,
+    57
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "1008.2057v2",
+   "category": "astro-ph.GA",
+   "year": 2010,
+   "reference": "dvips",
+   "result": "graphics",
+   "pages": [
+    51,
+    51
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 49,
+   "graphics": 0.0267,
+   "reported": []
+  },
+  {
+   "id": "1102.0060v1",
+   "category": "nucl-ex",
+   "year": 2011,
+   "result": "no reference",
+   "reason": "dvips: LaTeX Error: File `aipproc.cls' not found.; pdflatex: LaTeX Error: File `aipproc.cls' not found."
+  },
+  {
+   "id": "1103.1930v2",
+   "category": "cond-mat.mtrl-sci",
+   "year": 2011,
+   "reference": "dvips",
+   "result": "graphics",
+   "pages": [
+    11,
+    11
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 8,
+   "graphics": 0.0639,
+   "reported": []
+  },
+  {
+   "id": "1105.2964v1",
+   "category": "cond-mat.str-el",
+   "year": 2011,
+   "reference": "dvips",
+   "result": "error",
+   "message": "error: backend error: backend failure: LaTeX produced no pages: LaTeX Error: File `pstricks.sty' not found."
+  },
+  {
+   "id": "1107.1949v2",
+   "category": "physics.flu-dyn",
+   "year": 2011,
+   "reference": "dvips",
+   "result": "graphics",
+   "pages": [
+    17,
+    17
+   ],
+   "text": 0.991,
+   "place": 0.991,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 12,
+   "graphics": 0.0517,
+   "reported": []
+  },
+  {
+   "id": "1107.4556v2",
+   "category": "gr-qc",
+   "year": 2011,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    32,
+    32
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     18,
+     333
+    ],
+    [
+     18,
+     333
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "1111.5919v2",
+   "category": "hep-ex",
+   "year": 2011,
+   "reference": "dvips",
+   "result": "error",
+   "message": "error: Undefined control sequence."
+  },
+  {
+   "id": "1201.0315v2",
+   "category": "hep-ph",
+   "year": 2012,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    26,
+    26
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     3,
+     115
+    ],
+    [
+     3,
+     115
+    ]
+   ],
+   "worst_page": 6,
+   "graphics": 0.0
+  },
+  {
+   "id": "1201.1514v1",
+   "category": "cond-mat.mes-hall",
+   "year": 2012,
+   "reference": "dvips",
+   "result": "error",
+   "message": "error: Package pdftex.def Error: File `Stackmagnetization1-eps-converted-to.pdf' not found: using draft setting."
+  },
+  {
+   "id": "1207.0452v1",
+   "category": "quant-ph",
+   "year": 2012,
+   "result": "no reference",
+   "reason": "dvips: LaTeX Error: File `iopart.cls' not found.; pdflatex: LaTeX Error: File `iopart.cls' not found."
+  },
+  {
+   "id": "1207.4231v1",
+   "category": "cond-mat.quant-gas",
+   "year": 2012,
+   "result": "no reference",
+   "reason": "pdflatex: LaTeX Error: Invalid UTF-8 byte \"F6.; dvips: LaTeX Error: Invalid UTF-8 byte \"F6."
+  },
+  {
+   "id": "1207.5650v1",
+   "category": "math.CA",
+   "year": 2012,
+   "result": "no reference",
+   "reason": "pdflatex: LaTeX Error: File `tcilatex.tex' not found.; dvips: LaTeX Error: File `tcilatex.tex' not found."
+  },
+  {
+   "id": "1210.5265v1",
+   "category": "nlin.SI",
+   "year": 2012,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    17,
+    17
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "1304.4556v2",
+   "category": "math.DS",
+   "year": 2013,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    37,
+    37
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 25,
+   "graphics": 0.0
+  },
+  {
+   "id": "1306.0085v1",
+   "category": "astro-ph.GA",
+   "year": 2013,
+   "reference": "dvips",
+   "result": "graphics",
+   "pages": [
+    21,
+    21
+   ],
+   "text": 0.986,
+   "place": 0.986,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 3,
+   "graphics": 0.0949,
+   "reported": []
+  },
+  {
+   "id": "1306.0160v2",
+   "category": "stat.ML",
+   "year": 2013,
+   "result": "no reference",
+   "reason": "pdflatex: LaTeX Error: Unicode character \u00df\u009e (U+07DE) not set up for use with LaTeX.; dvips: LaTeX Error: Cannot determine size of graphic in figures/samplecomplexity_Alt Min_PL_PC_randomindependent.png (no BoundingBox)."
+  },
+  {
+   "id": "1306.0216v2",
+   "category": "math.PR",
+   "year": 2013,
+   "result": "no reference",
+   "reason": "dvips: LaTeX Error: Invalid UTF-8 byte sequence (\u00d0-).; pdflatex: LaTeX Error: File `sine1' not found."
+  },
+  {
+   "id": "1306.0319v2",
+   "category": "math.AP",
+   "year": 2013,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    25,
+    25
+   ],
+   "text": 0.997,
+   "place": 0.998,
+   "links": [
+    [
+     0,
+     269
+    ],
+    [
+     0,
+     269
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "1306.0432v3",
+   "category": "math.AG",
+   "year": 2013,
+   "reference": "dvips",
+   "result": "pass",
+   "pages": [
+    35,
+    35
+   ],
+   "text": 0.987,
+   "place": 0.987,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 2,
+   "graphics": 0.0002
+  },
+  {
+   "id": "1401.5402v2",
+   "category": "quant-ph",
+   "year": 2014,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    11,
+    11
+   ],
+   "text": 0.999,
+   "place": 0.999,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 7,
+   "graphics": 0.0
+  },
+  {
+   "id": "1403.1190v1",
+   "category": "cond-mat.supr-con",
+   "year": 2014,
+   "reference": "dvips",
+   "result": "graphics",
+   "pages": [
+    5,
+    5
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 4,
+   "graphics": 0.0353,
+   "reported": []
+  },
+  {
+   "id": "1405.0492v1",
+   "category": "astro-ph.GA",
+   "year": 2014,
+   "reference": "dvips",
+   "result": "position",
+   "pages": [
+    18,
+    18
+   ],
+   "text": 0.993,
+   "place": 0.161,
+   "links": [
+    [
+     0,
+     437
+    ],
+    [
+     0,
+     418
+    ]
+   ],
+   "worst_page": 5,
+   "graphics": 0.1132,
+   "reported": []
+  },
+  {
+   "id": "1407.7834v3",
+   "category": "math.GR",
+   "year": 2014,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    13,
+    13
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     43,
+     81
+    ],
+    [
+     43,
+     81
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "1410.3456v3",
+   "category": "q-bio.PE",
+   "year": 2014,
+   "result": "no reference",
+   "reason": "pdflatex: LaTeX Error: Invalid UTF-8 byte sequence (\u00d04).; dvips: Package hyperref Error: Wrong driver option `pdftex', (hyperref) because pdfTeX in PDF mode is not detected."
+  },
+  {
+   "id": "1410.7728v2",
+   "category": "hep-ph",
+   "year": 2014,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    18,
+    18
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     77,
+     134
+    ],
+    [
+     77,
+     134
+    ]
+   ],
+   "worst_page": 5,
+   "graphics": 0.0
+  },
+  {
+   "id": "1501.03531v2",
+   "category": "cond-mat.supr-con",
+   "year": 2015,
+   "result": "no reference",
+   "reason": "dvips: LaTeX Error: Invalid UTF-8 byte \"A0.; pdflatex: Undefined control sequence. \\Ginclude@eps ...@hidestart \\fi \\pfg@Ginclude@eps"
+  },
+  {
+   "id": "1503.02421v2",
+   "category": "physics.comp-ph",
+   "year": 2015,
+   "reference": "dvips",
+   "result": "graphics",
+   "pages": [
+    9,
+    9
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 7,
+   "graphics": 0.009,
+   "reported": []
+  },
+  {
+   "id": "1504.01553v2",
+   "category": "nlin.PS",
+   "year": 2015,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    30,
+    30
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "1507.04320v2",
+   "category": "math.GT",
+   "year": 2015,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    39,
+    39
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "1508.06255v2",
+   "category": "math.AG",
+   "year": 2015,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    24,
+    24
+   ],
+   "text": 0.999,
+   "place": 1.0,
+   "links": [
+    [
+     4,
+     140
+    ],
+    [
+     4,
+     140
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "1511.09415v1",
+   "category": "hep-ph",
+   "year": 2015,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    34,
+    34
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     211
+    ],
+    [
+     0,
+     211
+    ]
+   ],
+   "worst_page": 28,
+   "graphics": 0.0
+  },
+  {
+   "id": "1606.00189v1",
+   "category": "cs.CL",
+   "year": 2016,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    7,
+    7
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 5,
+   "graphics": 0.0
+  },
+  {
+   "id": "1607.04518v1",
+   "category": "physics.soc-ph",
+   "year": 2016,
+   "result": "no reference",
+   "reason": "pdflatex: LaTeX Error: File `svmult.cls' not found.; dvips: LaTeX Error: File `svmult.cls' not found."
+  },
+  {
+   "id": "1608.07455v2",
+   "category": "math.OC",
+   "year": 2016,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    6,
+    6
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "1609.08285v1",
+   "category": "physics.med-ph",
+   "year": 2016,
+   "reference": "dvips",
+   "result": "graphics",
+   "pages": [
+    16,
+    16
+   ],
+   "text": 0.972,
+   "place": 0.972,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 4,
+   "graphics": 0.022,
+   "reported": []
+  },
+  {
+   "id": "1610.09782v2",
+   "category": "cs.IT",
+   "year": 2016,
+   "result": "no reference",
+   "reason": "dvips: LaTeX Error: File `slashbox.sty' not found.; pdflatex: LaTeX Error: File `slashbox.sty' not found."
+  },
+  {
+   "id": "1612.04212v1",
+   "category": "cond-mat.stat-mech",
+   "year": 2016,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    5,
+    5
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "1706.01710v1",
+   "category": "q-bio.PE",
+   "year": 2017,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    30,
+    30
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "1708.07905v2",
+   "category": "math.RT",
+   "year": 2017,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    17,
+    17
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     18,
+     134
+    ],
+    [
+     18,
+     134
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "1708.09154v1",
+   "category": "math.NA",
+   "year": 2017,
+   "reference": "dvips",
+   "result": "position",
+   "pages": [
+    38,
+    38
+   ],
+   "text": 0.974,
+   "place": 0.921,
+   "links": [
+    [
+     0,
+     373
+    ],
+    [
+     0,
+     367
+    ]
+   ],
+   "worst_page": 20,
+   "graphics": 0.0316,
+   "reported": []
+  },
+  {
+   "id": "1710.08869v1",
+   "category": "hep-ph",
+   "year": 2017,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    10,
+    10
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 4,
+   "graphics": 0.0
+  },
+  {
+   "id": "1712.03205v1",
+   "category": "math-ph",
+   "year": 2017,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    49,
+    49
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "1712.03612v3",
+   "category": "hep-ex",
+   "year": 2017,
+   "reference": "dvips",
+   "result": "graphics",
+   "pages": [
+    8,
+    8
+   ],
+   "text": 0.986,
+   "place": 0.982,
+   "links": [
+    [
+     0,
+     54
+    ],
+    [
+     0,
+     54
+    ]
+   ],
+   "worst_page": 4,
+   "graphics": 0.0363,
+   "reported": []
+  },
+  {
+   "id": "1803.04320v1",
+   "category": "physics.atm-clus",
+   "year": 2018,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    7,
+    7
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 3,
+   "graphics": 0.0
+  },
+  {
+   "id": "1806.00265v1",
+   "category": "stat.ML",
+   "year": 2018,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    8,
+    8
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 5,
+   "graphics": 0.0
+  },
+  {
+   "id": "1806.00674v1",
+   "category": "cs.CL",
+   "year": 2018,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    14,
+    14
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 9,
+   "graphics": 0.0
+  },
+  {
+   "id": "1807.09659v1",
+   "category": "cs.LG",
+   "year": 2018,
+   "result": "no reference",
+   "reason": "pdflatex: Argument of \\MT@gobble@to@nil has an extra }. <inserted text>; dvips: LaTeX Error: Cannot determine size of graphic in cbmm.png (no BoundingBox)."
+  },
+  {
+   "id": "1811.09333v1",
+   "category": "nucl-ex",
+   "year": 2018,
+   "reference": "dvips",
+   "result": "graphics",
+   "pages": [
+    6,
+    6
+   ],
+   "text": 0.996,
+   "place": 0.996,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 5,
+   "graphics": 0.0258,
+   "reported": []
+  },
+  {
+   "id": "1812.00282v1",
+   "category": "cs.NI",
+   "year": 2018,
+   "result": "no reference",
+   "reason": "pdflatex: LaTeX Error: File `picins.sty' not found.; dvips: LaTeX Error: File `picins.sty' not found."
+  },
+  {
+   "id": "1906.00198v1",
+   "category": "econ.EM",
+   "year": 2019,
+   "result": "no reference",
+   "reason": "pdflatex: Undefined control sequence. \\hyper@linkurl ...tionraw >>}\\relax \\Hy@colorlink; dvips: LaTeX Error: File `jsslogo' not found."
+  },
+  {
+   "id": "1906.00274v1",
+   "category": "cs.CL",
+   "year": 2019,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    10,
+    10
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     3,
+     139
+    ],
+    [
+     3,
+     139
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "1906.00292v4",
+   "category": "quant-ph",
+   "year": 2019,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    16,
+    16
+   ],
+   "text": 0.999,
+   "place": 0.999,
+   "links": [
+    [
+     0,
+     77
+    ],
+    [
+     0,
+     77
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "1906.00487v1",
+   "category": "cond-mat.mtrl-sci",
+   "year": 2019,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    8,
+    8
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "1906.01441v2",
+   "category": "hep-th",
+   "year": 2019,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    17,
+    17
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     58,
+     273
+    ],
+    [
+     58,
+     273
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "1909.03931v1",
+   "category": "nucl-th",
+   "year": 2019,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    26,
+    26
+   ],
+   "text": 0.998,
+   "place": 0.999,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 4,
+   "graphics": 0.0
+  },
+  {
+   "id": "2001.10619v1",
+   "category": "eess.IV",
+   "year": 2020,
+   "reference": "pdflatex",
+   "result": "graphics",
+   "pages": [
+    37,
+    37
+   ],
+   "text": 1.0,
+   "place": 0.978,
+   "links": [
+    [
+     129,
+     326
+    ],
+    [
+     129,
+     326
+    ]
+   ],
+   "worst_page": 27,
+   "graphics": 0.1169,
+   "reported": []
+  },
+  {
+   "id": "2002.04748v2",
+   "category": "astro-ph.SR",
+   "year": 2020,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    53,
+    53
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     5,
+     793
+    ],
+    [
+     5,
+     793
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "2007.14306v1",
+   "category": "eess.SY",
+   "year": 2020,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    13,
+    13
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "2009.00625v1",
+   "category": "astro-ph.GA",
+   "year": 2020,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    24,
+    24
+   ],
+   "text": 0.999,
+   "place": 0.998,
+   "links": [
+    [
+     6,
+     330
+    ],
+    [
+     6,
+     330
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0012
+  },
+  {
+   "id": "2009.05842v1",
+   "category": "math.DG",
+   "year": 2020,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    16,
+    16
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     84
+    ],
+    [
+     0,
+     84
+    ]
+   ],
+   "worst_page": 11,
+   "graphics": 0.0
+  },
+  {
+   "id": "2011.11190v1",
+   "category": "cs.CV",
+   "year": 2020,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    8,
+    8
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "2101.04664v2",
+   "category": "hep-ph",
+   "year": 2021,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    35,
+    35
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     113,
+     164
+    ],
+    [
+     113,
+     164
+    ]
+   ],
+   "worst_page": 13,
+   "graphics": 0.0
+  },
+  {
+   "id": "2102.10479v3",
+   "category": "gr-qc",
+   "year": 2021,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    14,
+    14
+   ],
+   "text": 0.999,
+   "place": 1.0,
+   "links": [
+    [
+     1,
+     74
+    ],
+    [
+     1,
+     74
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "2105.04377v2",
+   "category": "math.MG",
+   "year": 2021,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    15,
+    15
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "2106.09490v1",
+   "category": "physics.app-ph",
+   "year": 2021,
+   "result": "no reference",
+   "reason": "pdflatex: Extra \\endgroup. \\document ->\\endgroup; dvips: Extra \\endgroup. \\document ->\\endgroup"
+  },
+  {
+   "id": "2109.10907v2",
+   "category": "hep-th",
+   "year": 2021,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    101,
+    101
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     66,
+     411
+    ],
+    [
+     66,
+     411
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "2109.12661v4",
+   "category": "math.OC",
+   "year": 2021,
+   "result": "no reference",
+   "reason": "pdflatex: LaTeX Error: File `slashbox.sty' not found.; dvips: LaTeX Error: File `slashbox.sty' not found."
+  },
+  {
+   "id": "2206.12305v2",
+   "category": "quant-ph",
+   "year": 2022,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    11,
+    11
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 4,
+   "graphics": 0.0
+  },
+  {
+   "id": "2207.12118v1",
+   "category": "cond-mat.mtrl-sci",
+   "year": 2022,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    18,
+    18
+   ],
+   "text": 0.999,
+   "place": 0.999,
+   "links": [
+    [
+     10,
+     77
+    ],
+    [
+     10,
+     77
+    ]
+   ],
+   "worst_page": 8,
+   "graphics": 0.0
+  },
+  {
+   "id": "2209.14266v1",
+   "category": "cond-mat.supr-con",
+   "year": 2022,
+   "reference": "pdflatex",
+   "result": "error",
+   "message": "error: Font U/rcjhbltx/m/n/24.29997=rcjhbltx at 24.29997pt not loadable: Metric (TFM) file not found."
+  },
+  {
+   "id": "2210.12126v3",
+   "category": "cs.RO",
+   "year": 2022,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    11,
+    11
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     16,
+     88
+    ],
+    [
+     16,
+     88
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "2211.06665v6",
+   "category": "cs.LG",
+   "year": 2022,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    22,
+    22
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     2,
+     539
+    ],
+    [
+     2,
+     539
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "2212.14544v1",
+   "category": "math.PR",
+   "year": 2022,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    40,
+    40
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     305
+    ],
+    [
+     0,
+     305
+    ]
+   ],
+   "worst_page": 18,
+   "graphics": 0.0
+  },
+  {
+   "id": "2303.05470v3",
+   "category": "cs.CV",
+   "year": 2023,
+   "reference": "pdflatex",
+   "result": "error",
+   "message": "error: pdfTeX error: /texmf/bin/pdftex (file bbm10): Font bbm10 at 600 not found"
+  },
+  {
+   "id": "2303.16717v1",
+   "category": "astro-ph.EP",
+   "year": 2023,
+   "result": "no reference",
+   "reason": "pdflatex: LaTeX hooks Error: Sorting rule for 'begindocument' hook applied too late. (hooks) Try setting this rule earlier.; dvips: LaTeX hooks Error: Sorting rule for 'begindocument' hook applied too late. (hooks) Try setting this rule earlier."
+  },
+  {
+   "id": "2304.10047v2",
+   "category": "quant-ph",
+   "year": 2023,
+   "reference": "dvips",
+   "result": "graphics",
+   "pages": [
+    17,
+    17
+   ],
+   "text": 0.982,
+   "place": 0.982,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 11,
+   "graphics": 0.0464,
+   "reported": []
+  },
+  {
+   "id": "2307.12788v1",
+   "category": "cs.SI",
+   "year": 2023,
+   "result": "no reference",
+   "reason": "pdflatex: Package hyperxmp Error: hyperref must be loaded before hyperxmp.; dvips: Package hyperxmp Error: hyperref must be loaded before hyperxmp."
+  },
+  {
+   "id": "2312.14894v2",
+   "category": "hep-ph",
+   "year": 2023,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    41,
+    41
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     163,
+     230
+    ],
+    [
+     163,
+     230
+    ]
+   ],
+   "worst_page": 11,
+   "graphics": 0.0
+  },
+  {
+   "id": "2312.17740v3",
+   "category": "hep-th",
+   "year": 2023,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    34,
+    34
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     76,
+     222
+    ],
+    [
+     76,
+     222
+    ]
+   ],
+   "worst_page": 28,
+   "graphics": 0.0
+  },
+  {
+   "id": "2401.11279v2",
+   "category": "math.AP",
+   "year": 2024,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    18,
+    18
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     35,
+     153
+    ],
+    [
+     35,
+     153
+    ]
+   ],
+   "worst_page": 2,
+   "graphics": 0.0
+  },
+  {
+   "id": "2401.13562v3",
+   "category": "physics.optics",
+   "year": 2024,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    14,
+    14
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     61,
+     132
+    ],
+    [
+     61,
+     132
+    ]
+   ],
+   "worst_page": 3,
+   "graphics": 0.0
+  },
+  {
+   "id": "2404.07380v3",
+   "category": "math.CO",
+   "year": 2024,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    27,
+    27
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     10,
+     212
+    ],
+    [
+     10,
+     212
+    ]
+   ],
+   "worst_page": 26,
+   "graphics": 0.0001
+  },
+  {
+   "id": "2406.07541v1",
+   "category": "cs.LG",
+   "year": 2024,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    12,
+    12
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 2,
+   "graphics": 0.0
+  },
+  {
+   "id": "2406.08005v1",
+   "category": "cs.RO",
+   "year": 2024,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    9,
+    9
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     62
+    ],
+    [
+     0,
+     62
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "2411.01415v1",
+   "category": "stat.CO",
+   "year": 2024,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    13,
+    13
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "2506.00769v2",
+   "category": "cond-mat.mtrl-sci",
+   "year": 2025,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    10,
+    10
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     102,
+     119
+    ],
+    [
+     102,
+     119
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "2506.00906v1",
+   "category": "q-bio.PE",
+   "year": 2025,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    32,
+    32
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     1,
+     214
+    ],
+    [
+     1,
+     214
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "2506.01016v3",
+   "category": "stat.ML",
+   "year": 2025,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    19,
+    19
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     46,
+     224
+    ],
+    [
+     46,
+     224
+    ]
+   ],
+   "worst_page": 17,
+   "graphics": 0.0
+  },
+  {
+   "id": "2506.01154v1",
+   "category": "eess.SP",
+   "year": 2025,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    5,
+    5
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     3,
+     58
+    ],
+    [
+     3,
+     58
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "2506.01282v3",
+   "category": "astro-ph.GA",
+   "year": 2025,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    33,
+    33
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     26,
+     579
+    ],
+    [
+     26,
+     579
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "2506.01359v2",
+   "category": "math.PR",
+   "year": 2025,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    41,
+    41
+   ],
+   "text": 0.999,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     631
+    ],
+    [
+     0,
+     631
+    ]
+   ],
+   "worst_page": 10,
+   "graphics": 0.0
+  },
+  {
+   "id": "2506.02360v1",
+   "category": "math.AG",
+   "year": 2025,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    12,
+    12
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     33,
+     229
+    ],
+    [
+     33,
+     229
+    ]
+   ],
+   "worst_page": 11,
+   "graphics": 0.0
+  },
+  {
+   "id": "alg-geom/9510011v1",
+   "category": "math.AG",
+   "year": 1995,
+   "result": "no reference",
+   "reason": "pdflatex: LaTeX Error: Command \\negmedspace already defined. Or name \\end... illegal, see p.192 of the manual.; dvips: LaTeX Error: Command \\negmedspace already defined. Or name \\end... illegal, see p.192 of the manual."
+  },
+  {
+   "id": "alg-geom/9608016v3",
+   "category": "math.AG",
+   "year": 1996,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    28,
+    28
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "astro-ph/0003335v1",
+   "category": "astro-ph",
+   "year": 2000,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    4,
+    4
+   ],
+   "text": 0.999,
+   "place": 0.998,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "astro-ph/0108484v1",
+   "category": "astro-ph",
+   "year": 2001,
+   "result": "no reference",
+   "reason": "dvips: LaTeX Error: File `psfig.sty' not found.; pdflatex: LaTeX Error: File `psfig.sty' not found."
+  },
+  {
+   "id": "astro-ph/0208396v1",
+   "category": "astro-ph",
+   "year": 2002,
+   "result": "no reference",
+   "reason": "dvips: Package natbib Error: Bibliography not compatible with author-year citations.; pdflatex: Package natbib Error: Bibliography not compatible with author-year citations."
+  },
+  {
+   "id": "astro-ph/0303642v1",
+   "category": "astro-ph",
+   "year": 2003,
+   "result": "no reference",
+   "reason": "dvips: LaTeX Error: File `aastex.cls' not found.; pdflatex: LaTeX Error: File `aastex.cls' not found."
+  },
+  {
+   "id": "astro-ph/9505128v1",
+   "category": "astro-ph",
+   "year": 1995,
+   "reference": "pdftex",
+   "result": "error",
+   "message": "error: Undefined control sequence."
+  },
+  {
+   "id": "astro-ph/9910413v1",
+   "category": "astro-ph",
+   "year": 1999,
+   "result": "no reference",
+   "reason": "dvips: LaTeX Error: File `emulateapj.sty' not found.; pdflatex: LaTeX Error: File `emulateapj.sty' not found."
+  },
+  {
+   "id": "chao-dyn/9712001v1",
+   "category": "nlin.CD",
+   "year": 1997,
+   "result": "no reference",
+   "reason": "dvips: LaTeX Error: File `revtex.cls' not found.; pdflatex: LaTeX Error: File `revtex.cls' not found."
+  },
+  {
+   "id": "chao-dyn/9803012v2",
+   "category": "nlin.CD",
+   "year": 1998,
+   "reference": "dvips",
+   "result": "graphics",
+   "pages": [
+    15,
+    15
+   ],
+   "text": 0.999,
+   "place": 0.999,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 9,
+   "graphics": 0.0642,
+   "reported": []
+  },
+  {
+   "id": "cmp-lg/9606030v1",
+   "category": "cs.CL",
+   "year": 1996,
+   "reference": "dvips",
+   "result": "graphics",
+   "pages": [
+    9,
+    9
+   ],
+   "text": 0.979,
+   "place": 0.979,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 6,
+   "graphics": 0.0211,
+   "reported": []
+  },
+  {
+   "id": "cond-mat/0006480v1",
+   "category": "cond-mat",
+   "year": 2000,
+   "result": "no reference",
+   "reason": "dvips: LaTeX Error: File `revtex.cls' not found.; pdflatex: LaTeX Error: File `revtex.cls' not found."
+  },
+  {
+   "id": "cond-mat/0104085v1",
+   "category": "cond-mat.supr-con",
+   "year": 2001,
+   "result": "no reference",
+   "reason": "dvips: LaTeX Error: File `revtex.cls' not found.; pdflatex: LaTeX Error: File `revtex.cls' not found."
+  },
+  {
+   "id": "cond-mat/0205202v1",
+   "category": "cond-mat.mtrl-sci",
+   "year": 2002,
+   "reference": "dvips",
+   "result": "error",
+   "message": "error: LaTeX Error: Unknown graphics extension: .ps."
+  },
+  {
+   "id": "cond-mat/0404646v1",
+   "category": "cond-mat.supr-con",
+   "year": 2004,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    4,
+    4
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     1,
+     25
+    ],
+    [
+     1,
+     25
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "cond-mat/0407655v2",
+   "category": "cond-mat.mes-hall",
+   "year": 2004,
+   "reference": "dvips",
+   "result": "error",
+   "message": "error: LaTeX Error: File `ep2' not found."
+  },
+  {
+   "id": "cond-mat/0501369v1",
+   "category": "cond-mat.mtrl-sci",
+   "year": 2005,
+   "reference": "dvips",
+   "result": "error",
+   "message": "error: LaTeX Error: File `fig1' not found."
+  },
+  {
+   "id": "cond-mat/0606033v1",
+   "category": "cond-mat.mtrl-sci",
+   "year": 2006,
+   "result": "no reference",
+   "reason": "dvips: LaTeX Error: File `citesort.sty' not found.; pdflatex: LaTeX Error: File `citesort.sty' not found."
+  },
+  {
+   "id": "cond-mat/0608135v3",
+   "category": "cond-mat.other",
+   "year": 2006,
+   "reference": "dvips",
+   "result": "graphics",
+   "pages": [
+    8,
+    8
+   ],
+   "text": 0.998,
+   "place": 0.998,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 3,
+   "graphics": 0.1049,
+   "reported": []
+  },
+  {
+   "id": "cs/0308044v1",
+   "category": "cs.DS",
+   "year": 2003,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    7,
+    7
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "dg-ga/9601008v1",
+   "category": "math.DG",
+   "year": 1996,
+   "reference": "pdftex",
+   "result": "error",
+   "message": "error: backend error: backend failure: LaTeX produced no pages: I can't find file `amstex'."
+  },
+  {
+   "id": "funct-an/9605005v2",
+   "category": "math.FA",
+   "year": 1996,
+   "reference": "pdftex",
+   "result": "error",
+   "message": "error: backend error: backend failure: LaTeX produced no pages: I can't find file `amstex'."
+  },
+  {
+   "id": "gr-qc/0209008v1",
+   "category": "gr-qc",
+   "year": 2002,
+   "result": "no reference",
+   "reason": "dvips: I can't find file `psfig'.; pdflatex: I can't find file `psfig'."
+  },
+  {
+   "id": "gr-qc/0411056v4",
+   "category": "gr-qc",
+   "year": 2004,
+   "reference": "dvips",
+   "result": "graphics",
+   "pages": [
+    19,
+    19
+   ],
+   "text": 0.997,
+   "place": 0.997,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 12,
+   "graphics": 0.0195,
+   "reported": []
+  },
+  {
+   "id": "gr-qc/9606086v2",
+   "category": "gr-qc",
+   "year": 1996,
+   "result": "no reference",
+   "reason": "dvips: LaTeX Error: File `revtex.cls' not found.; pdflatex: LaTeX Error: File `revtex.cls' not found."
+  },
+  {
+   "id": "gr-qc/9903048v1",
+   "category": "gr-qc",
+   "year": 1999,
+   "result": "no reference",
+   "reason": "pdflatex: LaTeX Error: File `revtex.cls' not found.; dvips: LaTeX Error: File `revtex.cls' not found."
+  },
+  {
+   "id": "gr-qc/9906008v1",
+   "category": "quant-ph",
+   "year": 1999,
+   "result": "no reference",
+   "reason": "dvips: LaTeX Error: File `revtex.cls' not found.; pdflatex: LaTeX Error: File `revtex.cls' not found."
+  },
+  {
+   "id": "hep-ex/0501013v1",
+   "category": "hep-ex",
+   "year": 2005,
+   "reference": "dvips",
+   "result": "graphics",
+   "pages": [
+    5,
+    5
+   ],
+   "text": 0.997,
+   "place": 0.997,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 5,
+   "graphics": 0.0284,
+   "reported": []
+  },
+  {
+   "id": "hep-ex/9707036v1",
+   "category": "hep-ex",
+   "year": 1997,
+   "result": "no reference",
+   "reason": "dvips: LaTeX Error: File `espart.cls' not found.; pdflatex: LaTeX Error: File `espart.cls' not found."
+  },
+  {
+   "id": "hep-ex/9802016v1",
+   "category": "hep-ex",
+   "year": 1998,
+   "result": "no reference",
+   "reason": "dvips: LaTeX Error: File `revtex.cls' not found.; pdflatex: LaTeX Error: File `revtex.cls' not found."
+  },
+  {
+   "id": "hep-lat/0110162v1",
+   "category": "hep-lat",
+   "year": 2001,
+   "result": "no reference",
+   "reason": "dvips: LaTeX Error: File `espcrc2.sty' not found.; pdflatex: LaTeX Error: File `espcrc2.sty' not found."
+  },
+  {
+   "id": "hep-lat/0310028v2",
+   "category": "hep-lat",
+   "year": 2003,
+   "result": "no reference",
+   "reason": "dvips: LaTeX Error: File `espcrc2.sty' not found.; pdflatex: LaTeX Error: File `espcrc2.sty' not found."
+  },
+  {
+   "id": "hep-lat/9602030v1",
+   "category": "hep-lat",
+   "year": 1996,
+   "reference": "pdftex",
+   "result": "error",
+   "message": "error: backend error: backend failure: LaTeX produced no pages: I can't find file `amstex.tex'."
+  },
+  {
+   "id": "hep-ph/0007142v1",
+   "category": "hep-ph",
+   "year": 2000,
+   "reference": "dvips",
+   "result": "graphics",
+   "pages": [
+    21,
+    21
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 14,
+   "graphics": 0.0134,
+   "reported": []
+  },
+  {
+   "id": "hep-ph/0111269v2",
+   "category": "hep-ph",
+   "year": 2001,
+   "result": "no reference",
+   "reason": "dvips: LaTeX Error: File `revtex.cls' not found.; pdflatex: LaTeX Error: File `revtex.cls' not found."
+  },
+  {
+   "id": "hep-ph/0309175v2",
+   "category": "hep-ph",
+   "year": 2003,
+   "reference": "dvips",
+   "result": "graphics",
+   "pages": [
+    4,
+    4
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 3,
+   "graphics": 0.0075,
+   "reported": []
+  },
+  {
+   "id": "hep-ph/0411368v1",
+   "category": "hep-ph",
+   "year": 2004,
+   "result": "no reference",
+   "reason": "dvips: LaTeX Error: File `espcrc2.sty' not found.; pdflatex: LaTeX Error: File `espcrc2.sty' not found."
+  },
+  {
+   "id": "hep-ph/9509413v1",
+   "category": "hep-ph",
+   "year": 1995,
+   "result": "no reference",
+   "reason": "dvips: LaTeX Error: File `psfig.tex' not found.; pdflatex: LaTeX Error: File `psfig.tex' not found."
+  },
+  {
+   "id": "hep-ph/9712397v2",
+   "category": "hep-ph",
+   "year": 1997,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    7,
+    7
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "hep-ph/9807465v1",
+   "category": "hep-ph",
+   "year": 1998,
+   "reference": "dvips",
+   "result": "graphics",
+   "pages": [
+    20,
+    20
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 15,
+   "graphics": 0.017,
+   "reported": []
+  },
+  {
+   "id": "hep-ph/9906203v1",
+   "category": "hep-ph",
+   "year": 1999,
+   "reference": "dvips",
+   "result": "graphics",
+   "pages": [
+    3,
+    3
+   ],
+   "text": 0.991,
+   "place": 0.991,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 3,
+   "graphics": 0.0117,
+   "reported": []
+  },
+  {
+   "id": "hep-th/0009202v1",
+   "category": "hep-th",
+   "year": 2000,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    92,
+    92
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 58,
+   "graphics": 0.0
+  },
+  {
+   "id": "hep-th/0405111v3",
+   "category": "hep-th",
+   "year": 2004,
+   "reference": "dvips",
+   "result": "graphics",
+   "pages": [
+    11,
+    11
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 5,
+   "graphics": 0.0061,
+   "reported": []
+  },
+  {
+   "id": "hep-th/0606007v3",
+   "category": "hep-th",
+   "year": 2006,
+   "reference": "dvips",
+   "result": "pass",
+   "pages": [
+    12,
+    12
+   ],
+   "text": 0.999,
+   "place": 0.999,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 10,
+   "graphics": 0.0003
+  },
+  {
+   "id": "hep-th/9507006v1",
+   "category": "hep-th",
+   "year": 1995,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    7,
+    7
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "hep-th/9806004v1",
+   "category": "hep-th",
+   "year": 1998,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    32,
+    32
+   ],
+   "text": 0.999,
+   "place": 0.999,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "hep-th/9906015v3",
+   "category": "hep-th",
+   "year": 1999,
+   "reference": "dvips",
+   "result": "graphics",
+   "pages": [
+    23,
+    23
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 23,
+   "graphics": 0.0418,
+   "reported": []
+  },
+  {
+   "id": "math-ph/0011017v1",
+   "category": "math-ph",
+   "year": 2000,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    20,
+    20
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "math-ph/0103019v3",
+   "category": "math-ph",
+   "year": 2001,
+   "result": "no reference",
+   "reason": "pdflatex: Font \\es=msbm11 not loadable: Metric (TFM) file not found. <to be read again>; dvips: Font \\es=msbm11 not loadable: Metric (TFM) file not found. <to be read again>"
+  },
+  {
+   "id": "math-ph/0303021v1",
+   "category": "math-ph",
+   "year": 2003,
+   "result": "no reference",
+   "reason": "pdflatex: LaTeX Error: File `conm-p-l.cls' not found.; dvips: LaTeX Error: File `conm-p-l.cls' not found."
+  },
+  {
+   "id": "math/0306034v1",
+   "category": "math.CO",
+   "year": 2003,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    10,
+    10
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 9,
+   "graphics": 0.0
+  },
+  {
+   "id": "math/0312340v1",
+   "category": "math.PR",
+   "year": 2003,
+   "reference": "dvips",
+   "result": "pass",
+   "pages": [
+    18,
+    18
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 16,
+   "graphics": 0.0011
+  },
+  {
+   "id": "math/0502269v1",
+   "category": "math.GR",
+   "year": 2005,
+   "reference": "dvips",
+   "result": "pass",
+   "pages": [
+    8,
+    8
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 2,
+   "graphics": 0.0002
+  },
+  {
+   "id": "math/9808100v1",
+   "category": "math.OA",
+   "year": 1998,
+   "reference": "pdftex",
+   "result": "error",
+   "message": "error: backend error: backend failure: LaTeX produced no pages: LaTeX Error: Missing \\begin{document}."
+  },
+  {
+   "id": "math/9906002v1",
+   "category": "math.PR",
+   "year": 1999,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    7,
+    7
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "math/9906005v1",
+   "category": "math.AG",
+   "year": 1999,
+   "reference": "pdftex",
+   "result": "error",
+   "message": "error: backend error: backend failure: LaTeX produced no pages: I can't find file `amstex'."
+  },
+  {
+   "id": "nlin/0002028v1",
+   "category": "nlin.CD",
+   "year": 2000,
+   "reference": "dvips",
+   "result": "pass",
+   "pages": [
+    15,
+    15
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 11,
+   "graphics": 0.0
+  },
+  {
+   "id": "nlin/0201022v1",
+   "category": "nlin.CD",
+   "year": 2002,
+   "result": "no reference",
+   "reason": "dvips: LaTeX Error: File `revtex.cls' not found.; pdflatex: LaTeX Error: File `revtex.cls' not found."
+  },
+  {
+   "id": "nlin/0206012v1",
+   "category": "nlin.SI",
+   "year": 2002,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    14,
+    14
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 12,
+   "graphics": 0.0
+  },
+  {
+   "id": "nlin/0406052v2",
+   "category": "nlin.PS",
+   "year": 2004,
+   "reference": "dvips",
+   "result": "error",
+   "message": "error: LaTeX Error: Unknown graphics extension: .ps."
+  },
+  {
+   "id": "nlin/0603060v2",
+   "category": "nlin.CD",
+   "year": 2006,
+   "result": "no reference",
+   "reason": "pdflatex: LaTeX Error: Invalid UTF-8 byte \"AB.; dvips: LaTeX Error: Invalid UTF-8 byte \"AB."
+  },
+  {
+   "id": "nlin/0608047v1",
+   "category": "nlin.SI",
+   "year": 2006,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    35,
+    35
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "nucl-ex/0210029v1",
+   "category": "nucl-ex",
+   "year": 2002,
+   "reference": "dvips",
+   "result": "graphics",
+   "pages": [
+    14,
+    14
+   ],
+   "text": 0.991,
+   "place": 0.991,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 7,
+   "graphics": 0.0425,
+   "reported": []
+  },
+  {
+   "id": "nucl-ex/0505015v1",
+   "category": "nucl-ex",
+   "year": 2005,
+   "result": "no reference",
+   "reason": "dvips: LaTeX Error: File `svjour.cls' not found.; pdflatex: LaTeX Error: File `svjour.cls' not found."
+  },
+  {
+   "id": "nucl-th/0105048v2",
+   "category": "nucl-th",
+   "year": 2001,
+   "reference": "dvips",
+   "result": "graphics",
+   "pages": [
+    21,
+    21
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 17,
+   "graphics": 0.0122,
+   "reported": []
+  },
+  {
+   "id": "nucl-th/0201079v1",
+   "category": "nucl-th",
+   "year": 2002,
+   "result": "no reference",
+   "reason": "dvips: LaTeX Error: File `revtex.cls' not found.; pdflatex: LaTeX Error: File `revtex.cls' not found."
+  },
+  {
+   "id": "nucl-th/9501008v1",
+   "category": "nucl-th",
+   "year": 1995,
+   "result": "no reference",
+   "reason": "pdflatex: Undefined control sequence.; dvips: Undefined control sequence."
+  },
+  {
+   "id": "nucl-th/9602042v1",
+   "category": "nucl-th",
+   "year": 1996,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    9,
+    9
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "nucl-th/9709051v1",
+   "category": "nucl-th",
+   "year": 1997,
+   "result": "no reference",
+   "reason": "pdflatex: LaTeX Error: File `revtex.cls' not found.; dvips: LaTeX Error: File `revtex.cls' not found."
+  },
+  {
+   "id": "physics/0503061v1",
+   "category": "physics.soc-ph",
+   "year": 2005,
+   "reference": "dvips",
+   "result": "graphics",
+   "pages": [
+    18,
+    18
+   ],
+   "text": 0.976,
+   "place": 0.976,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 11,
+   "graphics": 0.0871,
+   "reported": []
+  },
+  {
+   "id": "physics/0505052v1",
+   "category": "physics.flu-dyn",
+   "year": 2005,
+   "reference": "dvips",
+   "result": "graphics",
+   "pages": [
+    4,
+    4
+   ],
+   "text": 0.993,
+   "place": 0.993,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.036,
+   "reported": []
+  },
+  {
+   "id": "physics/0604217v1",
+   "category": "physics.chem-ph",
+   "year": 2006,
+   "result": "no reference",
+   "reason": "dvips: LaTeX Error: File `tcilatex.tex' not found.; pdflatex: LaTeX Error: File `tcilatex.tex' not found."
+  },
+  {
+   "id": "q-alg/9507016v1",
+   "category": "math.QA",
+   "year": 1995,
+   "result": "no reference",
+   "reason": "pdflatex: LaTeX Error: Command \\negmedspace already defined. Or name \\end... illegal, see p.192 of the manual.; dvips: LaTeX Error: Command \\negmedspace already defined. Or name \\end... illegal, see p.192 of the manual."
+  },
+  {
+   "id": "q-alg/9708029v1",
+   "category": "math.QA",
+   "year": 1997,
+   "reference": "dvips",
+   "result": "pass",
+   "pages": [
+    12,
+    12
+   ],
+   "text": 0.999,
+   "place": 0.999,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 7,
+   "graphics": 0.0007
+  },
+  {
+   "id": "quant-ph/0009051v3",
+   "category": "quant-ph",
+   "year": 2000,
+   "result": "no reference",
+   "reason": "pdflatex: LaTeX Error: File `revtex.cls' not found.; dvips: LaTeX Error: File `revtex.cls' not found."
+  },
+  {
+   "id": "quant-ph/0112013v1",
+   "category": "quant-ph",
+   "year": 2001,
+   "result": "no reference",
+   "reason": "dvips: LaTeX Error: File `revtex.cls' not found.; pdflatex: LaTeX Error: File `revtex.cls' not found."
+  },
+  {
+   "id": "quant-ph/0401141v2",
+   "category": "quant-ph",
+   "year": 2004,
+   "reference": "dvips",
+   "result": "graphics",
+   "pages": [
+    5,
+    5
+   ],
+   "text": 0.997,
+   "place": 0.999,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 3,
+   "graphics": 0.0831,
+   "reported": []
+  },
+  {
+   "id": "quant-ph/0506062v2",
+   "category": "quant-ph",
+   "year": 2005,
+   "reference": "dvips",
+   "result": "graphics",
+   "pages": [
+    6,
+    6
+   ],
+   "text": 0.999,
+   "place": 0.999,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 4,
+   "graphics": 0.0138,
+   "reported": []
+  },
+  {
+   "id": "quant-ph/0606005v1",
+   "category": "quant-ph",
+   "year": 2006,
+   "reference": "dvips",
+   "result": "graphics",
+   "pages": [
+    41,
+    41
+   ],
+   "text": 0.996,
+   "place": 0.996,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 13,
+   "graphics": 0.0126,
+   "reported": []
+  },
+  {
+   "id": "quant-ph/9707004v1",
+   "category": "quant-ph",
+   "year": 1997,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    20,
+    20
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "quant-ph/9804074v1",
+   "category": "quant-ph",
+   "year": 1998,
+   "result": "no reference",
+   "reason": "dvips: LaTeX Error: File `iopart.cls' not found.; pdflatex: LaTeX Error: File `iopart.cls' not found."
+  },
+  {
+   "id": "solv-int/9512005v1",
+   "category": "nlin.SI",
+   "year": 1995,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    10,
+    10
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  },
+  {
+   "id": "solv-int/9705005v1",
+   "category": "nlin.SI",
+   "year": 1997,
+   "reference": "dvips",
+   "result": "pass",
+   "pages": [
+    7,
+    7
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 3,
+   "graphics": 0.0
+  },
+  {
+   "id": "solv-int/9812029v1",
+   "category": "nlin.SI",
+   "year": 1998,
+   "reference": "pdflatex",
+   "result": "pass",
+   "pages": [
+    11,
+    11
+   ],
+   "text": 1.0,
+   "place": 1.0,
+   "links": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "worst_page": 1,
+   "graphics": 0.0
+  }
+ ]
+}

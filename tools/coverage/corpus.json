@@ -1,0 +1,2023 @@
+{
+ "seed": "hotlatex-arxiv-200",
+ "documents": [
+  {
+   "id": "math/9906005v1",
+   "category": "math.AG",
+   "year": 1999,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/math/9906005v1",
+   "sha256": "1e96d3f558ac751892cd91d9b88753611e893051bb59628afbfa00072f659cba",
+   "bytes": 21824,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "1306.0432v3",
+   "category": "math.AG",
+   "year": 2013,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/1306.0432v3",
+   "sha256": "ff14fdaf04b37189ac68198e894174d0e850eac25053a808eca9bcd159194abe",
+   "bytes": 33174,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "2506.02360v1",
+   "category": "math.AG",
+   "year": 2025,
+   "main": "2025_06_03_extremal.tex",
+   "url": "https://export.arxiv.org/e-print/2506.02360v1",
+   "sha256": "cae8a6f1de69496514c5d5ddc7716c55385162444c09e5feeed548e74f8744fe",
+   "bytes": 15146,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "hep-th/0606007v3",
+   "category": "hep-th",
+   "year": 2006,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/hep-th/0606007v3",
+   "sha256": "2d791dc536ad5ed026c4689982970ce932a7885d6a32fc036d92ec5a5dbef003",
+   "bytes": 19889,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "1906.01441v2",
+   "category": "hep-th",
+   "year": 2019,
+   "main": "BH_scattering_and_RP_GWs.tex",
+   "url": "https://export.arxiv.org/e-print/1906.01441v2",
+   "sha256": "955d100bbda924822ed82bad62a511df73aa80963ea5e9d39c825c69bea13e13",
+   "bytes": 3019289,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "hep-th/9906015v3",
+   "category": "hep-th",
+   "year": 1999,
+   "main": "fwbdhep.tex",
+   "url": "https://export.arxiv.org/e-print/hep-th/9906015v3",
+   "sha256": "f3371928c64224b1f7ee38d03ce70aab0f19f2033d6c070e8c5f74468d66165d",
+   "bytes": 69565,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "1306.0085v1",
+   "category": "astro-ph.GA",
+   "year": 2013,
+   "main": "NewA2013.tex",
+   "url": "https://export.arxiv.org/e-print/1306.0085v1",
+   "sha256": "0d005336f21d2c705244bda5f140b279c57d2f5afa6242a8c38365a7b7aa0411",
+   "bytes": 501522,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "2506.01282v3",
+   "category": "astro-ph.GA",
+   "year": 2025,
+   "main": "Dark-Light-arXiv-FINAL.tex",
+   "url": "https://export.arxiv.org/e-print/2506.01282v3",
+   "sha256": "5edb2601e7dd595bbebcf273661b1e2b9f7ef6fcfdc81ef1b1f8fa11a779911a",
+   "bytes": 511095,
+   "licence": "http://creativecommons.org/licenses/by/4.0/"
+  },
+  {
+   "id": "2506.00769v2",
+   "category": "cond-mat.mtrl-sci",
+   "year": 2025,
+   "main": "main.tex",
+   "url": "https://export.arxiv.org/e-print/2506.00769v2",
+   "sha256": "d227eb0ffde9c447fdb75ee98060107f8b9a1abdcab8c9898cda0e42dc7cde2f",
+   "bytes": 848954,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "cond-mat/0606033v1",
+   "category": "cond-mat.mtrl-sci",
+   "year": 2006,
+   "main": "zhang.tex",
+   "url": "https://export.arxiv.org/e-print/cond-mat/0606033v1",
+   "sha256": "1f8d089a2e2b61ccbea73c1172a238e4af17ded4e0f8f73b420fdfefa50771f5",
+   "bytes": 638699,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "1906.00487v1",
+   "category": "cond-mat.mtrl-sci",
+   "year": 2019,
+   "main": "SnS_FewLayers03.tex",
+   "url": "https://export.arxiv.org/e-print/1906.00487v1",
+   "sha256": "aa8102bd8dcadba0279de3f59e347dd46ac94e58ea6ae105f9f372cdde03d339",
+   "bytes": 365403,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "math/9906002v1",
+   "category": "math.PR",
+   "year": 1999,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/math/9906002v1",
+   "sha256": "d5b60d79a37a89447a03e4c9e463423a7445a7836df6736a7adc50cb40a13711",
+   "bytes": 6577,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "1306.0216v2",
+   "category": "math.PR",
+   "year": 2013,
+   "main": "2013_06_04_arxives_v2.tex",
+   "url": "https://export.arxiv.org/e-print/1306.0216v2",
+   "sha256": "1cec99cd100856f3aeaceba17323f0c2bca427b7bdb974b4a96dc4c010bc9040",
+   "bytes": 90719,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "2506.01359v2",
+   "category": "math.PR",
+   "year": 2025,
+   "main": "juniq.tex",
+   "url": "https://export.arxiv.org/e-print/2506.01359v2",
+   "sha256": "21eb913a00ebb6bfdb78e634503e65a8f055578487614cae14419bfb3b293dfb",
+   "bytes": 119268,
+   "licence": "http://creativecommons.org/licenses/by/4.0/"
+  },
+  {
+   "id": "quant-ph/0606005v1",
+   "category": "quant-ph",
+   "year": 2006,
+   "main": "par_revision.tex",
+   "url": "https://export.arxiv.org/e-print/quant-ph/0606005v1",
+   "sha256": "34d45ceac0b92f5f576140ff6fc1dc5da88f3ca75d080a819a60874b1987a5a5",
+   "bytes": 375040,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "1906.00292v4",
+   "category": "quant-ph",
+   "year": 2019,
+   "main": "DickeModel.tex",
+   "url": "https://export.arxiv.org/e-print/1906.00292v4",
+   "sha256": "141761f119a6e04af43f5e1d79e10d4e6ab168c65b6632f9ffbf9c4011b6d869",
+   "bytes": 2939923,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "gr-qc/9906008v1",
+   "category": "quant-ph",
+   "year": 1999,
+   "main": "pathstatic.tex",
+   "url": "https://export.arxiv.org/e-print/gr-qc/9906008v1",
+   "sha256": "5296c376c24ee473cbde47e310e977ea991638098fab763d2c42436f7406ae9e",
+   "bytes": 60196,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "1306.0160v2",
+   "category": "stat.ML",
+   "year": 2013,
+   "main": "phaseRetrieval.tex",
+   "url": "https://export.arxiv.org/e-print/1306.0160v2",
+   "sha256": "c9de8298f652f66a172251c9a391ece0f7df78fd30f2de4283396c05eed6adfe",
+   "bytes": 411777,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "2506.01016v3",
+   "category": "stat.ML",
+   "year": 2025,
+   "main": "_main.tex",
+   "url": "https://export.arxiv.org/e-print/2506.01016v3",
+   "sha256": "f97e3ce96a1641c18939fb100bb3f66d551f3ada82e1e0cc985e595adefdc17b",
+   "bytes": 5332155,
+   "licence": "http://creativecommons.org/licenses/by/4.0/"
+  },
+  {
+   "id": "1806.00265v1",
+   "category": "stat.ML",
+   "year": 2018,
+   "main": "main.tex",
+   "url": "https://export.arxiv.org/e-print/1806.00265v1",
+   "sha256": "720973150c491b543ce91d81c81d80f5c0e679b35776ebb1f4e280017d176224",
+   "bytes": 1521402,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1906.00198v1",
+   "category": "econ.EM",
+   "year": 2019,
+   "main": "Calonico-Cattaneo-Farrell_2019_JSS.tex",
+   "url": "https://export.arxiv.org/e-print/1906.00198v1",
+   "sha256": "c5ef23735769e46c4373acf180549f3eb647cf7e67c7cd7c886936227d87f8b7",
+   "bytes": 116922,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "2506.00906v1",
+   "category": "q-bio.PE",
+   "year": 2025,
+   "main": "EpidemicFilter_arxiv_v1.tex",
+   "url": "https://export.arxiv.org/e-print/2506.00906v1",
+   "sha256": "85c58bbdb2088a9d26a96a95e2a449a818630d59289a28ed2ae57c1f685fe7e8",
+   "bytes": 1208489,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1706.01710v1",
+   "category": "q-bio.PE",
+   "year": 2017,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/1706.01710v1",
+   "sha256": "1cd9b8a3ab063e386c3d7c342a3b5c4361e232d020f264cc618e784ce29a680b",
+   "bytes": 29503,
+   "licence": "http://creativecommons.org/licenses/by/4.0/"
+  },
+  {
+   "id": "2506.01154v1",
+   "category": "eess.SP",
+   "year": 2025,
+   "main": "WDRO_RAB_Letter_arXiv.tex",
+   "url": "https://export.arxiv.org/e-print/2506.01154v1",
+   "sha256": "00910d71d2b6adff1c1eaff34ba26fde6587f837aff8994ecf547a41fe101a95",
+   "bytes": 78432,
+   "licence": "http://creativecommons.org/licenses/by/4.0/"
+  },
+  {
+   "id": "1606.00189v1",
+   "category": "cs.CL",
+   "year": 2016,
+   "main": "ijcai16.tex",
+   "url": "https://export.arxiv.org/e-print/1606.00189v1",
+   "sha256": "af30aedac442b77b1bb5968a7daa464a76ac9d2c709eff17fd013d58c4a4a9e3",
+   "bytes": 45942,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1906.00274v1",
+   "category": "cs.CL",
+   "year": 2019,
+   "main": "main.tex",
+   "url": "https://export.arxiv.org/e-print/1906.00274v1",
+   "sha256": "71750c189edf023b0dbdfd98bd4868e58f0d5133f6c27fcd126c9a258c9f4c06",
+   "bytes": 544098,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1806.00674v1",
+   "category": "cs.CL",
+   "year": 2018,
+   "main": "coling2018.tex",
+   "url": "https://export.arxiv.org/e-print/1806.00674v1",
+   "sha256": "46caad9bed891f7d392be0981193a34183d18648ff97762a571ae060bd5a2a1b",
+   "bytes": 35824,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "alg-geom/9510011v1",
+   "category": "math.AG",
+   "year": 1995,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/alg-geom/9510011v1",
+   "sha256": "eb45303bbb3dfc7738924d7c6a8a73aa1bbbd2b11e9dc77f0e1d4d741bd9132d",
+   "bytes": 11245,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "dg-ga/9601008v1",
+   "category": "math.DG",
+   "year": 1996,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/dg-ga/9601008v1",
+   "sha256": "ec99080bc37d2b5b4846cb19a0ff2c5b2676bb82e8620145d021c3456f9a7777",
+   "bytes": 34696,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "hep-ph/9712397v2",
+   "category": "hep-ph",
+   "year": 1997,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/hep-ph/9712397v2",
+   "sha256": "060afd5e2c6dd6a0a3802277f822b1c6c320cd8c02bacff4a7ca3b472ed6b716",
+   "bytes": 6746,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "hep-ex/9802016v1",
+   "category": "hep-ex",
+   "year": 1998,
+   "main": "phiphi_ppe.tex",
+   "url": "https://export.arxiv.org/e-print/hep-ex/9802016v1",
+   "sha256": "4dfd0217eca48665b7a0baa4417ad2bbc2eb5d2660684fead02c83fd3cc52938",
+   "bytes": 350003,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "cond-mat/0006480v1",
+   "category": "cond-mat",
+   "year": 2000,
+   "main": "helium.tex",
+   "url": "https://export.arxiv.org/e-print/cond-mat/0006480v1",
+   "sha256": "506847942bf4cfc3d0657f027f3ae4ba0205e9be0b282692801d6ba16d94810b",
+   "bytes": 22317,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "astro-ph/0108484v1",
+   "category": "astro-ph",
+   "year": 2001,
+   "main": "dw10hs.tex",
+   "url": "https://export.arxiv.org/e-print/astro-ph/0108484v1",
+   "sha256": "5f3ea4fad1c9bce28d5191a5941fc7ad55490176f04863f0bdb5a49933497aa1",
+   "bytes": 127988,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "gr-qc/0209008v1",
+   "category": "gr-qc",
+   "year": 2002,
+   "main": "brazil.tex",
+   "url": "https://export.arxiv.org/e-print/gr-qc/0209008v1",
+   "sha256": "a666967f6dda61e4a7f44d4223a6ab91609e936316c3b913a4b22abdb2371e95",
+   "bytes": 25667,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "hep-lat/0310028v2",
+   "category": "hep-lat",
+   "year": 2003,
+   "main": "lat03.tex",
+   "url": "https://export.arxiv.org/e-print/hep-lat/0310028v2",
+   "sha256": "8ecb5bad80d8671472a2174b0c72565c74621192bf7095cdf093da5ee1a1689c",
+   "bytes": 91492,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "nlin/0406052v2",
+   "category": "nlin.PS",
+   "year": 2004,
+   "main": "brief.tex",
+   "url": "https://export.arxiv.org/e-print/nlin/0406052v2",
+   "sha256": "01c04586ebc9a684edb6fc7cb4597cba49c8ea1b24a0e849f64651c3651871d4",
+   "bytes": 21492,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "hep-ex/0501013v1",
+   "category": "hep-ex",
+   "year": 2005,
+   "main": "pub_template.tex",
+   "url": "https://export.arxiv.org/e-print/hep-ex/0501013v1",
+   "sha256": "be7296d73b9ca5dbb981ab4157263a540c2bdcf172eefc747d9a839e74f680c5",
+   "bytes": 31697,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "0704.1625v3",
+   "category": "math.PR",
+   "year": 2007,
+   "main": "systematic-scan.tex",
+   "url": "https://export.arxiv.org/e-print/0704.1625v3",
+   "sha256": "e5a77df1931f4a188d5d2e0117b0991e5a84ad761c2a0505fd84d3132eeee984",
+   "bytes": 50848,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "0809.0169v1",
+   "category": "nucl-th",
+   "year": 2008,
+   "main": "QRPA_mom.tex",
+   "url": "https://export.arxiv.org/e-print/0809.0169v1",
+   "sha256": "6731ee1ba1b12f1223e72dd3b22a0ecb61216513406bb65ad3809fe609214c2d",
+   "bytes": 98689,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "0907.5553v1",
+   "category": "math.CO",
+   "year": 2009,
+   "main": "Compositions.tex",
+   "url": "https://export.arxiv.org/e-print/0907.5553v1",
+   "sha256": "026df8698056ddb62d075f00ce588d008190e86142f0251f158453fee7cb1e17",
+   "bytes": 24483,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1005.3643v1",
+   "category": "astro-ph.SR",
+   "year": 2010,
+   "main": "FlareGolf_ArXiv.tex",
+   "url": "https://export.arxiv.org/e-print/1005.3643v1",
+   "sha256": "f848b25e04272768a0e728c884e698701202a06f22bf72215545574a6fe0eaba",
+   "bytes": 112929,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1111.5919v2",
+   "category": "hep-ex",
+   "year": 2011,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/1111.5919v2",
+   "sha256": "37323552095869135862a4153e7868a88f27c5620402de49bda6d1bf303cf385",
+   "bytes": 222244,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1207.4231v1",
+   "category": "cond-mat.quant-gas",
+   "year": 2012,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/1207.4231v1",
+   "sha256": "9fe841fd88f1db145ff778e19b88969c91ec3763799e4a2eaa5209219202e8ca",
+   "bytes": 1559614,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1410.7728v2",
+   "category": "hep-ph",
+   "year": 2014,
+   "main": "JetReview.tex",
+   "url": "https://export.arxiv.org/e-print/1410.7728v2",
+   "sha256": "46d0e492f1c3191225d6923bd9038c82139e6fc050e3ab409146c25c688be8e5",
+   "bytes": 1342438,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1508.06255v2",
+   "category": "math.AG",
+   "year": 2015,
+   "main": "p_alterations.tex",
+   "url": "https://export.arxiv.org/e-print/1508.06255v2",
+   "sha256": "30cda5ff20a24999c80951d484fd829eff4b18c916363acee5934aff035539e7",
+   "bytes": 39571,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "2009.05842v1",
+   "category": "math.DG",
+   "year": 2020,
+   "main": "dec-9-12-v5.tex",
+   "url": "https://export.arxiv.org/e-print/2009.05842v1",
+   "sha256": "5fbcabeae6473964b79a981d29c494109431d260adca24a4eaf699f36479ed7f",
+   "bytes": 20079,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "2102.10479v3",
+   "category": "gr-qc",
+   "year": 2021,
+   "main": "dCSGKerrInstability_v3.tex",
+   "url": "https://export.arxiv.org/e-print/2102.10479v3",
+   "sha256": "42108ef8d872205425b2bb5946b43381fa4583657dc4f8e5f1c306fab04a771c",
+   "bytes": 708890,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "2209.14266v1",
+   "category": "cond-mat.supr-con",
+   "year": 2022,
+   "main": "paper8.tex",
+   "url": "https://export.arxiv.org/e-print/2209.14266v1",
+   "sha256": "7052779a6af24c527599f095ff3382ac6c8b82117596962afbb6bc4e0ff83a55",
+   "bytes": 1263677,
+   "licence": "http://creativecommons.org/licenses/by/4.0/"
+  },
+  {
+   "id": "2312.17740v3",
+   "category": "hep-th",
+   "year": 2023,
+   "main": "CScasimirR2.tex",
+   "url": "https://export.arxiv.org/e-print/2312.17740v3",
+   "sha256": "36b067fdafc70f71ff41fd014a494cc2549324aa98eb329c5efdf43cea98538f",
+   "bytes": 28262,
+   "licence": "http://creativecommons.org/licenses/by/4.0/"
+  },
+  {
+   "id": "2401.13562v3",
+   "category": "physics.optics",
+   "year": 2024,
+   "main": "main.tex",
+   "url": "https://export.arxiv.org/e-print/2401.13562v3",
+   "sha256": "6e8c2c83b54bd0b3bba10502e9a9771f9d49e4e39cb9288f3ca37dfd59a700b1",
+   "bytes": 665313,
+   "licence": "http://creativecommons.org/licenses/by-sa/4.0/"
+  },
+  {
+   "id": "q-alg/9507016v1",
+   "category": "math.QA",
+   "year": 1995,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/q-alg/9507016v1",
+   "sha256": "7dcde7ee369066dab24a193d5d0cdda77aa72132eb9ab86f14b09883b958d8ef",
+   "bytes": 8408,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "alg-geom/9608016v3",
+   "category": "math.AG",
+   "year": 1996,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/alg-geom/9608016v3",
+   "sha256": "6cf8ac666b12fff01a01a3a883ee54b47c50f751f3436ab151f32e3f05ee20b6",
+   "bytes": 18782,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "nucl-th/9709051v1",
+   "category": "nucl-th",
+   "year": 1997,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/nucl-th/9709051v1",
+   "sha256": "d0ac7ccf202a5a9c2f3a38f2c6f99277cb7b7618c914145da81617da69ef3933",
+   "bytes": 7861,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "hep-th/9806004v1",
+   "category": "hep-th",
+   "year": 1998,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/hep-th/9806004v1",
+   "sha256": "6d57ce25b94517c7976201dfe4e77ed209bd716c0619a25bc1142c8c3a8b64bc",
+   "bytes": 28199,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "hep-th/0009202v1",
+   "category": "hep-th",
+   "year": 2000,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/hep-th/0009202v1",
+   "sha256": "ab1b25a422d78aae310f7070ece984fbac61858d881164a1647057fc8e01295b",
+   "bytes": 94652,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "nucl-th/0105048v2",
+   "category": "nucl-th",
+   "year": 2001,
+   "main": "dpiscatteringlength.finalversion.tex",
+   "url": "https://export.arxiv.org/e-print/nucl-th/0105048v2",
+   "sha256": "c4ff4b0d8ce30b97212b9a6cd1fe79c5fb64c3c425404fbac682eaf8bb039006",
+   "bytes": 67461,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "nucl-ex/0210029v1",
+   "category": "nucl-ex",
+   "year": 2002,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/nucl-ex/0210029v1",
+   "sha256": "821a2d104621c5da3cc2e4141314c21582027a3e13e9e75d28a21073970f25c1",
+   "bytes": 136806,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "math/0312340v1",
+   "category": "math.PR",
+   "year": 2003,
+   "main": "draft.tex",
+   "url": "https://export.arxiv.org/e-print/math/0312340v1",
+   "sha256": "1e572627cd59242027f92dcb2f820f8119350847e423c047f5b79c9838f7da16",
+   "bytes": 15739,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "gr-qc/0411056v4",
+   "category": "gr-qc",
+   "year": 2004,
+   "main": "tensoroverscalar3.tex",
+   "url": "https://export.arxiv.org/e-print/gr-qc/0411056v4",
+   "sha256": "4b9d119ca8d0111552c2276215e0ed730af09abea5bd0c01986e4ea551d343fc",
+   "bytes": 150051,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "nucl-ex/0505015v1",
+   "category": "nucl-ex",
+   "year": 2005,
+   "main": "exp.tex",
+   "url": "https://export.arxiv.org/e-print/nucl-ex/0505015v1",
+   "sha256": "9e0407e4f11d851d81068e8abe175393462b4c4064ec0034b75250d6e8189756",
+   "bytes": 23658,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "0706.1771v1",
+   "category": "math.CT",
+   "year": 2007,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/0706.1771v1",
+   "sha256": "ba032c69ca1e4b3fc1c4b6d00cfbb2e0c2d5bcf334b9003d893e15fd6020eedc",
+   "bytes": 27829,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "0802.1801v2",
+   "category": "cond-mat.mtrl-sci",
+   "year": 2008,
+   "main": "Mnx25_conmat.tex",
+   "url": "https://export.arxiv.org/e-print/0802.1801v2",
+   "sha256": "cac4ae033d82382c1536fd22d8e86d7068bf9f5adddb69218b5d9d76cafe6fd1",
+   "bytes": 205670,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "0912.0686v1",
+   "category": "astro-ph.HE",
+   "year": 2009,
+   "main": "tanami.tex",
+   "url": "https://export.arxiv.org/e-print/0912.0686v1",
+   "sha256": "4c5561d30f326371f40e5f74d9d63c6d9761e09250fe3466b982f64ecd773456",
+   "bytes": 163924,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1008.1754v1",
+   "category": "math.PR",
+   "year": 2010,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/1008.1754v1",
+   "sha256": "fb1369ad5dc1bbdc603df0062089f55cecd1ff78facdb9ae69b4793adb958ed2",
+   "bytes": 42229,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1105.2964v1",
+   "category": "cond-mat.str-el",
+   "year": 2011,
+   "main": "momk_rpa9.tex",
+   "url": "https://export.arxiv.org/e-print/1105.2964v1",
+   "sha256": "6604752e707402b737bbc50b5475813e60d9a728a3d0585f599804035a461f45",
+   "bytes": 19141,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1207.5650v1",
+   "category": "math.CA",
+   "year": 2012,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/1207.5650v1",
+   "sha256": "4df280173a9cae8f4071c17d64db4a5e81418e92475e7ca3ef3733e0dc347a9f",
+   "bytes": 5641,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1403.1190v1",
+   "category": "cond-mat.supr-con",
+   "year": 2014,
+   "main": "new-Ba-phenanth20140305.tex",
+   "url": "https://export.arxiv.org/e-print/1403.1190v1",
+   "sha256": "30efed646cae0d65a1341ff47c94979a5df741047f2558bdb3fdd27e6159365b",
+   "bytes": 1590509,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1511.09415v1",
+   "category": "hep-ph",
+   "year": 2015,
+   "main": "heavy_quark_hybrid.tex",
+   "url": "https://export.arxiv.org/e-print/1511.09415v1",
+   "sha256": "829d61b891e44428311957ae68d3f05c8ce5e496c4d9d7599b2ff56e22876dfc",
+   "bytes": 77264,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1608.07455v2",
+   "category": "math.OC",
+   "year": 2016,
+   "main": "Positive_operators_on_E-Lorentz_cone_29_08_2016.tex",
+   "url": "https://export.arxiv.org/e-print/1608.07455v2",
+   "sha256": "0b2805d913053e44b1f5cc20b6e10ee4c83db7073061d6370b72f2dcb108e720",
+   "bytes": 6713,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1708.07905v2",
+   "category": "math.RT",
+   "year": 2017,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/1708.07905v2",
+   "sha256": "c164d96138591be847eb8a8865f715ebdbfd5cbfcd61eb0ef14ac91a580c5cd4",
+   "bytes": 21796,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "2001.10619v1",
+   "category": "eess.IV",
+   "year": 2020,
+   "main": "manuscript.tex",
+   "url": "https://export.arxiv.org/e-print/2001.10619v1",
+   "sha256": "5d40bfa0885edecfcec1accf605b9ec59aaddc48bdfea72d751629384cc4c8d1",
+   "bytes": 744368,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "2106.09490v1",
+   "category": "physics.app-ph",
+   "year": 2021,
+   "main": "Wolterink2021APL.tex",
+   "url": "https://export.arxiv.org/e-print/2106.09490v1",
+   "sha256": "7475ae6213b83c37e301e2561d3cce6555f4f2a539db7679f2d5859425534328",
+   "bytes": 190336,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "2210.12126v3",
+   "category": "cs.RO",
+   "year": 2022,
+   "main": "ms.tex",
+   "url": "https://export.arxiv.org/e-print/2210.12126v3",
+   "sha256": "74fb4dae507630d0d34dd03add55ff581a0fc68f02419387a124fcf2821c6e76",
+   "bytes": 11571665,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "2312.14894v2",
+   "category": "hep-ph",
+   "year": 2023,
+   "main": "micro_cpc.tex",
+   "url": "https://export.arxiv.org/e-print/2312.14894v2",
+   "sha256": "e1b0caf675e339db537bda8b04db1793822c4155ed59f89f1542d06824db2152",
+   "bytes": 67813,
+   "licence": "http://creativecommons.org/licenses/by/4.0/"
+  },
+  {
+   "id": "2404.07380v3",
+   "category": "math.CO",
+   "year": 2024,
+   "main": "ostuni_2025.tex",
+   "url": "https://export.arxiv.org/e-print/2404.07380v3",
+   "sha256": "63a552706e3ca92993ec9e484f63d4a9057fea58ac65e525434d2e5723e02557",
+   "bytes": 61627,
+   "licence": "http://creativecommons.org/licenses/by/4.0/"
+  },
+  {
+   "id": "hep-th/9507006v1",
+   "category": "hep-th",
+   "year": 1995,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/hep-th/9507006v1",
+   "sha256": "fde36cad33e5b3326051cd8e0e5f00b7933aa5b9bc82a22c7bcb80c518000c0a",
+   "bytes": 7074,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "gr-qc/9606086v2",
+   "category": "gr-qc",
+   "year": 1996,
+   "main": "pre2.tex",
+   "url": "https://export.arxiv.org/e-print/gr-qc/9606086v2",
+   "sha256": "6ebe2a3bf8f1513fadc1e1030a9dd042447d31c4da1f5070f46207607cdcb94a",
+   "bytes": 8779,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "solv-int/9705005v1",
+   "category": "nlin.SI",
+   "year": 1997,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/solv-int/9705005v1",
+   "sha256": "d5207395b84686b95c6e19b3083c6c734d21b31912d7f0b59f63e21425dfa429",
+   "bytes": 5489,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "chao-dyn/9803012v2",
+   "category": "nlin.CD",
+   "year": 1998,
+   "main": "final.tex",
+   "url": "https://export.arxiv.org/e-print/chao-dyn/9803012v2",
+   "sha256": "4ee9fab0a780334f3cd2233680d313ba46a3e6c317ad685cc5ea7d1153874aa1",
+   "bytes": 83010,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "astro-ph/0003335v1",
+   "category": "astro-ph",
+   "year": 2000,
+   "main": "Gangui_Moriond00.tex",
+   "url": "https://export.arxiv.org/e-print/astro-ph/0003335v1",
+   "sha256": "dbad3c5546a349bafa6c0e6aaf558bc1c3a28d19d0782886347db656d52c3569",
+   "bytes": 9823,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "cond-mat/0104085v1",
+   "category": "cond-mat.supr-con",
+   "year": 2001,
+   "main": "Lev.tex",
+   "url": "https://export.arxiv.org/e-print/cond-mat/0104085v1",
+   "sha256": "50b6de5a0ec15df0874044ece3ee66b931c0dc52b8ce07e7552cd4e5edb063db",
+   "bytes": 286561,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "nlin/0201022v1",
+   "category": "nlin.CD",
+   "year": 2002,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/nlin/0201022v1",
+   "sha256": "32dfb847c113b895bc33cb191c39ec92bce800defe17e1822882cbf1ec2e8a68",
+   "bytes": 93202,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "astro-ph/0303642v1",
+   "category": "astro-ph",
+   "year": 2003,
+   "main": "B68.tex",
+   "url": "https://export.arxiv.org/e-print/astro-ph/0303642v1",
+   "sha256": "2d23b4378a941a76e44ace52ee2621bddf97e7b6c7c3b1dc19f5a7b309f811df",
+   "bytes": 333698,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "hep-th/0405111v3",
+   "category": "hep-th",
+   "year": 2004,
+   "main": "geoentff.tex",
+   "url": "https://export.arxiv.org/e-print/hep-th/0405111v3",
+   "sha256": "8b37755662355f15ec65a9c9e8ae66934c2cec009df4d8a417945e5f9a405c26",
+   "bytes": 23398,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "physics/0503061v1",
+   "category": "physics.soc-ph",
+   "year": 2005,
+   "main": "weight.tex",
+   "url": "https://export.arxiv.org/e-print/physics/0503061v1",
+   "sha256": "2c78c5e1cff29c14875e02339fb1418c1f453bfd2ea1d68e875054dd05e7b479",
+   "bytes": 533139,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "0708.1515v1",
+   "category": "astro-ph",
+   "year": 2007,
+   "main": "ms.tex",
+   "url": "https://export.arxiv.org/e-print/0708.1515v1",
+   "sha256": "4dcfc0e8d0148a28ebb09a91b049f463870af9fbf4e6c0f6c7634bafb5a25271",
+   "bytes": 2223858,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "0804.0165v1",
+   "category": "physics.soc-ph",
+   "year": 2008,
+   "main": "extended_sznajd.tex",
+   "url": "https://export.arxiv.org/e-print/0804.0165v1",
+   "sha256": "8cb0cd4438dd4af934a11eaa7de3687d1d2952a15c4ffc28df88a4e99ac9433d",
+   "bytes": 99937,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "0903.2161v1",
+   "category": "hep-ph",
+   "year": 2009,
+   "main": "so10mutau.tex",
+   "url": "https://export.arxiv.org/e-print/0903.2161v1",
+   "sha256": "2ad315419a173f7c6698c19bc28a2e98e3fac2c15b237453bf72c7eb5f18817a",
+   "bytes": 279287,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1003.4334v1",
+   "category": "math.MG",
+   "year": 2010,
+   "main": "InfiniteBG.MSJ-SI2009.final.tex",
+   "url": "https://export.arxiv.org/e-print/1003.4334v1",
+   "sha256": "e5bbb01d3dfe23c15e58116996173d8bfc978383e57239a0e67fcb5f6c4c22fe",
+   "bytes": 14476,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1107.1949v2",
+   "category": "physics.flu-dyn",
+   "year": 2011,
+   "main": "faraday_phase.tex",
+   "url": "https://export.arxiv.org/e-print/1107.1949v2",
+   "sha256": "07ec650733cdbe26391d7cb38a32aa633a7b0b90888aa1cb255957a4d608574b",
+   "bytes": 376792,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1201.0315v2",
+   "category": "hep-ph",
+   "year": 2012,
+   "main": "zprime_long.tex",
+   "url": "https://export.arxiv.org/e-print/1201.0315v2",
+   "sha256": "237a2d064289803edd98de436c20b4663fdbedd49685d43b186f39cf3f199558",
+   "bytes": 1387220,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1407.7834v3",
+   "category": "math.GR",
+   "year": 2014,
+   "main": "Main.tex",
+   "url": "https://export.arxiv.org/e-print/1407.7834v3",
+   "sha256": "30db34db3be6cbef0a0503bcad209ba738c2600146bd2c476d39ab86b069cb69",
+   "bytes": 318863,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1501.03531v2",
+   "category": "cond-mat.supr-con",
+   "year": 2015,
+   "main": "superfluid140.tex",
+   "url": "https://export.arxiv.org/e-print/1501.03531v2",
+   "sha256": "2d1476349c6c4f703d54d582ef6bb76ddfad500e98683d8d723d32e67dd8b03b",
+   "bytes": 81956,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1609.08285v1",
+   "category": "physics.med-ph",
+   "year": 2016,
+   "main": "classi2.tex",
+   "url": "https://export.arxiv.org/e-print/1609.08285v1",
+   "sha256": "459cf741dd3ea65c3e509a8dc3437e28e0575a8f8fffbda352e97e89809d406f",
+   "bytes": 76449,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1712.03205v1",
+   "category": "math-ph",
+   "year": 2017,
+   "main": "PaperKZB.tex",
+   "url": "https://export.arxiv.org/e-print/1712.03205v1",
+   "sha256": "72c233bb316fe77f32677fd8c7b717e331e319f20330d0a9062d336810adb984",
+   "bytes": 66333,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1812.00282v1",
+   "category": "cs.NI",
+   "year": 2018,
+   "main": "VATE_a_trade-off_between_memory_and_preserving_time_for_high_accuracy_cardinalities_estimation_under_sliding_time_window.tex",
+   "url": "https://export.arxiv.org/e-print/1812.00282v1",
+   "sha256": "c03382a8fe210abcf2d20f617466c932aaaf949e85c625a5fd5f14cb012e5967",
+   "bytes": 1635536,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "2002.04748v2",
+   "category": "astro-ph.SR",
+   "year": 2020,
+   "main": "snr-paper.tex",
+   "url": "https://export.arxiv.org/e-print/2002.04748v2",
+   "sha256": "174fbb72d744b598c0f742452f9ced1701b0926393f41c07fe445a63dae2feaf",
+   "bytes": 5855878,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "2109.12661v4",
+   "category": "math.OC",
+   "year": 2021,
+   "main": "NAHS_MatrixApproach_Arxiv_v4.tex",
+   "url": "https://export.arxiv.org/e-print/2109.12661v4",
+   "sha256": "97f2760a4b012383f917b2067818517ca9547e7fb95b0248158e539b1f8c9e0a",
+   "bytes": 272671,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "2211.06665v6",
+   "category": "cs.LG",
+   "year": 2022,
+   "main": "xrl.tex",
+   "url": "https://export.arxiv.org/e-print/2211.06665v6",
+   "sha256": "51fe9157fa5080dafa798a433013e7eaeeaf5eac6d7d7fdc89f12340953c0185",
+   "bytes": 679951,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "2303.05470v3",
+   "category": "cs.CV",
+   "year": 2023,
+   "main": "neurips_data_2023.tex",
+   "url": "https://export.arxiv.org/e-print/2303.05470v3",
+   "sha256": "bc7c753bcef38a4aaf1c1149c8d7bb6ebf979858995a112a47f1419312ee715b",
+   "bytes": 2880907,
+   "licence": "http://creativecommons.org/licenses/by/4.0/"
+  },
+  {
+   "id": "2406.07541v1",
+   "category": "cs.LG",
+   "year": 2024,
+   "main": "ecai-sample-and-instructions.tex",
+   "url": "https://export.arxiv.org/e-print/2406.07541v1",
+   "sha256": "f363da634f9c2ccedf38c45dde7411af506929f50f914784ece561af4edf26f0",
+   "bytes": 11010881,
+   "licence": "http://creativecommons.org/licenses/by/4.0/"
+  },
+  {
+   "id": "hep-ph/9509413v1",
+   "category": "hep-ph",
+   "year": 1995,
+   "main": "deco.tex",
+   "url": "https://export.arxiv.org/e-print/hep-ph/9509413v1",
+   "sha256": "1b23b0da85f181170c4c6ea34118817f9c92f46998c565cdb4b6cc65009f0953",
+   "bytes": 41623,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "nucl-th/9602042v1",
+   "category": "nucl-th",
+   "year": 1996,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/nucl-th/9602042v1",
+   "sha256": "ec4d4a7d35000a12e2603f1c8b9659dbcc92865c06bb3d74e4d6a5d3cbe18167",
+   "bytes": 6514,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "chao-dyn/9712001v1",
+   "category": "nlin.CD",
+   "year": 1997,
+   "main": "corr2.tex",
+   "url": "https://export.arxiv.org/e-print/chao-dyn/9712001v1",
+   "sha256": "d94d4e4aa0f07ae8eba056965a77f5332d56b436867dece991bc65eb66a9ed7b",
+   "bytes": 23695,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "quant-ph/9804074v1",
+   "category": "quant-ph",
+   "year": 1998,
+   "main": "k_text.tex",
+   "url": "https://export.arxiv.org/e-print/quant-ph/9804074v1",
+   "sha256": "3f32459c06525d846b4588cd5d48aa55dae59dead6a1cf2e5850f62c7487bfa1",
+   "bytes": 133650,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "math-ph/0011017v1",
+   "category": "math-ph",
+   "year": 2000,
+   "main": "hvpseds.tex",
+   "url": "https://export.arxiv.org/e-print/math-ph/0011017v1",
+   "sha256": "811f8df9ffcdab98add3c2637c381c805e168316fbef48fef45e88de11f5b4c2",
+   "bytes": 17363,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "hep-ph/0111269v2",
+   "category": "hep-ph",
+   "year": 2001,
+   "main": "lowerbd6.tex",
+   "url": "https://export.arxiv.org/e-print/hep-ph/0111269v2",
+   "sha256": "f1996e49231d04edd443e4b759bf1a3475df2f926285f8da582e77a7d3119444",
+   "bytes": 33467,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "astro-ph/0208396v1",
+   "category": "astro-ph",
+   "year": 2002,
+   "main": "ppthroughput.tex",
+   "url": "https://export.arxiv.org/e-print/astro-ph/0208396v1",
+   "sha256": "f7e9fb9602b3c4546b2477dc37fa1d1f241b9bcad1689d6b5019f0c9d00a492a",
+   "bytes": 107287,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "math-ph/0303021v1",
+   "category": "math-ph",
+   "year": 2003,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/math-ph/0303021v1",
+   "sha256": "d92153b8e3089ce7de54096865cd3911a18615c252c7f75a17f8fbba292aba67",
+   "bytes": 19473,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "cond-mat/0407655v2",
+   "category": "cond-mat.mes-hall",
+   "year": 2004,
+   "main": "noise-ep3.tex",
+   "url": "https://export.arxiv.org/e-print/cond-mat/0407655v2",
+   "sha256": "78236d28f29be16b4859c218799deb6aba1a145e3e6805ece4748afd540ec262",
+   "bytes": 100259,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "quant-ph/0506062v2",
+   "category": "quant-ph",
+   "year": 2005,
+   "main": "DanosKashefi-flow-pra.tex",
+   "url": "https://export.arxiv.org/e-print/quant-ph/0506062v2",
+   "sha256": "310af5cdba9797b1a1af2be79d6a862c09b5df429b055d15ca897f6ed0d03e7b",
+   "bytes": 73068,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "cond-mat/0608135v3",
+   "category": "cond-mat.other",
+   "year": 2006,
+   "main": "text.tex",
+   "url": "https://export.arxiv.org/e-print/cond-mat/0608135v3",
+   "sha256": "4fdb8920e38069f7eb32a973808930a3dac208b9ce4e494b7613c315c25ca5e5",
+   "bytes": 384551,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "0704.1239v4",
+   "category": "hep-th",
+   "year": 2007,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/0704.1239v4",
+   "sha256": "91e8195542632b8a63a2698e7d3449283c16a5d04a7a2d96934bffc25940e0fc",
+   "bytes": 14752,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "0805.3343v3",
+   "category": "cond-mat.supr-con",
+   "year": 2008,
+   "main": "FeAsprl2.tex",
+   "url": "https://export.arxiv.org/e-print/0805.3343v3",
+   "sha256": "798f2cc1ab47f016d76e4197077b6aca5167a57a9033eaeff36839f88b53204b",
+   "bytes": 468872,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "0907.0169v1",
+   "category": "physics.ins-det",
+   "year": 2009,
+   "main": "P_magn_TDR.tex",
+   "url": "https://export.arxiv.org/e-print/0907.0169v1",
+   "sha256": "611ae7575d70aa907ddc4208dcd5cc31f60a74adcd08a75d8f40649b3b16e7e8",
+   "bytes": 14175910,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1004.0632v1",
+   "category": "hep-th",
+   "year": 2010,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/1004.0632v1",
+   "sha256": "276318adf4340c721512212f4a72192dcb8f8789c426c6f418d4a8e64ef58b65",
+   "bytes": 65835,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1103.1930v2",
+   "category": "cond-mat.mtrl-sci",
+   "year": 2011,
+   "main": "NaCoO-v15.tex",
+   "url": "https://export.arxiv.org/e-print/1103.1930v2",
+   "sha256": "d5ef62157ad9284fc450f04736c42c09b066756936d2575689575bf7a154c3c7",
+   "bytes": 761942,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1207.0452v1",
+   "category": "quant-ph",
+   "year": 2012,
+   "main": "IPIK.tex",
+   "url": "https://export.arxiv.org/e-print/1207.0452v1",
+   "sha256": "f414159c58b5a15bcb1625df368e9abb9633643383ec167fca01abfdfd470d7b",
+   "bytes": 326462,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1401.5402v2",
+   "category": "quant-ph",
+   "year": 2014,
+   "main": "paperver_19.tex",
+   "url": "https://export.arxiv.org/e-print/1401.5402v2",
+   "sha256": "832843d0173e1a837565426a0f1f317c7871d7d959ed1642953c98481a065f7a",
+   "bytes": 1712594,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1504.01553v2",
+   "category": "nlin.PS",
+   "year": 2015,
+   "main": "jfm_RSS_revised.tex",
+   "url": "https://export.arxiv.org/e-print/1504.01553v2",
+   "sha256": "9be782924b789e7e52aae60f9615d8687f622b8b557e494322561cb92f302dcd",
+   "bytes": 2019919,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1607.04518v1",
+   "category": "physics.soc-ph",
+   "year": 2016,
+   "main": "EmpStudSocGroup.tex",
+   "url": "https://export.arxiv.org/e-print/1607.04518v1",
+   "sha256": "9c7d86e4c13a5a454facc51b15d8cdb784be267b035f830bf2c661a65735b860",
+   "bytes": 7521333,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1712.03612v3",
+   "category": "hep-ex",
+   "year": 2017,
+   "main": "draft.tex",
+   "url": "https://export.arxiv.org/e-print/1712.03612v3",
+   "sha256": "6a8653c49adcaf9915b0e66a2d518d400d167c0e360438968399954775fea5e1",
+   "bytes": 70915,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1811.09333v1",
+   "category": "nucl-ex",
+   "year": 2018,
+   "main": "isomeric_ratios.tex",
+   "url": "https://export.arxiv.org/e-print/1811.09333v1",
+   "sha256": "6d80b61485e50fb65e4d52785bbfd0267e942b4d9e7d4c46a91d90e73eb97bf7",
+   "bytes": 117441,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "2009.00625v1",
+   "category": "astro-ph.GA",
+   "year": 2020,
+   "main": "YEPSIII_astroph.tex",
+   "url": "https://export.arxiv.org/e-print/2009.00625v1",
+   "sha256": "dfb8d41b818a812b71ff987568252cdd396da16f4c210f2f29f6bd08cd2bebef",
+   "bytes": 261448,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "2105.04377v2",
+   "category": "math.MG",
+   "year": 2021,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/2105.04377v2",
+   "sha256": "f5fdb697ab0046e73ff481964d2bb69de811acbb638e5ac34db6c01a6be606a3",
+   "bytes": 14851,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "2206.12305v2",
+   "category": "quant-ph",
+   "year": 2022,
+   "main": "main_paper.tex",
+   "url": "https://export.arxiv.org/e-print/2206.12305v2",
+   "sha256": "6866add0bf915f06c2f997c1bf8f4cc05516ead70bfb71e76884f4a9f3274d95",
+   "bytes": 683776,
+   "licence": "http://creativecommons.org/licenses/by/4.0/"
+  },
+  {
+   "id": "2307.12788v1",
+   "category": "cs.SI",
+   "year": 2023,
+   "main": "propaganda_strategies.tex",
+   "url": "https://export.arxiv.org/e-print/2307.12788v1",
+   "sha256": "fabc4177bef98bba051862acae7761e0a6d884eb81df107873b1865d2024dcbf",
+   "bytes": 306800,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "2411.01415v1",
+   "category": "stat.CO",
+   "year": 2024,
+   "main": "elsarticle-v2.tex",
+   "url": "https://export.arxiv.org/e-print/2411.01415v1",
+   "sha256": "064b6c30bb92bc7dea7dc47a3de45edde90007854979abdcc830a598988bde88",
+   "bytes": 205771,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "astro-ph/9505128v1",
+   "category": "astro-ph",
+   "year": 1995,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/astro-ph/9505128v1",
+   "sha256": "280b2c2ed45ef67ed5303af577d05acec9d1e23717db237ae37475a8f389bc67",
+   "bytes": 14692,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "cmp-lg/9606030v1",
+   "category": "cs.CL",
+   "year": 1996,
+   "main": "engelson-dagan.tex",
+   "url": "https://export.arxiv.org/e-print/cmp-lg/9606030v1",
+   "sha256": "57bccb3eb2734bea4ae60a5f2017017405570f88c547fcc5e70c34fff47c9c65",
+   "bytes": 25478,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "q-alg/9708029v1",
+   "category": "math.QA",
+   "year": 1997,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/q-alg/9708029v1",
+   "sha256": "b1bd5850b99df4d6b86af059b4e767224f7899e4d843bf66573ed939aa7f9304",
+   "bytes": 13285,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "hep-ph/9807465v1",
+   "category": "hep-ph",
+   "year": 1998,
+   "main": "multig.tex",
+   "url": "https://export.arxiv.org/e-print/hep-ph/9807465v1",
+   "sha256": "6df8264131ef377f215601ab8d4067cada190ae079fb3140f4b66082ff047265",
+   "bytes": 121511,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "gr-qc/9903048v1",
+   "category": "gr-qc",
+   "year": 1999,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/gr-qc/9903048v1",
+   "sha256": "10491fe60147c2477c8c6b43639db1235e9ae08f2e0956c64a34602ca6a9fbf2",
+   "bytes": 3994,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "hep-ph/0007142v1",
+   "category": "hep-ph",
+   "year": 2000,
+   "main": "finale.tex",
+   "url": "https://export.arxiv.org/e-print/hep-ph/0007142v1",
+   "sha256": "48142c8d729c6d58cb4afcd066f8e1afa90b43eeccc81fa2032c9cfd0d45833b",
+   "bytes": 35533,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "hep-lat/0110162v1",
+   "category": "hep-lat",
+   "year": 2001,
+   "main": "l01stud2.tex",
+   "url": "https://export.arxiv.org/e-print/hep-lat/0110162v1",
+   "sha256": "c1269865af9ffd06f73cdc7c462bc268fe36a8ae0ff9d4bf386e96de31fa5a65",
+   "bytes": 8484,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "nlin/0206012v1",
+   "category": "nlin.SI",
+   "year": 2002,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/nlin/0206012v1",
+   "sha256": "7ed3af53276d1b782f345708a4327a5cb0556fcef54cd0a2eb02b9c130c46192",
+   "bytes": 10224,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "math/0306034v1",
+   "category": "math.CO",
+   "year": 2003,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/math/0306034v1",
+   "sha256": "b8da0051c43735ce9098523756f74764eac1ffcbc77118d18ca1b667ea6fe644",
+   "bytes": 8621,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "quant-ph/0401141v2",
+   "category": "quant-ph",
+   "year": 2004,
+   "main": "ion_quantum_search1.tex",
+   "url": "https://export.arxiv.org/e-print/quant-ph/0401141v2",
+   "sha256": "5d3d49a35d17763472eee7d995705fe7b67f848a301e0f14fba6b94e90396b3d",
+   "bytes": 505614,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "cond-mat/0501369v1",
+   "category": "cond-mat.mtrl-sci",
+   "year": 2005,
+   "main": "two_voids.tex",
+   "url": "https://export.arxiv.org/e-print/cond-mat/0501369v1",
+   "sha256": "28f23a1a73d0ddead1655951d359788d897ca73d3194a07151bd7e4446a22b10",
+   "bytes": 724686,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "physics/0604217v1",
+   "category": "physics.chem-ph",
+   "year": 2006,
+   "main": "Paper7.tex",
+   "url": "https://export.arxiv.org/e-print/physics/0604217v1",
+   "sha256": "ce44ee1105220ed427bf42837e0ef6c7def9d33c90dab8360f6f04f57fb9dd9d",
+   "bytes": 396495,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "0710.0865v1",
+   "category": "cs.IT",
+   "year": 2007,
+   "main": "allerton_wiretapfdrev.tex",
+   "url": "https://export.arxiv.org/e-print/0710.0865v1",
+   "sha256": "29f61589faacac488c7afceff0e308b932035956c5c4b2fbc7cc12b386d2eb00",
+   "bytes": 95849,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "0810.4160v1",
+   "category": "hep-th",
+   "year": 2008,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/0810.4160v1",
+   "sha256": "00ac208ae2be342c6e0e3ec6fab34911cdda935aeb1de4ac151e7e597076bc9d",
+   "bytes": 23649,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "0904.1346v3",
+   "category": "math.AP",
+   "year": 2009,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/0904.1346v3",
+   "sha256": "2574a4fa70bee38f709e1f80eb533c7221d6e725835a9063535e69cdebb0c3f3",
+   "bytes": 12217,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1008.2057v2",
+   "category": "astro-ph.GA",
+   "year": 2010,
+   "main": "DDBB.TEX",
+   "url": "https://export.arxiv.org/e-print/1008.2057v2",
+   "sha256": "db3d815359fa3e1ef7115bf8bd6fdc341137b984737b52b5395fe4d05c1fb39f",
+   "bytes": 151958,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1102.0060v1",
+   "category": "nucl-ex",
+   "year": 2011,
+   "main": "hix2010_peng.tex",
+   "url": "https://export.arxiv.org/e-print/1102.0060v1",
+   "sha256": "5f4a9bca9e52484fc5946f35b4e5689e2a2833ec370be6dc762d7a89126fcef8",
+   "bytes": 23090,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1201.1514v1",
+   "category": "cond-mat.mes-hall",
+   "year": 2012,
+   "main": "domainpaperMatsLastSubmit.tex",
+   "url": "https://export.arxiv.org/e-print/1201.1514v1",
+   "sha256": "ed1e8e548695b49dc215d8b3b064360e0675d17c9ab8807ca54ce7d1746e5209",
+   "bytes": 143762,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1306.0319v2",
+   "category": "math.AP",
+   "year": 2013,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/1306.0319v2",
+   "sha256": "9e0b3a32858371f9b234af5576245bba8ea1ef75008bc28156a5ccc8cb332ed6",
+   "bytes": 26614,
+   "licence": "http://creativecommons.org/licenses/by/3.0/"
+  },
+  {
+   "id": "1405.0492v1",
+   "category": "astro-ph.GA",
+   "year": 2014,
+   "main": "clustering_bzk.tex",
+   "url": "https://export.arxiv.org/e-print/1405.0492v1",
+   "sha256": "e1d60451334e2a0d89d680a6cd3426e67be463d989ac0a20a72aab8c7036c3dc",
+   "bytes": 1261281,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1507.04320v2",
+   "category": "math.GT",
+   "year": 2015,
+   "main": "qgflows_closing_r3.tex",
+   "url": "https://export.arxiv.org/e-print/1507.04320v2",
+   "sha256": "7f03f2cc2688bf0bc43184febe0fb895a524fa411161e091a5ae8bc44412690d",
+   "bytes": 525241,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1610.09782v2",
+   "category": "cs.IT",
+   "year": 2016,
+   "main": "paper_v6.tex",
+   "url": "https://export.arxiv.org/e-print/1610.09782v2",
+   "sha256": "3ab10644c5b92b2861c599cdb91ad4af1738491c9b0ba6e9a6594df632d6d040",
+   "bytes": 45299,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1708.09154v1",
+   "category": "math.NA",
+   "year": 2017,
+   "main": "Airy_mKdV.tex",
+   "url": "https://export.arxiv.org/e-print/1708.09154v1",
+   "sha256": "15260bca8deb184597f184824bb7eb4028524cd2afd0fcc34dc5d932b18c6cb0",
+   "bytes": 248202,
+   "licence": "http://creativecommons.org/licenses/by/4.0/"
+  },
+  {
+   "id": "1807.09659v1",
+   "category": "cs.LG",
+   "year": 2018,
+   "main": "CBMMmemo91_ver40.tex",
+   "url": "https://export.arxiv.org/e-print/1807.09659v1",
+   "sha256": "951315c2960c841e155db4361d04b299df571b625faef76ce8775d4336036cdb",
+   "bytes": 1749407,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "2011.11190v1",
+   "category": "cs.CV",
+   "year": 2020,
+   "main": "root.tex",
+   "url": "https://export.arxiv.org/e-print/2011.11190v1",
+   "sha256": "ed67b4cb2b858a5116f3c83794b51b86c0e13a20d6d2ac22f499c15ba9d5d396",
+   "bytes": 5625924,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "2101.04664v2",
+   "category": "hep-ph",
+   "year": 2021,
+   "main": "main.tex",
+   "url": "https://export.arxiv.org/e-print/2101.04664v2",
+   "sha256": "c486edfcdd79510a53acfeb59931cbb1ff82d6a28858d85500296ccc41d4a866",
+   "bytes": 2894021,
+   "licence": "http://creativecommons.org/licenses/by/4.0/"
+  },
+  {
+   "id": "2212.14544v1",
+   "category": "math.PR",
+   "year": 2022,
+   "main": "exp_weights_Dec2022.tex",
+   "url": "https://export.arxiv.org/e-print/2212.14544v1",
+   "sha256": "0d7c2f15f8d150b0e85e2cb8beabec023ae119c41f2042a9b23e010fc2c56029",
+   "bytes": 34915,
+   "licence": "http://creativecommons.org/licenses/by/4.0/"
+  },
+  {
+   "id": "2304.10047v2",
+   "category": "quant-ph",
+   "year": 2023,
+   "main": "revised_manuscript1228.tex",
+   "url": "https://export.arxiv.org/e-print/2304.10047v2",
+   "sha256": "ecb9e25f5e88ed90c8d0f1682ae9b6aba7ffaa6edf591f4bb42f6b93391397bf",
+   "bytes": 7022631,
+   "licence": "http://creativecommons.org/licenses/by-nc-sa/4.0/"
+  },
+  {
+   "id": "2401.11279v2",
+   "category": "math.AP",
+   "year": 2024,
+   "main": "ms-high-contrast-siam-style.tex",
+   "url": "https://export.arxiv.org/e-print/2401.11279v2",
+   "sha256": "b09f5d8cce6080bfc138ef025485aaf751938d7eaabc848c99605ca816f97d3f",
+   "bytes": 361447,
+   "licence": "http://creativecommons.org/licenses/by/4.0/"
+  },
+  {
+   "id": "solv-int/9512005v1",
+   "category": "nlin.SI",
+   "year": 1995,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/solv-int/9512005v1",
+   "sha256": "0273da15cc9094cbd427d7e6e72fa5912bba7616b84274871c30b2c51147365c",
+   "bytes": 7079,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "funct-an/9605005v2",
+   "category": "math.FA",
+   "year": 1996,
+   "main": "9605005.tex",
+   "url": "https://export.arxiv.org/e-print/funct-an/9605005v2",
+   "sha256": "3d19da30d8ea741b7b69c171808b3de4b8ad8ceb6ad182fedf4a30744ce19814",
+   "bytes": 13740,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "hep-ex/9707036v1",
+   "category": "hep-ex",
+   "year": 1997,
+   "main": "nimtank.tex",
+   "url": "https://export.arxiv.org/e-print/hep-ex/9707036v1",
+   "sha256": "8835f2a397aecea2c01357b1df26323c619b627cc1e27dc35fd2149bbaf3d138",
+   "bytes": 53745,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "solv-int/9812029v1",
+   "category": "nlin.SI",
+   "year": 1998,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/solv-int/9812029v1",
+   "sha256": "0a4334a1cc3b908dc5b9ef471d5931dda26537163acd3d806abda7206bdfa659",
+   "bytes": 8061,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "astro-ph/9910413v1",
+   "category": "astro-ph",
+   "year": 1999,
+   "main": "ms2.tex",
+   "url": "https://export.arxiv.org/e-print/astro-ph/9910413v1",
+   "sha256": "4a14b6ac85ac0a690ac8365454d80e5ca928bf7800410eab124f4065404311c2",
+   "bytes": 46142,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "nlin/0002028v1",
+   "category": "nlin.CD",
+   "year": 2000,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/nlin/0002028v1",
+   "sha256": "dae38660d0e9aa959febbdf4239844ddcb0d56f236e053a82f453226872b6299",
+   "bytes": 26705,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "quant-ph/0112013v1",
+   "category": "quant-ph",
+   "year": 2001,
+   "main": "single18_1.tex",
+   "url": "https://export.arxiv.org/e-print/quant-ph/0112013v1",
+   "sha256": "593e8fc256c9443c6d92e4d7a0948916992c60c283bba34a26d9cafbdfa560cb",
+   "bytes": 47387,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "nucl-th/0201079v1",
+   "category": "nucl-th",
+   "year": 2002,
+   "main": "fusion.tex",
+   "url": "https://export.arxiv.org/e-print/nucl-th/0201079v1",
+   "sha256": "72a13c2686d9dfc547153305d73e7e7ad032dad2332e9c86175216c119b1bbe1",
+   "bytes": 368324,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "hep-ph/0309175v2",
+   "category": "hep-ph",
+   "year": 2003,
+   "main": "haged1.tex",
+   "url": "https://export.arxiv.org/e-print/hep-ph/0309175v2",
+   "sha256": "bdb64143d9666df07334dd987302304f200bbc915fe14de3b012589362e2d00a",
+   "bytes": 14604,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "cond-mat/0404646v1",
+   "category": "cond-mat.supr-con",
+   "year": 2004,
+   "main": "paper_02.tex",
+   "url": "https://export.arxiv.org/e-print/cond-mat/0404646v1",
+   "sha256": "743cd984df1f6b5ab6568531c7aa534479319f798d5a9cf11c54fe858375463c",
+   "bytes": 178427,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "physics/0505052v1",
+   "category": "physics.flu-dyn",
+   "year": 2005,
+   "main": "cmagnforce.tex",
+   "url": "https://export.arxiv.org/e-print/physics/0505052v1",
+   "sha256": "d4ca1b6610a03864124cc49e1acb90fbbea1f71ca547a62dc076d07623a239bd",
+   "bytes": 198298,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "nlin/0603060v2",
+   "category": "nlin.CD",
+   "year": 2006,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/nlin/0603060v2",
+   "sha256": "a9a985feecebea531a7e6b99fc0d13dc5313a67c90b67d7833e34dcf68756df8",
+   "bytes": 18344,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "0710.4790v1",
+   "category": "math-ph",
+   "year": 2007,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/0710.4790v1",
+   "sha256": "5eb7ff6cef60c7c4825b839c5303eb9e99c1872300525e01ad8a6e2126af9742",
+   "bytes": 8001,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "0812.0080v3",
+   "category": "math.RA",
+   "year": 2008,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/0812.0080v3",
+   "sha256": "ed007af606fb9a3d6254f3939594794ef70b443593a9c45b18c55a232b3ed794",
+   "bytes": 25336,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "0912.3559v3",
+   "category": "cond-mat.quant-gas",
+   "year": 2009,
+   "main": "LongTI9.tex",
+   "url": "https://export.arxiv.org/e-print/0912.3559v3",
+   "sha256": "aee7fb367611cc5331c59f7a53505607a6d0fef81cd6c8486242c014c6efc923",
+   "bytes": 2241643,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1003.5559v3",
+   "category": "cond-mat.supr-con",
+   "year": 2010,
+   "main": "slcolambda_v14.tex",
+   "url": "https://export.arxiv.org/e-print/1003.5559v3",
+   "sha256": "410dd616c9c0b008519c38209dc6ff6c30278c0216620a670167a2b863f6aade",
+   "bytes": 135650,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1107.4556v2",
+   "category": "gr-qc",
+   "year": 2011,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/1107.4556v2",
+   "sha256": "08480413b91fe9fe55993480e331de11f33a24a69cdeeef08814edefd69ab9a8",
+   "bytes": 27616,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1210.5265v1",
+   "category": "nlin.SI",
+   "year": 2012,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/1210.5265v1",
+   "sha256": "e7dadefac60e5648d0502d203eea44aad939df23ea0b62d3548151ea7913638a",
+   "bytes": 12229,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1304.4556v2",
+   "category": "math.DS",
+   "year": 2013,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/1304.4556v2",
+   "sha256": "fc14c494db3b11ec6ccc87f4630d90417c7a2796d9035ea3e57a52ca85999214",
+   "bytes": 35172,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1410.3456v3",
+   "category": "q-bio.PE",
+   "year": 2014,
+   "main": "PR_gene_mating_2020_TIB_v3_arXiv.tex",
+   "url": "https://export.arxiv.org/e-print/1410.3456v3",
+   "sha256": "6ea11a1167074b116ed63f03ec38ef6c08e2bd023db5f531d4f9330f5a999d96",
+   "bytes": 1797220,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1503.02421v2",
+   "category": "physics.comp-ph",
+   "year": 2015,
+   "main": "SBB.tex",
+   "url": "https://export.arxiv.org/e-print/1503.02421v2",
+   "sha256": "d2b25de5d8d18b553cddf099c152bd35f6b9b3a7700ca335df1f0899850710c4",
+   "bytes": 147803,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1612.04212v1",
+   "category": "cond-mat.stat-mech",
+   "year": 2016,
+   "main": "poly_short_v3.tex",
+   "url": "https://export.arxiv.org/e-print/1612.04212v1",
+   "sha256": "9f2c9420f854d686f760c69c95df5c43c587642a0430cb369861db73db48fa99",
+   "bytes": 303347,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1710.08869v1",
+   "category": "hep-ph",
+   "year": 2017,
+   "main": "r2017.tex",
+   "url": "https://export.arxiv.org/e-print/1710.08869v1",
+   "sha256": "ee2d3763904b52e8640b70a6d6f34e654e65e3399c036049183deb2c32eb14d2",
+   "bytes": 632351,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1803.04320v1",
+   "category": "physics.atm-clus",
+   "year": 2018,
+   "main": "mainn.tex",
+   "url": "https://export.arxiv.org/e-print/1803.04320v1",
+   "sha256": "ad53368a5e542ee3dbb9e60767fc1a2ef776244629804db36a1bd40d4f559411",
+   "bytes": 3663050,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1909.03931v1",
+   "category": "nucl-th",
+   "year": 2019,
+   "main": "crr9.TEX",
+   "url": "https://export.arxiv.org/e-print/1909.03931v1",
+   "sha256": "ef15731df01739866dd37cbb6461b2450440f10625e2f7364e11788417f2eeec",
+   "bytes": 296770,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "2007.14306v1",
+   "category": "eess.SY",
+   "year": 2020,
+   "main": "EMPC_Comp.tex",
+   "url": "https://export.arxiv.org/e-print/2007.14306v1",
+   "sha256": "4cef3d9fde1091f7ebb90ed3ed10c1d6352ac9ccfaf884ff8c0e088e04644989",
+   "bytes": 904217,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "2109.10907v2",
+   "category": "hep-th",
+   "year": 2021,
+   "main": "elliptic-submission-v2.tex",
+   "url": "https://export.arxiv.org/e-print/2109.10907v2",
+   "sha256": "6713b7e1271cb6c35df92f34f304dac6c856e826401faaa1ca128116029d0f37",
+   "bytes": 4038197,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "2207.12118v1",
+   "category": "cond-mat.mtrl-sci",
+   "year": 2022,
+   "main": "Main.tex",
+   "url": "https://export.arxiv.org/e-print/2207.12118v1",
+   "sha256": "c080a1a2b2ac0ef81b1f11c6555bfc0556a886759a83c563d04e63b8e2d9bb58",
+   "bytes": 3746344,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "2303.16717v1",
+   "category": "astro-ph.EP",
+   "year": 2023,
+   "main": "coralie-binaries.tex",
+   "url": "https://export.arxiv.org/e-print/2303.16717v1",
+   "sha256": "8e7f44857983c327b34735f22647b7e2b8cecd56469fb517ccb169f84567a356",
+   "bytes": 9364948,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "2406.08005v1",
+   "category": "cs.RO",
+   "year": 2024,
+   "main": "main.tex",
+   "url": "https://export.arxiv.org/e-print/2406.08005v1",
+   "sha256": "d18969d754ed8456c12c5500224524e2ba537b9155549a9f0b00676c025cea04",
+   "bytes": 449254,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "nucl-th/9501008v1",
+   "category": "nucl-th",
+   "year": 1995,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/nucl-th/9501008v1",
+   "sha256": "0bee315acc962db4431ffca8f5475258438a94f4bbfe548e58c890bde1d471bf",
+   "bytes": 29710,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "hep-lat/9602030v1",
+   "category": "hep-lat",
+   "year": 1996,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/hep-lat/9602030v1",
+   "sha256": "6e0096e947588f081cc65c5dff40261b2767a17763ea32057f3116b15ec25761",
+   "bytes": 9950,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "quant-ph/9707004v1",
+   "category": "quant-ph",
+   "year": 1997,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/quant-ph/9707004v1",
+   "sha256": "c46cd54862978eed6081746d5b3b172486a6407c5883177ac3f2596521bc6bc0",
+   "bytes": 15167,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "math/9808100v1",
+   "category": "math.OA",
+   "year": 1998,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/math/9808100v1",
+   "sha256": "3e6076fc45b11420ea6172de391f750014f58e395bc8295b88bc3aa6644d5a4b",
+   "bytes": 57210,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "hep-ph/9906203v1",
+   "category": "hep-ph",
+   "year": 1999,
+   "main": "bcox.tex",
+   "url": "https://export.arxiv.org/e-print/hep-ph/9906203v1",
+   "sha256": "d4dbe4c03b03b9922370e14da94583203a94348d05d85c7a53df2d728eca1211",
+   "bytes": 23129,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "quant-ph/0009051v3",
+   "category": "quant-ph",
+   "year": 2000,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/quant-ph/0009051v3",
+   "sha256": "2a1bd529633aaaceeb3f4e77f32a32fafc1a1fd3d72879efdfa1336f70ae2bda",
+   "bytes": 4438,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "math-ph/0103019v3",
+   "category": "math-ph",
+   "year": 2001,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/math-ph/0103019v3",
+   "sha256": "7b935fb0c017e2a3ae7a9ee8018fd96eb92865adc92917f9679e24ace34a64ae",
+   "bytes": 32615,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "cond-mat/0205202v1",
+   "category": "cond-mat.mtrl-sci",
+   "year": 2002,
+   "main": "Paper.tex",
+   "url": "https://export.arxiv.org/e-print/cond-mat/0205202v1",
+   "sha256": "02136217b351fb68455134a6891375b1af2318988720958145eaeecfb924afec",
+   "bytes": 13051,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "cs/0308044v1",
+   "category": "cs.DS",
+   "year": 2003,
+   "main": "eqrank.tex",
+   "url": "https://export.arxiv.org/e-print/cs/0308044v1",
+   "sha256": "2890b462238c7ca69f7252104dc10ba21db70ab01f4050af42c148f21a925f22",
+   "bytes": 28087,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "hep-ph/0411368v1",
+   "category": "hep-ph",
+   "year": 2004,
+   "main": "kanemura-nufact04.tex",
+   "url": "https://export.arxiv.org/e-print/hep-ph/0411368v1",
+   "sha256": "3ad3ac82c015996782ed28fc9b9662eb0e5b50bacff6eca8003650fdf2e65773",
+   "bytes": 52735,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "math/0502269v1",
+   "category": "math.GR",
+   "year": 2005,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/math/0502269v1",
+   "sha256": "c63f6c364192fa85b02b0d1dd43972e87a1de5d11809d29a454eaf0a325a5b75",
+   "bytes": 5095,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "nlin/0608047v1",
+   "category": "nlin.SI",
+   "year": 2006,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/nlin/0608047v1",
+   "sha256": "0cb3b28e42be89b048dac23c4fb46efb58bd1e3c7c248a9592e250e589d05879",
+   "bytes": 15034,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "0707.1109v2",
+   "category": "math.GT",
+   "year": 2007,
+   "main": "paper.tex",
+   "url": "https://export.arxiv.org/e-print/0707.1109v2",
+   "sha256": "2df321f57b45393415185e5d91a573c476d06b336ed27a74e06d6fe7680ad1bf",
+   "bytes": 30527,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  }
+ ],
+ "skipped": {
+  "cs/0511054v1": "source not public",
+  "2202.04449v1": "PDF only",
+  "2207.08878v2": "PDF only",
+  "2307.03652v1": "PDF only",
+  "1005.5439v1": "PDF only",
+  "physics/0401071v1": "PDF only",
+  "q-bio/0412011v1": "PDF only",
+  "q-bio/0509016v1": "PDF only",
+  "0804.0678v1": "source not public",
+  "2203.02142v1": "PDF only",
+  "astro-ph/9508030v1": "no TeX source",
+  "1712.01761v2": "PDF only",
+  "0707.4232v2": "PDF only",
+  "0901.0159v1": "PDF only",
+  "1309.3688v1": "PDF only",
+  "1301.6738v1": "PDF only"
+ }
+}
