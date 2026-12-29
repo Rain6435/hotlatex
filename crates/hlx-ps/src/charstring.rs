@@ -113,6 +113,8 @@ impl Machine<'_> {
         if depth > MAX_DEPTH {
             return false;
         }
+        // Decryption and the way here take time too.
+        self.steps += program.len() / 64;
         let mut bytes = program.iter().copied();
         while let Some(byte) = bytes.next() {
             self.steps += 1;

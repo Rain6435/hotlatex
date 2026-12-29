@@ -238,3 +238,103 @@ fn damaged_figures_give_no_panic() {
         let _ = convert(&twice, &NoFonts);
     }
 }
+
+#[test]
+fn figures_cannot_use_up_the_memory_or_the_time() {
+    for program in [
+        "389 { 1000000 array } repeat",
+        "{ /a 1000000 array def a 0 a put } loop",
+        "/s 65000 string def { s cvn pop s 0 s 0 get 1 add 255 and put } loop",
+        "1000000 { clipsave } repeat 4900 { gsave } repeat { gstate } loop",
+        "1 1 200000 { pop 0 } for { counttomark pop } stopped { mark 1 1 200000 { } for \
+         { counttomark pop } loop } if",
+        "1900 { 1 dict begin } repeat { null pop } loop",
+        "/a 1000000 string def /b 1000000 string def { a b eq pop } loop",
+        "/a [1 1 1000 { } for] def { a aload pop a astore pop } loop",
+        "0 0 moveto 90000 { 1 1 rlineto } repeat { pathbbox pop pop pop pop } loop",
+        "0 0 moveto 90000 { 1 1 rlineto } repeat 9000 { clip } repeat 0 0 9 9 rectfill",
+        "0 6 { /a [ 100 { a } repeat ] def } repeat /a << /FunctionType 2 /N 1 >> def \
+         6 { /a [ 100 { a } repeat ] def } repeat << /ShadingType 2 /ColorSpace /DeviceRGB \
+         /Function a >> shfill",
+        "/s 1000000 string def { s /ASCIIHexDecode filter 9 string readstring pop pop } loop",
+    ] {
+        assert!(!warnings(program).is_empty(), "{program}");
+    }
+    // What is gone does not count.
+    passes("400 { 65000 string pop } repeat");
+    passes("300 { 10000 array pop } repeat");
+}
+
+#[test]
+fn nested_states_do_no_harm() {
+    passes("/x null def 20000 { [/Indexed /DeviceGray 0 { x }] pop /x gstate def } repeat");
+    passes(
+        "/x { 0 } def 20000 { [/Separation (a) /DeviceGray [ /x load /exec load ] cvx] pop } repeat",
+    );
+}
+
+#[test]
+fn numbers_are_as_exact_as_in_other_interpreters() {
+    let written = |number: &str, text: &str| {
+        passes(&format!("{number} 30 string cvs ({text}) same"));
+    };
+    written("200 3 div", "66.6667");
+    written("123456.789", "123457.0");
+    written("1e20", "1e+20");
+    written("0.00001", "1e-05");
+    written("-0.5", "-0.5");
+    written("0.0", "0.0");
+    passes(".29 100 mul cvi 29 same 0 0 .1 1 { pop 1 add } for 10 same");
+}
+
+#[test]
+fn restore_covers_all_changes_of_arrays() {
+    passes("/a [1 2] def save a 0 [5] putinterval restore a 0 get 1 same");
+    passes("/a matrix def save 3 3 a scale pop restore a 0 get 1.0 same");
+    passes(
+        "/a [1 2] def save 7 8 a astore pop save 5 6 a astore pop restore a 1 get 8 same \
+            restore a 1 get 2 same",
+    );
+    // Patterns have their own states, but not their own memory.
+    passes(
+        "/a 1 def save << /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 1 1] /XStep 1 \
+         /YStep 1 /PaintProc { pop save restore } >> matrix makepattern setpattern /a 2 def \
+         restore a 1 same",
+    );
+}
+
+#[test]
+fn transfer_functions_change_colors_and_images() {
+    let text = page("{ 1 exch sub } settransfer 0 setgray 0 0 9 9 rectfill");
+    assert!(text.contains("1 g\n"), "{text}");
+    let text = page("0.25 setgray { 1 exch sub } settransfer 0 0 9 9 rectfill");
+    assert!(
+        text.contains("0.749 g\n") || text.contains("0.75 g\n"),
+        "{text}"
+    );
+    let text = page("{ } settransfer 0.5 setgray 0 0 9 9 rectfill");
+    assert!(text.contains("0.5 g\n"), "{text}");
+    // Dots of one bit become bytes.
+    let text = page("{ 1 exch sub } settransfer 8 1 1 [8 0 0 1 0 0] (a) image");
+    assert!(
+        text.contains("\u{fffd}\0\0\u{fffd}\u{fffd}\u{fffd}\u{fffd}\0"),
+        "{text:?}"
+    );
+}
+
+#[test]
+fn images_may_have_fewer_rows_than_they_say() {
+    let source = format!("{HEADER}2 4 8 [2 0 0 4 0 0] currentfile image\nabcd");
+    let figure = convert(source.as_bytes(), &NoFonts).expect("a figure");
+    let text = String::from_utf8_lossy(&figure.pdf);
+    assert!(text.contains("/Width 2/Height 2"), "{text}");
+    // One source for each colour, with four bits.
+    let text = page("2 1 4 [2 0 0 1 0 0] <0f> <f0> <00> true 3 colorimage");
+    assert!(text.contains("\0\u{fffd}\0\u{fffd}\0\0"), "{text:?}");
+}
+
+#[test]
+fn exit_leaves_strings_and_handlers_do_not_hide_errors() {
+    passes("1 { (exit) cvx exec } loop 1 same");
+    passes("errordict /execstackoverflow { 1 } put /a { a 1 } def { a } stopped true same clear");
+}

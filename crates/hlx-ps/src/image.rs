@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::rc::Rc;
 
-use crate::graphics::{Space, Table};
+use crate::graphics::{Space, Table, Transfer};
 use crate::interpreter::Interpreter;
 use crate::matrix::Matrix;
 use crate::object::{Dict, Object, RANGE_CHECK, Res, Signal, TYPE_CHECK, UNDEFINED, Value};
@@ -12,6 +12,7 @@ use crate::stream::File;
 
 const MAX_SIDE: i64 = 60_000;
 
+#[derive(Clone)]
 struct Image {
     width: usize,
     height: usize,
@@ -111,7 +112,11 @@ impl Interpreter<'_> {
             }
         };
         let (width, height) = (side("Width")?, side("Height")?);
-        let bits = self.number_entry(dict, "BitsPerComponent").unwrap_or(1.0) as usize;
+        let bits = self.number_entry(dict, "BitsPerComponent").unwrap_or(1.0);
+        if ![1.0, 2.0, 4.0, 8.0, 12.0, 16.0].contains(&bits) {
+            return Err(RANGE_CHECK);
+        }
+        let bits = bits as usize;
         let matrix = self.entry(dict, "ImageMatrix").and_then(|m| m.as_numbers());
         let matrix = matrix.and_then(|matrix| Matrix::from_slice(&matrix));
         let decode = self.entry(dict, "Decode").and_then(|d| d.as_numbers());
@@ -225,7 +230,7 @@ impl Interpreter<'_> {
         let Some((_, body)) = self.mask_stream(&mask)? else {
             return Ok(());
         };
-        let number = self.output.add_object(body);
+        let number = self.output.add_object(body)?;
         self.draw(&image, &space, &format!("/Mask {number} 0 R"))
     }
 
@@ -236,9 +241,9 @@ impl Interpreter<'_> {
         self.reserve(length)?;
         if let [source] = sources {
             if let Value::File(file) = &source.value
-                && file.is_jpeg()
+                && let Some(jpeg) = file.read_jpeg()?
             {
-                return Ok(Data::Jpeg(file.read(usize::MAX)?));
+                return Ok(Data::Jpeg(jpeg));
             }
             return Ok(Data::Samples(self.read_source(source, length)?));
         }
@@ -287,10 +292,10 @@ impl Interpreter<'_> {
     // ----- Drawing --------------------------------------------------------------------------
 
     /// Maps the unit square of a PDF image to the page.
-    fn placement(&self, image: &Image) -> Res<Matrix> {
+    fn placement(&self, image: &Image, height: usize) -> Res<Matrix> {
         let inverse = image.matrix.inverse();
         let inverse = inverse.ok_or(Signal::Error("undefinedresult"))?;
-        let (width, height) = (image.width as f64, image.height as f64);
+        let (width, height) = (image.width as f64, height as f64);
         let unit = Matrix([width, 0.0, 0.0, -height, 0.0, height]);
         Ok(unit.then(inverse).then(self.state.ctm))
     }
@@ -303,9 +308,17 @@ impl Interpreter<'_> {
         if length == 0 {
             return Ok(None);
         }
+        // Rows that are missing stay unpainted.
+        let row = image.width.div_ceil(8);
+        let height = data.len() / row;
+        if height == 0 {
+            return Ok(None);
+        }
+        let mut data = data;
+        data.truncate(height * row);
         let mut dictionary = format!(
             "/Type/XObject/Subtype/Image/Width {}/Height {}/ImageMask true/BitsPerComponent 1",
-            image.width, image.height
+            image.width, height
         );
         if image.decode.as_deref() == Some(&[1.0, 0.0]) {
             dictionary.push_str("/Decode[1 0]");
@@ -313,10 +326,8 @@ impl Interpreter<'_> {
         if image.interpolate {
             dictionary.push_str("/Interpolate true");
         }
-        let mut data = data;
-        data.resize(length, 0);
         Ok(Some((
-            self.placement(image)?,
+            self.placement(image, height)?,
             packed_stream(&dictionary, &data),
         )))
     }
@@ -350,12 +361,14 @@ impl Interpreter<'_> {
     /// Draws an image that has a source for each component.
     fn draw_planes(&mut self, image: &Image, space: &Space, extra: &str) -> Res {
         let count = image.sources.len();
-        if count != space.components() || image.bits != 8 {
+        if count != space.components() || image.bits > 8 {
             self.warn("an image with several sources is missing".to_owned());
             return Err(RANGE_CHECK);
         }
-        let plane = image.width * image.height;
-        let length = plane.checked_mul(count).ok_or(RANGE_CHECK)?;
+        let plane = (image.width * image.bits).div_ceil(8) * image.height;
+        let pixels = image.width * image.height;
+        let length = pixels.checked_mul(count).ok_or(RANGE_CHECK)?;
+        self.reserve(length)?;
         let mut mixed = vec![0; length];
         let sources = image.sources.clone();
         // Procedures may read row by row from the same file.
@@ -381,11 +394,19 @@ impl Interpreter<'_> {
                 *bytes = self.read_source(source, plane)?;
             }
         }
+        let mut received = pixels;
         for (at, bytes) in planes.iter().enumerate() {
+            let bytes = expand(bytes, image, 1, |_, value| value);
+            received = received.min(bytes.len());
             for (pixel, byte) in mixed.chunks_mut(count).zip(bytes) {
-                pixel[at] = *byte;
+                pixel[at] = byte;
             }
         }
+        mixed.truncate(received * count);
+        let image = &Image {
+            bits: 8,
+            ..image.clone()
+        };
         self.finish_image(image, space, extra, Data::Samples(mixed), length)
     }
 
@@ -397,8 +418,18 @@ impl Interpreter<'_> {
         data: Data,
         length: usize,
     ) -> Res {
-        let matrix = self.placement(image)?;
         let (mut width, mut height) = (image.width, image.height);
+        let mut data = data;
+        if let Data::Samples(samples) = &mut data {
+            // Rows that are missing stay unpainted.
+            let row = length / height;
+            height = samples.len() / row;
+            if height == 0 {
+                return Ok(());
+            }
+            samples.truncate(height * row);
+        }
+        let matrix = self.placement(image, height)?;
         let name = match &data {
             // The number of components in the file is the one that counts.
             Data::Jpeg(bytes) => {
@@ -414,8 +445,37 @@ impl Interpreter<'_> {
             Data::Samples(_) => self.image_space(space, image.bits)?,
         };
         let (data, bits, name) = match data {
-            Data::Samples(mut samples) => {
-                samples.resize(length, 0);
+            Data::Samples(samples) => {
+                let tables = self.state.transfer.as_ref();
+                if let Some(tables) = tables.and_then(|transfer| transfer.tables.as_ref()) {
+                    let count = space.components();
+                    if image.bits <= 8 && matches!(space, Space::Gray | Space::Rgb | Space::Cmyk) {
+                        let decode = image.decode.as_deref().unwrap_or_default();
+                        let samples = expand(&samples, image, count, |at, value| {
+                            let low = decode.get(at * 2).copied().unwrap_or(0.0);
+                            let high = decode.get(at * 2 + 1).copied().unwrap_or(1.0);
+                            let value = low + value * (high - low);
+                            let table = &tables[if count == 1 { 3 } else { at }];
+                            let is_ink = count == 4;
+                            let light = if is_ink { 1.0 - value } else { value };
+                            let light = Transfer::apply(table, light);
+                            if is_ink { 1.0 - light } else { light }
+                        });
+                        let image = Image {
+                            bits: 8,
+                            decode: None,
+                            ..image.clone()
+                        };
+                        let transfer = self.state.transfer.take();
+                        let length = samples.len();
+                        let image = Image { height, ..image };
+                        let data = Data::Samples(samples);
+                        let result = self.finish_image(&image, space, extra, data, length);
+                        self.state.transfer = transfer;
+                        return result;
+                    }
+                    self.warn("a transfer function for an image is ignored".to_owned());
+                }
                 if name.is_empty() {
                     let samples = self.convert_samples(image, space, &samples)?;
                     (Data::Samples(samples), 8, "/DeviceRGB".to_owned())
@@ -512,7 +572,9 @@ impl Interpreter<'_> {
                         let parts: Vec<f64> = pixel.iter().map(|b| f64::from(*b) / 255.0).collect();
                         let color = self.color_in(space, &parts, 0)?.rgb();
                         let color = color.map(|part| (part * 255.0).round() as u8);
-                        known.insert(pixel, color);
+                        if known.len() < 1 << 20 {
+                            known.insert(pixel, color);
+                        }
                         color
                     }
                 },
@@ -549,6 +611,30 @@ fn is_default(decode: &[f64], space: &Space, bits: usize) -> bool {
         Space::Tint { .. } => decode.chunks(2).all(|pair| pair == [0.0, 1.0]),
         _ => decode.chunks(2).all(|pair| pair == [0.0, 1.0]),
     }
+}
+
+/// Gives each sample of up to 8 bits a byte. `map` gets the component and its value from 0 to 1.
+fn expand(samples: &[u8], image: &Image, count: usize, map: impl Fn(usize, f64) -> f64) -> Vec<u8> {
+    let (per_row, bits) = (image.width * count, image.bits);
+    let row = (per_row * bits).div_ceil(8).max(1);
+    let most = (1usize << bits) - 1;
+    // Each component has few values.
+    let tables: Vec<Vec<u8>> = (0..count)
+        .map(|component| {
+            let value = |value| map(component, value as f64 / most as f64);
+            let bytes = (0..=most).map(|at| (value(at) * 255.0).round() as u8);
+            bytes.collect()
+        })
+        .collect();
+    let mut bytes = Vec::with_capacity(samples.len() / row * per_row);
+    for row in samples.chunks_exact(row) {
+        for at in 0..per_row {
+            let bit = at * bits;
+            let value = usize::from(row[bit / 8]) >> (8 - bits - bit % 8) & most;
+            bytes.push(tables[at % count][value]);
+        }
+    }
+    bytes
 }
 
 /// Reduces samples of 12 bits, which PDF does not have, to 8.

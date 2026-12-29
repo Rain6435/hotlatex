@@ -46,12 +46,17 @@ same day and build, without the arXiv papers.
 | Languages | 9 | 2 | 2 |
 
 The paper that fails is math/9906005 (AMS-TeX). 2506.01282 prints the current date, so the papers ran with
-the date of the references. Paper 1306.0085 passes, but its eight EPS figures are missing in every engine here, with a warning.
+the date of the references. 
 
 Among 200 other arXiv papers, picked by chance, 141 compile with this TeX Live. Here pictures count too:
-88 pass with pdfTeX and 76 with XeTeX, and none passes with XeTeX only. Most of the others lack EPS or
-PostScript figures. Nine of those, written for `latex` with dvips, end with an error in pdfTeX where XeTeX
-gives pages without the figures.
+88 passed with pdfTeX and 76 with XeTeX. With PostScript figures ([T27](tasks/T27-postscript-figures.md)),
+118 pass, and all that passed before still do. The other 23:
+
+| Papers | Reason |
+| --- | --- |
+| 12 | They end with an error: AMS-TeX (4), a missing package or font, or an option for dvips that `hyperref` refuses |
+| 9 | A page looks different, though all words are there. In seven of them less than 0.4% of the pixels differ |
+| 2 | Words are in other places |
 
 ## Why arXiv papers fail with full LaTeX
 

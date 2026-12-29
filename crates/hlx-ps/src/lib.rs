@@ -13,6 +13,7 @@
 
 #![forbid(unsafe_code)]
 
+mod budget;
 mod charstring;
 mod color;
 mod font;
@@ -80,6 +81,7 @@ pub fn convert(source: &[u8], fonts: &dyn FontSource) -> Result<Figure, PsError>
     if !program.trim_ascii_start().starts_with(b"%!") && !program.starts_with(b"\x04%!") {
         return Err(PsError::NotPostScript);
     }
+    budget::reset();
     let found = bounding_box(program);
     let bounding_box = found.unwrap_or(A4);
     let (pdf, mut warnings) =
@@ -116,7 +118,6 @@ fn program_part(source: &[u8]) -> &[u8] {
 pub fn bounding_box(source: &[u8]) -> Option<[f64; 4]> {
     let source = program_part(source);
     let lines = source.split(|byte| matches!(byte, b'\n' | b'\r'));
-    let mut found = None;
     for line in lines {
         let Some(values) = line.strip_prefix(b"%%BoundingBox:") else {
             continue;
@@ -127,16 +128,13 @@ pub fn bounding_box(source: &[u8]) -> Option<[f64; 4]> {
             .map_while(|word| word.parse::<f64>().ok())
             .filter(|number| number.abs() < 1e6)
             .collect();
-        // Otherwise it says `(atend)`, and the last one counts.
+        // Otherwise it says `(atend)`, and a later one has them.
         if let Some([left, bottom, right, top]) = numbers.first_chunk::<4>()
             && left < right
             && bottom < top
         {
-            found = Some([*left, *bottom, *right, *top]);
-            if !values.contains("atend") {
-                break;
-            }
+            return Some([*left, *bottom, *right, *top]);
         }
     }
-    found
+    None
 }

@@ -25,6 +25,7 @@
 - Typesets pdfLaTeX documents with real pdfTeX with `--backend wasmtex`, if [its files](tools/pdftex-wasm/README.md) are in the TeX directory. `microtype` can then stretch fonts, and packages that ask for pdfTeX work. Documents for XeLaTeX still use XeTeX.
 - Reads only files in the folder of the main file with `--backend wasmtex`, also when a link leads elsewhere.
 - Contains the crate `option-ext` under the MPL 2.0, for the cache of the full LaTeX engine. All other crates have permissive licenses.
+- Documents written for `latex` with dvips, which pdfLaTeX cannot typeset because of their `.ps` figures, use XeTeX with `--backend wasmtex`.
 - Accepts source files that are not UTF-8, such as Latin-1. Files on disk are never changed. With `--backend wasmtex`, TeX reads the bytes as they are and `inputenc` decodes them, as in pdfLaTeX. The other backends get a copy in UTF-8: `hlx` takes the encoding from `inputenc`, or else guesses Windows-1252, and says which one it used.
 - Documents for LaTeX 2.09 (`\documentstyle`) no longer fail because of the banner that LaTeX prints for them (TeX backend and `--backend wasmtex`).
 - `hlx watch` notices edits that were made while the document compiled for the first time.
@@ -44,11 +45,13 @@
 - Rejects export dates that don't exist, such as 31 February.
 - **Rust API:** `CompileOutput` has no `document` field any more. Use `pages`, or `to_document_scene()`.
 
+- Draws EPS and PostScript figures without Ghostscript, as vector graphics with text that can be searched. This covers `\includegraphics`, `epsfig`, `epsf`, `psfig` and `PSfile` specials, in the TeX backend and with `--backend wasmtex`. What a figure uses that cannot be drawn is a warning.
+
 ### TeX backend
 
 - Draws gradients, patterns, soft masks and transparency.
 - Draws smooth `pgfplots` surfaces (`shader=interp`), which were missing.
-- Warns once when a document uses something that is not written yet, such as form fields, comments, page background colours, page rotation or PostScript specials. These were left out without a word.
+- Warns once when a document uses something that is not written yet, such as form fields, comments, page background colours, page rotation or PostScript code. These were left out without a word.
 - Writes the PDF bookmarks, title, author, subject, keywords, page labels and named destinations that `hyperref` and `bookmark` set, in the live PDF and in exports. An edit adds to the live PDF only what it changes of them.
 - Reports these and its other warnings in the web page too, where they were never shown.
 - Keeps the frames that `hyperref` draws around links, with their width, colour and dashes. They are not printed.
@@ -64,6 +67,7 @@ Full LaTeX on the command line (`--backend wasmtex`):
 - Biber, MakeIndex, `minted` and LuaLaTeX documents don't work, and some languages are missing, such as Chinese and Arabic.
 - `\today` prints 1 January 2024 unless `SOURCE_DATE_EPOCH` is set, so that results don't depend on the day.
 - A document with errors gives no PDF.
+- A few things in PostScript figures are not drawn, with a warning: triangle shadings with their points in an array, clips along the outline of a line, and filters that read from a procedure.
 
 ## v0.2.0
 
@@ -107,7 +111,7 @@ TeX backend:
 - It doesn't run on Windows or in the browser.
 - Tests against a real TeX worker run by hand, not in CI.
 - The frames around links are in the PDF, where viewers draw them on screen; the web page's preview does not show them. PDF/A-4 exports have none. They can sit a point or two tighter around the text than with `xelatex`.
-- Form fields, comments, attached files, page background colours, page rotation and PostScript specials are left out, with a warning.
+- Form fields, comments, attached files, page background colours, page rotation and PostScript code, such as that of PSTricks, are left out, with a warning.
 - Bookmarks that open other files or run actions do nothing; they give a warning, as do PDF dates and custom entries of the document information.
 - While an edit is compiled, bookmarks of pages after the visible one stay as they were until those pages are done.
 - Artificial slant, stretch and bold on OpenType fonts are not drawn; they give a warning.

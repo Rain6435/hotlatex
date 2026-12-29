@@ -1,11 +1,14 @@
 //! Values of the PostScript language.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::graphics::GState;
+use crate::budget::{Charge, Held, work};
+use crate::graphics::{GState, Space};
 use crate::stream::File;
+
+/// Bytes of an entry in a dictionary.
+const ENTRY: usize = 80;
 
 /// Number of an interned name.
 pub(crate) type Atom = u32;
@@ -56,7 +59,7 @@ pub(crate) enum Value {
 /// Part of a string that others may share.
 #[derive(Clone)]
 pub(crate) struct Text {
-    pub(crate) data: Rc<RefCell<Vec<u8>>>,
+    pub(crate) data: Rc<Held<Vec<u8>>>,
     pub(crate) start: usize,
     pub(crate) len: usize,
 }
@@ -64,7 +67,7 @@ pub(crate) struct Text {
 /// Part of an array that others may share.
 #[derive(Clone)]
 pub(crate) struct Array {
-    pub(crate) data: Rc<RefCell<Vec<Object>>>,
+    pub(crate) data: Rc<Held<Vec<Object>>>,
     pub(crate) start: usize,
     pub(crate) len: usize,
 }
@@ -75,13 +78,13 @@ pub(crate) enum Key {
     Int(i64),
     Real(u64),
     Bool(bool),
-    /// Address of a composite value.
+    /// Number of a composite value.
     Address(usize),
 }
 
 #[derive(Clone)]
 pub(crate) struct Dict(
-    pub(crate) Rc<RefCell<HashMap<Key, Object>>>,
+    pub(crate) Rc<Held<HashMap<Key, Object>>>,
     /// Whether it is in global memory, which `restore` leaves alone.
     pub(crate) bool,
 );
@@ -96,7 +99,8 @@ impl Object {
     }
 
     pub(crate) fn number(value: f64) -> Self {
-        Self::new(Value::Real(value))
+        // PostScript has real numbers of this size only, which programs can tell.
+        Self::new(Value::Real(f64::from(value as f32)))
     }
 
     /// An integer, or a real number if it does not fit.
@@ -176,7 +180,7 @@ impl Object {
 
     pub(crate) fn same(&self, other: &Self) -> bool {
         match (&self.value, &other.value) {
-            (Value::Str(a), Value::Str(b)) => a.bytes() == b.bytes(),
+            (Value::Str(a), Value::Str(b)) => a.len == b.len && a.bytes() == b.bytes(),
             (Value::Null, Value::Null) | (Value::Mark, Value::Mark) => true,
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::Name(a), Value::Name(b)) => a == b,
@@ -198,13 +202,14 @@ impl Text {
     pub(crate) fn new(bytes: Vec<u8>) -> Self {
         let len = bytes.len();
         Self {
-            data: Rc::new(RefCell::new(bytes)),
+            data: Rc::new(Held::new(bytes, len)),
             start: 0,
             len,
         }
     }
 
     pub(crate) fn bytes(&self) -> Vec<u8> {
+        work(self.len / 16);
         let data = self.data.borrow();
         data.get(self.start..self.start + self.len)
             .unwrap_or_default()
@@ -236,13 +241,14 @@ impl Array {
     pub(crate) fn new(items: Vec<Object>) -> Self {
         let len = items.len();
         Self {
-            data: Rc::new(RefCell::new(items)),
+            data: Rc::new(Held::new(items, len * size_of::<Object>())),
             start: 0,
             len,
         }
     }
 
     pub(crate) fn items(&self) -> Vec<Object> {
+        work(self.len / 8);
         let data = self.data.borrow();
         data.get(self.start..self.start + self.len)
             .unwrap_or_default()
@@ -279,11 +285,11 @@ impl Array {
 
 impl Dict {
     pub(crate) fn new() -> Self {
-        Self(Rc::new(RefCell::new(HashMap::new())), false)
+        Self(Rc::new(Held::new(HashMap::new(), 0)), false)
     }
 
     pub(crate) fn global() -> Self {
-        Self(Rc::default(), true)
+        Self(Rc::new(Held::new(HashMap::new(), 0)), true)
     }
 
     pub(crate) fn get(&self, key: Key) -> Option<Object> {
@@ -296,7 +302,11 @@ impl Dict {
 
     /// Returns the value that was there before.
     pub(crate) fn put(&self, key: Key, value: Object) -> Option<Object> {
-        self.0.borrow_mut().insert(key, value)
+        let before = self.0.borrow_mut().insert(key, value);
+        if before.is_none() {
+            self.0.charge.add(ENTRY);
+        }
+        before
     }
 
     pub(crate) fn remove(&self, key: Key) -> Option<Object> {
@@ -310,17 +320,21 @@ impl Dict {
     /// Entries in an order that is the same in every run.
     pub(crate) fn entries(&self) -> Vec<(Key, Object)> {
         let dict = self.0.borrow();
+        work(dict.len());
         let mut entries: Vec<_> = dict.iter().map(|(k, v)| (*k, v.clone())).collect();
         entries.sort_by_key(|(key, _)| *key);
         entries
     }
 
     pub(crate) fn copy(&self) -> Self {
-        Self(Rc::new(RefCell::new(self.0.borrow().clone())), self.1)
+        let entries = self.0.borrow().clone();
+        work(entries.len());
+        let size = entries.len() * ENTRY;
+        Self(Rc::new(Held::new(entries, size)), self.1)
     }
 
-    pub(crate) fn address(&self) -> usize {
-        Rc::as_ptr(&self.0) as usize
+    pub(crate) fn id(&self) -> usize {
+        self.0.id
     }
 }
 
@@ -329,6 +343,7 @@ impl Dict {
 pub(crate) struct Names {
     names: Vec<Rc<[u8]>>,
     numbers: HashMap<Rc<[u8]>, Atom>,
+    charge: Charge,
 }
 
 impl Names {
@@ -337,6 +352,7 @@ impl Names {
             return *number;
         }
         let number = self.names.len() as Atom;
+        self.charge.add(name.len() + 100);
         let name: Rc<[u8]> = Rc::from(name);
         self.names.push(Rc::clone(&name));
         self.numbers.insert(name, number);
@@ -371,7 +387,12 @@ fn dismantle(first: Vec<Object>) {
                     if let Ok(mut state) = Rc::try_unwrap(state) {
                         let dicts = [state.font.take(), state.pattern.take()];
                         let dicts = dicts.into_iter().flatten().map(Value::Dict);
-                        waiting.push(dicts.map(Object::new).collect());
+                        let mut objects: Vec<Object> = dicts.map(Object::new).collect();
+                        let null = Object::new(Value::Null);
+                        objects.push(std::mem::replace(&mut state.space_object, null));
+                        let space = std::mem::replace(&mut state.space, Space::Gray);
+                        space.into_objects(&mut objects);
+                        waiting.push(objects);
                     }
                 }
                 _ => {}

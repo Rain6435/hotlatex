@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use crate::budget::{Charge, work};
 use crate::color::{hsb_to_rgb, rgb_to_hsb};
 use crate::font::{Mode, Spacing};
 use crate::graphics::{Clip, Color, GState, Paint, Segment, Space, bounds, flatten, reverse};
@@ -84,6 +85,7 @@ pub(crate) static OPERATORS: &[(&str, Operator)] = &[
         let objects = ps.stack.iter().rev();
         let count = objects.take_while(|object| !matches!(object.value, Value::Mark));
         let count = count.count();
+        work(count / 16);
         if count == ps.stack.len() {
             return Err(Signal::Error("unmatchedmark"));
         }
@@ -353,6 +355,7 @@ pub(crate) static OPERATORS: &[(&str, Operator)] = &[
             return Err(Signal::Error("limitcheck"));
         }
         ps.reserve(count)?;
+        ps.check_room(count * size_of::<Object>())?;
         ps.push(Object::array(vec![Object::new(Value::Null); count]))
     }),
     ("]", |ps| {
@@ -366,6 +369,7 @@ pub(crate) static OPERATORS: &[(&str, Operator)] = &[
             return Err(Signal::Error("limitcheck"));
         }
         ps.reserve(count)?;
+        ps.check_room(count)?;
         ps.push(Object::text(vec![0; count]))
     }),
     ("length", |ps| {
@@ -437,7 +441,7 @@ pub(crate) static OPERATORS: &[(&str, Operator)] = &[
         match (&ps.pop()?.value, &source.value) {
             (Value::Array(array), Value::Array(source)) => {
                 ps.spend(source.len / 8)?;
-                array.put(start, &source.items())
+                ps.set_items(array, start, &source.items())
             }
             (Value::Str(text), Value::Str(source)) => {
                 ps.spend(source.len / 32)?;
@@ -460,7 +464,7 @@ pub(crate) static OPERATORS: &[(&str, Operator)] = &[
         let start = ps.stack.len().checked_sub(array.len);
         let start = start.ok_or(Signal::Error("stackunderflow"))?;
         let items = ps.stack.split_off(start);
-        array.put(0, &items)?;
+        ps.set_items(&array, 0, &items)?;
         ps.push(Object::new(Value::Array(array)))
     }),
     ("packedarray", |ps| {
@@ -477,7 +481,9 @@ pub(crate) static OPERATORS: &[(&str, Operator)] = &[
         let wanted = ps.pop_bytes()?;
         let text = pop_text(ps)?;
         let bytes = text.bytes();
-        ps.spend(bytes.len() / 8)?;
+        // Each place may agree with the first letters of a long word.
+        let each = bytes.len() / 8 + 1;
+        ps.spend(each.saturating_mul(wanted.len() / 64 + 1))?;
         let found = if wanted.is_empty() {
             Some(0)
         } else {
@@ -603,7 +609,7 @@ pub(crate) static OPERATORS: &[(&str, Operator)] = &[
         let array = ps.pop_array()?;
         let dicts = ps.dicts.iter().cloned().map(Value::Dict);
         let dicts: Vec<_> = dicts.map(Object::new).collect();
-        array.put(0, &dicts)?;
+        ps.set_items(&array, 0, &dicts)?;
         ps.push(Object::new(Value::Array(array.part(0, dicts.len())?)))
     }),
     ("cleardictstack", |ps| {
@@ -686,6 +692,7 @@ pub(crate) static OPERATORS: &[(&str, Operator)] = &[
             _ => return Err(TYPE_CHECK),
         };
         let dicts = ps.dicts.clone();
+        work(dicts.len() / 8);
         let lookup = |name| dicts.iter().rev().find_map(|dict| dict.name(name));
         let Some(token) = crate::scan::scan(&file, &mut ps.names, &lookup)? else {
             return ps.push_bool(false);
@@ -802,7 +809,7 @@ pub(crate) static OPERATORS: &[(&str, Operator)] = &[
     ("gsave", |ps| save_state(ps, false)),
     ("grestore", |ps| {
         if let Some((state, save)) = ps.saved.last() {
-            let (state, is_save) = (state.clone(), save.is_some());
+            let (state, is_save) = (state.copy(), save.is_some());
             if !is_save {
                 ps.saved.pop();
             }
@@ -813,7 +820,7 @@ pub(crate) static OPERATORS: &[(&str, Operator)] = &[
     ("grestoreall", |ps| {
         while let Some((state, save)) = ps.saved.pop() {
             if save.is_some() || ps.saved.is_empty() {
-                ps.state = state.clone();
+                ps.state = state.copy();
             }
             if save.is_some() {
                 ps.saved.push((state, save));
@@ -831,7 +838,7 @@ pub(crate) static OPERATORS: &[(&str, Operator)] = &[
         let Value::GState(state) = &ps.pop()?.value else {
             return Err(TYPE_CHECK);
         };
-        ps.state = GState::clone(state);
+        ps.state = state.copy();
         Ok(())
     }),
     ("initgraphics", |ps| {
@@ -933,11 +940,25 @@ pub(crate) static OPERATORS: &[(&str, Operator)] = &[
         ps.push_int(0)?;
         ps.push_int(0)
     }),
-    ("settransfer", ignore!(1)),
-    ("currenttransfer", push_procedure),
-    ("setcolortransfer", ignore!(4)),
+    ("settransfer", |ps| {
+        let gray = ps.pop_procedure()?;
+        ps.set_transfer(std::array::from_fn(|_| gray.clone()))
+    }),
+    ("currenttransfer", |ps| match ps.state.transfer.clone() {
+        Some(transfer) => ps.push(transfer.procedures[3].clone()),
+        None => push_procedure(ps),
+    }),
+    ("setcolortransfer", |ps| {
+        let (gray, blue) = (ps.pop_procedure()?, ps.pop_procedure()?);
+        let (green, red) = (ps.pop_procedure()?, ps.pop_procedure()?);
+        ps.set_transfer([red, green, blue, gray])
+    }),
     ("currentcolortransfer", |ps| {
-        (0..4).try_for_each(|_| push_procedure(ps))
+        let transfer = ps.state.transfer.clone();
+        (0..4).try_for_each(|at| match &transfer {
+            Some(transfer) => ps.push(transfer.procedures[at].clone()),
+            None => push_procedure(ps),
+        })
     }),
     ("setblackgeneration", ignore!(1)),
     ("currentblackgeneration", push_procedure),
@@ -1076,6 +1097,7 @@ pub(crate) static OPERATORS: &[(&str, Operator)] = &[
     }),
     ("flattenpath", |ps| {
         ps.reserve(ps.state.path.len() * 16)?;
+        ps.check_room(ps.state.path.len() * 16 * size_of::<Segment>())?;
         ps.state.path = flatten(&ps.state.path);
         Ok(())
     }),
@@ -1124,6 +1146,9 @@ pub(crate) static OPERATORS: &[(&str, Operator)] = &[
     }),
     ("clipsave", |ps| {
         ps.reserve(1)?;
+        if ps.state.clips.len() > 5000 {
+            return Err(Signal::Error("limitcheck"));
+        }
         ps.state.clips.push(ps.state.clip.clone());
         Ok(())
     }),
@@ -1210,8 +1235,9 @@ pub(crate) static OPERATORS: &[(&str, Operator)] = &[
     ("erasepage", |_| Ok(())),
     ("shfill", |ps| {
         let shading = ps.pop_dict()?;
-        if ps.is_muted == 0 {
-            let shading = ps.write_shading(&shading)?;
+        if ps.is_muted == 0
+            && let Some(shading) = ps.write_shading(&shading)?
+        {
             ps.output.shade(&ps.state, shading)?;
         }
         Ok(())
@@ -1607,17 +1633,39 @@ fn convert(ps: &mut Interpreter<'_>) -> Res<f64> {
 fn write_object(ps: &Interpreter<'_>, object: &Object) -> Vec<u8> {
     match &object.value {
         Value::Int(value) => value.to_string().into_bytes(),
-        Value::Real(value) => {
-            let text = format!("{:.6}", (value * 1e6).round() / 1e6);
-            let text = text.trim_end_matches('0');
-            let zero = if text.ends_with('.') { "0" } else { "" };
-            format!("{text}{zero}").into_bytes()
-        }
+        Value::Real(value) => write_real(*value).into_bytes(),
         Value::Bool(value) => value.to_string().into_bytes(),
         Value::Name(name) => ps.names.get(*name).to_vec(),
         Value::Op(index) => OPERATORS.get(*index).map_or("", |(name, _)| name).into(),
         Value::Str(text) => text.bytes(),
         _ => b"--nostringval--".to_vec(),
+    }
+}
+
+/// Writes a number with six digits, as printers do.
+fn write_real(value: f64) -> String {
+    let text = format!("{value:.5e}");
+    let (digits, exponent) = text.split_once('e').unwrap_or((&text, "0"));
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let trim = |text: &str| {
+        let is_long = text.contains('.');
+        let text = if is_long {
+            text.trim_end_matches('0').trim_end_matches('.')
+        } else {
+            text
+        };
+        text.to_owned()
+    };
+    if !(-4..6).contains(&exponent) {
+        let sign = if exponent < 0 { '-' } else { '+' };
+        return format!("{}e{sign}{:02}", trim(digits), exponent.abs());
+    }
+    let places = (5 - exponent).unsigned_abs() as usize;
+    let text = trim(&format!("{value:.places$}"));
+    if text.contains('.') {
+        text
+    } else {
+        format!("{text}.0")
     }
 }
 
@@ -1637,7 +1685,7 @@ fn copy(ps: &mut Interpreter<'_>) -> Res {
     let value = match (&source.value, &top.value) {
         (Value::Array(source), Value::Array(target)) => {
             ps.spend(source.len)?;
-            target.put(0, &source.items())?;
+            ps.set_items(target, 0, &source.items())?;
             Value::Array(target.part(0, source.len)?)
         }
         (Value::Str(source), Value::Str(target)) => {
@@ -1663,6 +1711,9 @@ fn copy(ps: &mut Interpreter<'_>) -> Res {
 
 fn for_all(ps: &mut Interpreter<'_>) -> Res {
     let body = ps.pop_procedure()?;
+    if let Some(Value::Str(text)) = ps.stack.last().map(|object| &object.value) {
+        ps.check_room(text.len * size_of::<Object>())?;
+    }
     let (mut values, per_turn): (Vec<Object>, usize) = match ps.pop()?.value {
         Value::Array(array) => (array.items(), 1),
         Value::Str(text) => {
@@ -1679,10 +1730,12 @@ fn for_all(ps: &mut Interpreter<'_>) -> Res {
     };
     ps.spend(values.len())?;
     values.reverse();
+    let charge = Charge::new(values.len() * size_of::<Object>());
     ps.push_frame(Frame::Each {
         values,
         per_turn,
         body,
+        _charge: charge,
     })
 }
 
@@ -1798,7 +1851,11 @@ fn filter(ps: &mut Interpreter<'_>) -> Res {
         }
     }
     let source = ps.pop()?;
+    let is_procedure = source.is_procedure();
     let source = ps.read_all(&source)?;
+    if is_procedure && ps.current_file().available()? == 0 {
+        ps.warn("a filter on a procedure takes the rest of the figure".to_owned());
+    }
     let file = File::filtered(&source, filter)?;
     ps.push(Object::new(Value::File(file)))
 }
@@ -1865,15 +1922,15 @@ fn save_state(ps: &mut Interpreter<'_>, is_save: bool) -> Res {
     if ps.saved.len() > 5000 {
         return Err(Signal::Error("limitcheck"));
     }
-    ps.reserve(ps.state.path.len() + 1)?;
+    let state = ps.copy_state()?;
     let save = is_save.then(|| ps.save());
-    ps.saved.push((ps.state.clone(), save));
+    ps.saved.push((state, save));
     Ok(())
 }
 
 fn push_state(ps: &mut Interpreter<'_>) -> Res {
-    ps.reserve(ps.state.path.len() + 8)?;
-    ps.push(Object::new(Value::GState(Rc::new(ps.state.clone()))))
+    let state = ps.copy_state()?;
+    ps.push(Object::new(Value::GState(Rc::new(state))))
 }
 
 fn style(ps: &mut Interpreter<'_>) -> Res<i64> {
@@ -1892,7 +1949,7 @@ fn store_matrix(ps: &mut Interpreter<'_>, target: Array, matrix: Matrix) -> Res 
     if target.len < 6 {
         return Err(RANGE_CHECK);
     }
-    target.put(0, &matrix.0.map(Object::number))?;
+    ps.set_items(&target, 0, &matrix.0.map(Object::number))?;
     ps.push(Object::new(Value::Array(target)))
 }
 
@@ -1999,23 +2056,8 @@ fn pop_rectangles(ps: &mut Interpreter<'_>) -> Res<Vec<Segment>> {
 
 /// The box around what all clips together leave.
 fn clip_area(ps: &Interpreter<'_>) -> [f64; 4] {
-    let [mut left, mut bottom, mut right, mut top] = ps.area;
-    let mut clip = ps.state.clip.as_ref();
-    let mut is_first = true;
-    while let Some(part) = clip {
-        let [l, b, r, t] = bounds(&part.path).unwrap_or_default();
-        if is_first {
-            // The page may be larger than the figure says.
-            [left, bottom, right, top] = [l, b, r, t];
-            is_first = false;
-        }
-        left = left.max(l);
-        bottom = bottom.max(b);
-        right = right.min(r);
-        top = top.min(t);
-        clip = part.outer.as_ref();
-    }
-    [left, bottom, right.max(left), top.max(bottom)]
+    // The page may be larger than the figure says, so its box is no clip.
+    ps.state.clip.as_ref().map_or(ps.area, |clip| clip.area)
 }
 
 fn clip(ps: &mut Interpreter<'_>, even_odd: bool) -> Res {
@@ -2024,6 +2066,14 @@ fn clip(ps: &mut Interpreter<'_>, even_odd: bool) -> Res {
         return Ok(());
     }
     ps.reserve(ps.state.path.len())?;
+    let bytes = ps.state.path.len() * size_of::<Segment>() + size_of::<Clip>();
+    ps.check_room(bytes)?;
+    let mut area = bounds(&ps.state.path).unwrap_or_default();
+    if let Some(outer) = &ps.state.clip {
+        let ([l, b, r, t], other) = (area, outer.area);
+        let (l, b) = (l.max(other[0]), b.max(other[1]));
+        area = [l, b, r.min(other[2]).max(l), t.min(other[3]).max(b)];
+    }
     let outer = ps.state.clip.take();
     let depth = outer.as_ref().map_or(0, |clip| clip.depth) + 1;
     if depth > 10_000 {
@@ -2034,6 +2084,8 @@ fn clip(ps: &mut Interpreter<'_>, even_odd: bool) -> Res {
         even_odd,
         outer,
         depth,
+        area,
+        _charge: Charge::new(bytes),
     }));
     Ok(())
 }
@@ -2151,7 +2203,7 @@ fn with_user_path(
     paint: impl FnOnce(&mut Interpreter<'_>) -> Res,
 ) -> Res {
     let path = ps.pop()?;
-    let outer = ps.state.clone();
+    let outer = ps.copy_state()?;
     ps.state.new_path();
     let result = append_user_path(ps, &path).and_then(|()| paint(ps));
     ps.state = outer;

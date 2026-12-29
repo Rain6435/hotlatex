@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::rc::Rc;
 
+use crate::budget::{Charge, work};
 use crate::graphics::{Clip, Color, GState, Paint, Segment};
 use crate::matrix::{Matrix, Point};
 use crate::object::{Res, Signal};
@@ -18,6 +19,7 @@ pub(crate) struct Glyph {
     /// Advance in the same unit.
     pub(crate) width: Point,
     pub(crate) text: String,
+    pub(crate) _charge: Charge,
 }
 
 /// Glyphs of one font of the output, which has up to 256 of them.
@@ -108,26 +110,32 @@ impl Output {
     }
 
     /// Adds an object and returns its number.
-    pub(crate) fn add_object(&mut self, body: Vec<u8>) -> usize {
+    pub(crate) fn add_object(&mut self, body: Vec<u8>) -> Res<usize> {
+        let number = self.put_object(body);
+        self.check_size()?;
+        Ok(number)
+    }
+
+    fn put_object(&mut self, body: Vec<u8>) -> usize {
         self.size += body.len();
         self.objects.push(body);
         self.objects.len() - 1 + FIRST_OBJECT
     }
 
-    pub(crate) fn add_stream(&mut self, dictionary: &str, data: &[u8]) -> usize {
+    pub(crate) fn add_stream(&mut self, dictionary: &str, data: &[u8]) -> Res<usize> {
         self.add_object(packed_stream(dictionary, data))
     }
 
     // ----- State ----------------------------------------------------------------------------
 
-    fn set_clip(&mut self, clip: Option<&Rc<Clip>>) {
+    fn set_clip(&mut self, clip: Option<&Rc<Clip>>) -> Res {
         let same = |a: Option<&Rc<Clip>>, b: Option<&Rc<Clip>>| match (a, b) {
             (Some(a), Some(b)) => Rc::ptr_eq(a, b),
             (None, None) => true,
             _ => false,
         };
         if same(self.written.clip.as_ref(), clip) {
-            return;
+            return Ok(());
         }
         self.end_run();
         let depth = self.written.clip.as_ref().map_or(0, |clip| clip.depth);
@@ -159,8 +167,10 @@ impl Output {
             write_path(&mut self.content, &clip.path, Matrix::IDENTITY);
             let operator = if clip.even_odd { "W* n\n" } else { "W n\n" };
             self.content.push_str(operator);
+            self.check_size()?;
         }
         self.written.clip = clip.cloned();
+        Ok(())
     }
 
     fn set_fill(&mut self, paint: &Paint) {
@@ -175,8 +185,7 @@ impl Output {
         self.end_run();
         self.check_size()?;
         self.has_marks = true;
-        self.set_clip(state.clip.as_ref());
-        Ok(())
+        self.set_clip(state.clip.as_ref())
     }
 
     pub(crate) fn fill(&mut self, state: &GState, even_odd: bool) -> Res {
@@ -188,7 +197,7 @@ impl Output {
             return Ok(());
         }
         self.begin_path(state)?;
-        self.set_fill(&state.paint);
+        self.set_fill(&state.final_paint());
         write_path(&mut self.content, &state.path, Matrix::IDENTITY);
         self.content.push_str(if even_odd { "f*\n" } else { "f\n" });
         Ok(())
@@ -211,9 +220,10 @@ impl Output {
             (None, None) => (0.0, None),
         };
         self.begin_path(state)?;
-        if self.written.stroke.as_ref() != Some(&state.paint) {
-            write_paint(&mut self.content, &state.paint, true);
-            self.written.stroke = Some(state.paint.clone());
+        let paint = state.final_paint();
+        if self.written.stroke.as_ref() != Some(&paint) {
+            write_paint(&mut self.content, &paint, true);
+            self.written.stroke = Some(paint);
         }
         let line = Line {
             width: state.line_width * scale,
@@ -275,8 +285,8 @@ impl Output {
     pub(crate) fn show(&mut self, state: &GState, glyph: &Rc<Glyph>, matrix: Matrix) -> Res {
         self.has_marks = true;
         let (font, code) = self.code_of(glyph);
-        self.set_clip(state.clip.as_ref());
-        self.set_fill(&state.paint);
+        self.set_clip(state.clip.as_ref())?;
+        self.set_fill(&state.final_paint());
         let [a, b, c, d, x, y] = matrix.0;
         let joins = |run: &Run| {
             let is_near = |a: f64, b: f64| (a - b).abs() < 0.005;
@@ -341,11 +351,11 @@ impl Output {
     /// Draws an image XObject into the unit square of `matrix`.
     pub(crate) fn image(&mut self, state: &GState, stream: Vec<u8>, matrix: Matrix) -> Res {
         self.begin_path(state)?;
-        self.set_fill(&state.paint);
+        self.set_fill(&state.final_paint());
         let index = match self.known_images.get(&stream) {
             Some(index) => *index,
             None => {
-                let number = self.add_object(stream.clone());
+                let number = self.add_object(stream.clone())?;
                 self.images.push(number);
                 let index = self.images.len() - 1;
                 // Bitmap fonts repeat small images.
@@ -488,7 +498,7 @@ impl Output {
             content.push_str("d1\n");
             write_path(&mut content, &glyph.path, Matrix::IDENTITY);
             content.push_str("f\n");
-            let number = self.add_stream("", content.as_bytes());
+            let number = self.put_object(packed_stream("", content.as_bytes()));
             let _ = write!(procedures, "/g{code} {number} 0 R");
             let _ = write!(names, "/g{code}");
             write_number(&mut widths, width);
@@ -517,7 +527,8 @@ impl Output {
         }
         map.push_str("endcmap end end\n");
         let map = if count > 0 {
-            format!("/ToUnicode {} 0 R", self.add_stream("", map.as_bytes()))
+            let map = self.put_object(packed_stream("", map.as_bytes()));
+            format!("/ToUnicode {map} 0 R")
         } else {
             String::new()
         };
@@ -525,7 +536,7 @@ impl Output {
         for value in area {
             write_number(&mut bounds, value);
         }
-        self.add_object(
+        self.put_object(
             format!(
                 "<</Type/Font/Subtype/Type3/FontMatrix[.001 0 0 .001 0 0]/FontBBox[{}]\
                  /FirstChar 0/LastChar {}/Widths[{}]/Encoding<</Type/Encoding/Differences[0{names}]>>\
@@ -541,6 +552,7 @@ impl Output {
 
 /// A stream object, compressed if that helps.
 pub(crate) fn packed_stream(dictionary: &str, data: &[u8]) -> Vec<u8> {
+    work(data.len() / 8);
     if data.len() > 64 {
         let packed = miniz_oxide::deflate::compress_to_vec_zlib(data, 6);
         if packed.len() + 20 < data.len() {
@@ -582,10 +594,13 @@ pub(crate) fn write_paint(content: &mut String, paint: &Paint, is_stroke: bool) 
 }
 
 fn write_path(content: &mut String, path: &[Segment], matrix: Matrix) {
+    work(path.len() / 4);
+    // Something scales what is not in points, and with it the lost digits.
+    let digits = if matrix == Matrix::IDENTITY { 3 } else { 7 };
     let write = |content: &mut String, point: &Point| {
         let point = matrix.apply(point.x, point.y);
-        write_number(content, point.x);
-        write_number(content, point.y);
+        write_digits(content, point.x, digits);
+        write_digits(content, point.y, digits);
     };
     for segment in path {
         match segment {

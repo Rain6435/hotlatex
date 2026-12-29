@@ -2,8 +2,9 @@
 
 use std::rc::Rc;
 
+use crate::budget::Charge;
 use crate::charstring::{Parts, outline};
-use crate::graphics::Segment;
+use crate::graphics::{GState, Segment};
 use crate::interpreter::Interpreter;
 use crate::matrix::{Matrix, Point};
 use crate::object::{
@@ -484,6 +485,7 @@ impl Interpreter<'_> {
         let font = self.state.font.clone().ok_or(INVALID_FONT)?;
         self.state.current()?;
         self.spend(bytes.len())?;
+        self.check_room(bytes.len() * size_of::<Character>())?;
         let characters = self.characters(&font, bytes, Matrix::IDENTITY, 0)?;
         let count = characters.len();
         for (index, character) in characters.iter().enumerate() {
@@ -609,25 +611,55 @@ impl Interpreter<'_> {
         } else {
             matrix
         };
+        let outline = || {
+            glyph.path.iter().map(|segment| {
+                let map = |point: Point| matrix.apply(point.x, point.y);
+                match *segment {
+                    Segment::Move(point) => Segment::Move(map(point)),
+                    Segment::Line(point) => Segment::Line(map(point)),
+                    Segment::Curve(a, b, c) => Segment::Curve(map(a), map(b), map(c)),
+                    Segment::Close => Segment::Close,
+                }
+            })
+        };
         match mode {
             Mode::Show if self.is_muted == 0 && !glyph.path.is_empty() => {
-                self.output.show(&self.state, &glyph, matrix)?;
+                if self.number_entry(font, "PaintType") == Some(2.0) {
+                    let width = self.number_entry(font, "StrokeWidth").unwrap_or(0.0);
+                    let scale = matrix.uniform_scale().unwrap_or(0.0);
+                    let mut pen = GState::new(Object::new(Value::Null));
+                    pen.clip.clone_from(&self.state.clip);
+                    pen.paint = self.state.final_paint();
+                    pen.line_width = width * scale;
+                    pen.path = outline().collect();
+                    self.output.stroke(&pen)?;
+                } else {
+                    self.output.show(&self.state, &glyph, matrix)?;
+                }
             }
             Mode::Outline => {
                 self.reserve(glyph.path.len())?;
-                for segment in &glyph.path {
-                    let map = |point: Point| matrix.apply(point.x, point.y);
-                    self.state.path.push(match *segment {
-                        Segment::Move(point) => Segment::Move(map(point)),
-                        Segment::Line(point) => Segment::Line(map(point)),
-                        Segment::Curve(a, b, c) => Segment::Curve(map(a), map(b), map(c)),
-                        Segment::Close => Segment::Close,
-                    });
-                }
+                self.state.path.extend(outline());
             }
             _ => {}
         }
-        Ok(matrix.apply_vector(glyph.width.x, glyph.width.y))
+        let mut width = glyph.width;
+        if let Some(metrics) = self.entry(font, "Metrics")
+            && let Some(metrics) = metrics.as_dict()
+        {
+            let key = self.key_of(name)?;
+            let own = metrics
+                .get(key)
+                .map(|own| match own.as_numbers().as_deref() {
+                    Some([_, x]) => (*x, 0.0),
+                    Some([_, _, x, y]) => (*x, *y),
+                    _ => (own.as_number().unwrap_or(width.x), 0.0),
+                });
+            if let Some((x, y)) = own {
+                width = Point { x, y };
+            }
+        }
+        Ok(matrix.apply_vector(width.x, width.y))
     }
 
     /// Runs the procedure that a Type 3 font has for its glyphs.
@@ -650,7 +682,7 @@ impl Interpreter<'_> {
                 (procedure, Object::int(i64::from(code)))
             }
         };
-        let outer = self.state.clone();
+        let outer = self.copy_state()?;
         let (saved, dicts) = (self.saved.len(), self.dicts.len());
         let height = self.stack.len();
         self.state.ctm = matrix;
@@ -685,7 +717,7 @@ impl Interpreter<'_> {
         let glyphs = self.entry(font, "CharStrings").ok_or(INVALID_FONT)?;
         let glyphs = glyphs.as_dict().ok_or(INVALID_FONT)?.clone();
         let key = self.key_of(name)?;
-        let id = (glyphs.address(), key);
+        let id = (glyphs.id(), key);
         if let Some((_, glyph)) = self.glyphs.get(&id) {
             return Ok(Rc::clone(glyph));
         }
@@ -710,11 +742,13 @@ impl Interpreter<'_> {
             .unwrap_or_default();
         self.reserve(outline.path.len())?;
         self.spend(outline.path.len() * 4)?;
+        let charge = Charge::new(outline.path.len() * size_of::<Segment>() + 200);
         let (x, y) = outline.width;
         let glyph = Rc::new(Glyph {
             path: outline.path,
             width: Point { x, y },
             text: text_of(&self.glyph_name(name)),
+            _charge: charge,
         });
         // The dictionary stays alive with the glyph, so that its address stays its own.
         let owner = Object::new(Value::Dict(glyphs));
@@ -736,7 +770,7 @@ impl Interpreter<'_> {
             }
             _ => name.as_int().ok_or(TYPE_CHECK)?,
         };
-        let id = (Rc::as_ptr(&tables.data) as usize, Key::Int(number));
+        let id = (tables.data.id, Key::Int(number));
         if let Some((_, glyph)) = self.glyphs.get(&id) {
             return Ok(Rc::clone(glyph));
         }
@@ -782,10 +816,12 @@ impl Interpreter<'_> {
             Err(error) => self.warn(format!("a TrueType font is damaged: {error}")),
         }
         self.reserve(path.len())?;
+        let charge = Charge::new(path.len() * size_of::<Segment>() + 200);
         let glyph = Rc::new(Glyph {
             path,
             width: Point { x: width, y: 0.0 },
             text: text_of(&self.glyph_name(name)),
+            _charge: charge,
         });
         let owner = Object::new(Value::Array(tables));
         self.glyphs.insert(id, (owner, Rc::clone(&glyph)));
@@ -798,9 +834,11 @@ impl Interpreter<'_> {
             let text = self.names.text(name);
             let (_, is_close) = standard_file(&text);
             is_close
-                && ["Helvetica", "Times", "Courier", "Symbol"]
-                    .iter()
-                    .any(|n| text.starts_with(n))
+                && FAMILIES.iter().any(|(words, _)| {
+                    words
+                        .iter()
+                        .any(|word| text.to_ascii_lowercase().starts_with(word))
+                })
         }
     }
 }

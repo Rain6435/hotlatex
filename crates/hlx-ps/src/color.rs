@@ -120,21 +120,24 @@ impl Interpreter<'_> {
                 let base = Rc::new(self.read_space(&part(1)?, depth + 1)?);
                 let high = part(2)?.as_int().ok_or(TYPE_CHECK)?;
                 let high = usize::try_from(high).ok().filter(|high| *high < 4096);
+                let high = high.ok_or(RANGE_CHECK)?;
                 let table = part(3)?;
                 let table = match table.as_bytes() {
-                    Some(bytes) => Table::Bytes(Rc::from(bytes)),
+                    Some(mut bytes) => {
+                        bytes.truncate((high + 1) * base.components());
+                        Table::Bytes(Rc::from(bytes))
+                    }
                     None if table.is_procedure() => Table::Procedure(table),
                     None => return Err(TYPE_CHECK),
                 };
-                Space::Indexed {
-                    base,
-                    high: high.ok_or(RANGE_CHECK)?,
-                    table,
-                }
+                Space::Indexed { base, high, table }
             }
             "Separation" | "DeviceN" => {
                 let names = part(1)?;
                 let count = names.as_array().map_or(1, |names| names.len);
+                if count > 64 {
+                    return Err(Signal::Error("limitcheck"));
+                }
                 Space::Tint {
                     count,
                     other: Rc::new(self.read_space(&part(2)?, depth + 1)?),
@@ -264,6 +267,33 @@ impl Interpreter<'_> {
         Ok(parts)
     }
 
+    /// `settransfer`, or `setcolortransfer` for red, green, blue and gray.
+    pub(crate) fn set_transfer(&mut self, procedures: [Object; 4]) -> Res {
+        let mut tables: [Vec<f64>; 4] = Default::default();
+        for (procedure, table) in procedures.iter().zip(&mut tables) {
+            for at in 0..=255 {
+                let value = f64::from(at) / 255.0;
+                self.push_number(value)?;
+                self.call(procedure)?;
+                table.push(self.pop_number()?.clamp(0.0, 1.0));
+            }
+        }
+        let is_same = tables.iter().all(|table| {
+            let mut table = table.iter().enumerate();
+            table.all(|(at, value)| (value - at as f64 / 255.0).abs() < 1e-3)
+        });
+        let is_empty = procedures
+            .iter()
+            .all(|procedure| procedure.as_array().is_some_and(|array| array.len == 0));
+        self.state.transfer = (!is_empty).then(|| {
+            Rc::new(crate::graphics::Transfer {
+                procedures,
+                tables: (!is_same).then_some(tables),
+            })
+        });
+        Ok(())
+    }
+
     // ----- Patterns -------------------------------------------------------------------------
 
     pub(crate) fn make_pattern(&mut self) -> Res {
@@ -302,11 +332,15 @@ impl Interpreter<'_> {
             let shading = self.entry(&pattern, "Shading");
             let shading = shading.as_ref().and_then(Object::as_dict).cloned();
             let shading = self.write_shading(&shading.ok_or(TYPE_CHECK)?)?;
+            let Some(shading) = shading else {
+                // Nothing says what is there instead.
+                return Ok(());
+            };
             format!("<</PatternType 2/Matrix[{text}]/Shading {shading} 0 R>>").into_bytes()
         } else {
             self.tiling(&pattern, &color, &text)?
         };
-        let object = self.output.add_object(object);
+        let object = self.output.add_object(object)?;
         let index = self.output.add_pattern(object);
         if is_colored {
             pattern.put(Key::Name(used), Object::int(index as i64));
@@ -363,11 +397,14 @@ impl Interpreter<'_> {
 
     // ----- Shadings -------------------------------------------------------------------------
 
-    /// Writes a shading dictionary, and returns the number of the object.
-    pub(crate) fn write_shading(&mut self, shading: &Dict) -> Res<usize> {
+    /// Writes a shading dictionary, and returns the number of the object, or `None` for one that
+    /// cannot be shown.
+    pub(crate) fn write_shading(&mut self, shading: &Dict) -> Res<Option<usize>> {
         let kind = self.number_entry(shading, "ShadingType").ok_or(UNDEFINED)?;
         let space = self.entry(shading, "ColorSpace").ok_or(UNDEFINED)?;
-        let space = self.write_space(&space, 0)?;
+        let Some(space) = self.write_space(&space, 0)? else {
+            return Ok(None);
+        };
         let mut dictionary = format!("/ShadingType {kind}/ColorSpace {space}");
         for name in ["Background", "BBox", "Domain", "Matrix", "Coords", "Decode"] {
             if let Some(numbers) = self
@@ -404,26 +441,27 @@ impl Interpreter<'_> {
             let _ = write!(dictionary, "/Function {function}");
         }
         if kind < 4.0 {
-            return Ok(self
-                .output
-                .add_object(format!("<<{dictionary}>>").into_bytes()));
+            let shading = format!("<<{dictionary}>>").into_bytes();
+            return self.output.add_object(shading).map(Some);
         }
         let data = match self.entry(shading, "DataSource").map(|data| data.value) {
             Some(Value::Str(text)) => text.bytes(),
             Some(Value::File(file)) => file.read(usize::MAX)?,
             _ => {
                 self.warn("a shading with its points in an array is missing".to_owned());
-                return Err(RANGE_CHECK);
+                return Ok(None);
             }
         };
         self.reserve(data.len())?;
-        Ok(self.output.add_stream(&dictionary, &data))
+        self.output.add_stream(&dictionary, &data).map(Some)
     }
 
     fn write_functions(&mut self, function: &Object, depth: usize) -> Res<String> {
         if depth > MAX_DEPTH {
             return Err(Signal::Error("limitcheck"));
         }
+        // The same functions may be in many places.
+        self.spend(1000)?;
         if let Some(functions) = function.as_array() {
             let mut list = String::from("[");
             for function in functions.items() {
@@ -472,15 +510,15 @@ impl Interpreter<'_> {
         } else {
             format!("<<{dictionary}>>").into_bytes()
         };
-        Ok(format!("{} 0 R", self.output.add_object(object)))
+        Ok(format!("{} 0 R", self.output.add_object(object)?))
     }
 
     /// Writes a colour space for shadings. Spot colours need the tint as a function, which gets
     /// sampled.
-    fn write_space(&mut self, object: &Object, depth: usize) -> Res<String> {
+    fn write_space(&mut self, object: &Object, depth: usize) -> Res<Option<String>> {
         const SAMPLES: usize = 64;
         let space = self.read_space(object, depth)?;
-        Ok(match &space {
+        Ok(Some(match &space {
             Space::Gray => "/DeviceGray".to_owned(),
             Space::Rgb => "/DeviceRGB".to_owned(),
             Space::Cmyk => "/DeviceCMYK".to_owned(),
@@ -501,14 +539,14 @@ impl Interpreter<'_> {
                     ),
                     &samples,
                 );
-                let function = self.output.add_object(function);
+                let function = self.output.add_object(function)?;
                 format!("[/Separation/Tint/DeviceRGB {function} 0 R]")
             }
             Space::Indexed { .. } | Space::Tint { .. } | Space::Pattern(_) => {
                 self.warn("a shading in an unusual colour space is missing".to_owned());
-                return Err(RANGE_CHECK);
+                return Ok(None);
             }
-        })
+        }))
     }
 }
 

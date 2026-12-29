@@ -31,6 +31,19 @@ like any included PDF.
 5. The same source gives the same bytes.
 6. pdfTeX and XeTeX in WebAssembly find figures the way that packages ask for them.
 
+## Result
+
+Measured on 2026-12-29:
+
+- The 200 arXiv papers of `corpus.json` have 670 PostScript figures. All of them convert, the slowest in
+  1.2 s. As pictures, 615 differ from Ghostscript's in less than 0.2% of the pixels and 649 in less than 1%.
+  Most others only have another page size.
+- 118 of the 141 papers with a reference pass, up from 88, and none that passed before fails.
+- Figures made to use up memory or time end with a warning after at most about 1 GB and 15 seconds.
+
+Not drawn, with a warning: triangle shadings with their points in an array, clips along the outline of a
+line, and filters that read from a procedure. Converting a figure cannot be cancelled.
+
 ## Out of scope
 
 PSTricks and other PostScript in the document itself, documents that only `latex` with dvips can typeset,

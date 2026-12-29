@@ -30,7 +30,10 @@ pub(crate) fn scan(
     names: &mut Names,
     lookup: &dyn Fn(u32) -> Option<Object>,
 ) -> Res<Option<Object>> {
-    match token(file, names, lookup, 0)? {
+    let start = file.position();
+    let token = token(file, names, lookup, 0);
+    crate::budget::work(file.position().saturating_sub(start) / 16);
+    match token? {
         None => Ok(None),
         Some(Token::Object(object)) => Ok(Some(object)),
         Some(Token::Immediate(name)) => lookup(name).map(Some).ok_or(Signal::Error("undefined")),
@@ -230,7 +233,7 @@ pub(crate) fn parse_number(word: &[u8]) -> Option<Object> {
         return Some(Object::int(value));
     }
     let value: f64 = text.parse().ok()?;
-    value.is_finite().then(|| Object::number(value))
+    (value as f32).is_finite().then(|| Object::number(value))
 }
 
 #[cfg(test)]

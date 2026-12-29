@@ -4,7 +4,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use crate::FontSource;
-use crate::graphics::GState;
+use crate::budget::{Charge, Held, room, work, worked};
+use crate::graphics::{GState, Segment};
 use crate::object::{
     Array, Atom, Dict, Key, Names, Object, RANGE_CHECK, Res, Signal, TYPE_CHECK, UNDEFINED, Value,
 };
@@ -15,8 +16,8 @@ use crate::stream::File;
 
 /// Operators and objects that a figure may run. Large ones need some ten million.
 const MAX_STEPS: u64 = if cfg!(test) { 2_000_000 } else { 150_000_000 };
-/// Values in all strings, arrays and dictionaries that were ever made.
-const MAX_MEMORY: u64 = if cfg!(test) { 20_000_000 } else { 400_000_000 };
+/// Segments of one path.
+const MAX_PATH: usize = if cfg!(test) { 200_000 } else { 4_000_000 };
 const MAX_STACK: usize = 400_000;
 const MAX_FRAMES: usize = 20_000;
 /// Operators inside of operators, such as a procedure for `image` that shows an image.
@@ -46,6 +47,7 @@ pub(crate) enum Frame {
         values: Vec<Object>,
         per_turn: usize,
         body: Object,
+        _charge: Charge,
     },
     Stopped,
 }
@@ -55,12 +57,14 @@ pub(crate) enum Frame {
 pub(crate) struct Save {
     undo: usize,
     is_global: bool,
+    /// Whether another one is open.
+    is_logging: bool,
 }
 
 /// What was there before a change.
 enum Undo {
     Entry(Dict, Key, Option<Object>),
-    Item(Array, usize, Object),
+    Items(Array, usize, Vec<Object>),
 }
 
 pub(crate) struct Interpreter<'a> {
@@ -72,7 +76,6 @@ pub(crate) struct Interpreter<'a> {
     pub(crate) frames: Vec<Frame>,
     calls: usize,
     steps: u64,
-    memory: u64,
     pub(crate) system: Dict,
     pub(crate) fonts: Dict,
     pub(crate) error_info: Dict,
@@ -81,11 +84,14 @@ pub(crate) struct Interpreter<'a> {
     /// Resources by category and name.
     pub(crate) resources: HashMap<Atom, Dict>,
     /// Dictionaries that may refer to themselves, to empty them at the end.
-    made_dicts: Vec<std::rc::Weak<std::cell::RefCell<HashMap<Key, Object>>>>,
+    made_dicts: Vec<std::rc::Weak<Held<HashMap<Key, Object>>>>,
+    /// Arrays that hold other values because of `put`, for the same reason.
+    changed_arrays: Vec<std::rc::Weak<Held<Vec<Object>>>>,
     pub(crate) state: GState,
     pub(crate) saved: Vec<(GState, Option<Save>)>,
     /// How to undo the changes since the first `save` that is still open.
     undo: Vec<Undo>,
+    undo_charge: Charge,
     is_logging: bool,
     pub(crate) is_global: bool,
     pub(crate) output: Output,
@@ -112,16 +118,17 @@ impl<'a> Interpreter<'a> {
             frames: Vec::new(),
             calls: 0,
             steps: 0,
-            memory: 0,
             system: Dict::new(),
             fonts: Dict::new(),
             error_info: Dict::new(),
             errors: Dict::new(),
             resources: HashMap::new(),
             made_dicts: Vec::new(),
+            changed_arrays: Vec::new(),
             state: GState::new(gray),
             saved: Vec::new(),
             undo: Vec::new(),
+            undo_charge: Charge::default(),
             is_logging: false,
             is_global: false,
             output: Output::new(),
@@ -184,6 +191,11 @@ impl<'a> Interpreter<'a> {
         define("product", Object::text(b"hotlatex".to_vec()));
         define("revision", Object::int(1));
         define("serialnumber", Object::int(0));
+        // Photoshop writes gray pictures for printers without colour.
+        let inks = Key::Name(self.names.intern(b"processcolors"));
+        let mut four = Object::array(vec![Object::int(4)]);
+        four.exec = true;
+        status.put(inks, four);
         let standard = crate::font::standard_encoding(&mut self.names);
         let latin = crate::font::latin1_encoding(&mut self.names);
         for (name, encoding) in [("StandardEncoding", standard), ("ISOLatin1Encoding", latin)] {
@@ -229,12 +241,21 @@ impl<'a> Interpreter<'a> {
                 drop(entries);
             }
         }
+        for array in std::mem::take(&mut self.changed_arrays) {
+            if let Some(array) = array.upgrade() {
+                let items = std::mem::take(&mut *array.borrow_mut());
+                drop(items);
+            }
+        }
         let output = std::mem::replace(&mut self.output, Output::new());
         let warnings = std::mem::take(&mut self.warnings);
         (output.finish(self.area), warnings.into_iter().collect())
     }
 
-    pub(crate) fn warn(&mut self, warning: String) {
+    pub(crate) fn warn(&mut self, mut warning: String) {
+        if let Some((end, _)) = warning.char_indices().nth(300) {
+            warning.truncate(end);
+        }
         if self.warnings.len() < 50 {
             self.warnings.insert(warning);
         }
@@ -256,19 +277,32 @@ impl<'a> Interpreter<'a> {
     /// Counts work that one operator does on many values.
     pub(crate) fn spend(&mut self, steps: usize) -> Res {
         self.steps += steps as u64;
-        if self.steps > MAX_STEPS {
+        if self.steps + worked() > MAX_STEPS || room() == 0 || self.state.path.len() > MAX_PATH {
             return Err(Signal::Limit);
         }
         Ok(())
     }
 
-    /// Counts values that need memory.
+    /// Counts the work for new values, and fails if there is no memory for a byte of each. What
+    /// they really take counts as long as they exist.
     pub(crate) fn reserve(&mut self, values: usize) -> Res {
-        self.memory += values as u64;
-        if self.memory > MAX_MEMORY {
+        self.check_room(values)?;
+        self.spend(values / 16)
+    }
+
+    /// Fails unless there is memory for `bytes` more.
+    pub(crate) fn check_room(&self, bytes: usize) -> Res {
+        if bytes >= room() {
             return Err(Signal::Limit);
         }
-        self.spend(values / 16)
+        Ok(())
+    }
+
+    /// A copy of the graphics state, to come back to.
+    pub(crate) fn copy_state(&mut self) -> Res<GState> {
+        self.reserve(self.state.path.len() + self.state.clips.len() + 1)?;
+        self.check_room(self.state.path.len() * size_of::<Segment>())?;
+        Ok(self.state.copy())
     }
 
     pub(crate) fn new_dict(&mut self) -> Res<Dict> {
@@ -278,6 +312,9 @@ impl<'a> Interpreter<'a> {
         } else {
             Dict::new()
         };
+        if self.made_dicts.len() == self.made_dicts.capacity() {
+            self.made_dicts.retain(|dict| dict.strong_count() > 0);
+        }
         self.made_dicts.push(Rc::downgrade(&dict.0));
         Ok(dict)
     }
@@ -292,20 +329,43 @@ impl<'a> Interpreter<'a> {
             None => dict.remove(key),
         };
         if self.is_logging && !dict.1 {
-            self.reserve(4)?;
-            self.undo.push(Undo::Entry(dict.clone(), key, before));
+            self.push_undo(Undo::Entry(dict.clone(), key, before), 1);
         }
         Ok(())
     }
 
     pub(crate) fn set_item(&mut self, array: &Array, at: usize, value: Object) -> Res {
-        let before = array.get(at).ok_or(RANGE_CHECK)?;
-        array.put(at, &[value])?;
+        self.set_items(array, at, &[value])
+    }
+
+    /// Puts `items` into an array, so that `restore` can undo that.
+    pub(crate) fn set_items(&mut self, array: &Array, at: usize, items: &[Object]) -> Res {
+        work(items.len() / 8);
+        let part = array.part(at, items.len())?;
         if self.is_logging {
-            self.reserve(4)?;
-            self.undo.push(Undo::Item(array.clone(), at, before));
+            let before = part.items();
+            self.push_undo(Undo::Items(part.clone(), 0, before), items.len());
+        }
+        part.put(0, items)?;
+        let owns = |object: &Object| {
+            matches!(
+                object.value,
+                Value::Array(_) | Value::Dict(_) | Value::GState(_)
+            )
+        };
+        if items.iter().any(owns) {
+            if self.changed_arrays.len() == self.changed_arrays.capacity() {
+                self.changed_arrays.retain(|array| array.strong_count() > 0);
+            }
+            self.changed_arrays.push(Rc::downgrade(&array.data));
         }
         Ok(())
+    }
+
+    fn push_undo(&mut self, undo: Undo, items: usize) {
+        self.undo_charge
+            .add(size_of::<Undo>() + items * size_of::<Object>());
+        self.undo.push(undo);
     }
 
     /// Lets changes stay, for a font file that is read inside of a `save`.
@@ -320,10 +380,10 @@ impl<'a> Interpreter<'a> {
     }
 
     pub(crate) fn save(&mut self) -> Save {
-        self.is_logging = true;
         Save {
             undo: self.undo.len(),
             is_global: self.is_global,
+            is_logging: std::mem::replace(&mut self.is_logging, true),
         }
     }
 
@@ -334,11 +394,13 @@ impl<'a> Interpreter<'a> {
             match self.undo.pop() {
                 Some(Undo::Entry(dict, key, Some(value))) => drop(dict.put(key, value)),
                 Some(Undo::Entry(dict, key, None)) => drop(dict.remove(key)),
-                Some(Undo::Item(array, at, value)) => array.put(at, &[value])?,
+                Some(Undo::Items(array, at, items)) => array.put(at, &items)?,
                 None => break,
             }
         }
-        self.is_logging = self.saved.iter().any(|(_, save)| save.is_some());
+        // Arrays are too rare here to count each one again.
+        self.undo_charge.set(self.undo.len() * size_of::<Undo>());
+        self.is_logging = save.is_logging;
         Ok(())
     }
 
@@ -353,7 +415,7 @@ impl<'a> Interpreter<'a> {
     }
 
     pub(crate) fn push_number(&mut self, value: f64) -> Res {
-        if !value.is_finite() {
+        if !(value as f32).is_finite() {
             return Err(Signal::Error("undefinedresult"));
         }
         self.push(Object::number(value))
@@ -442,6 +504,7 @@ impl<'a> Interpreter<'a> {
             .iter()
             .rposition(|object| matches!(object.value, Value::Mark));
         let mark = mark.ok_or(Signal::Error("unmatchedmark"))?;
+        work((self.stack.len() - mark) / 16);
         let objects = self.stack.split_off(mark + 1);
         self.stack.pop();
         Ok(objects)
@@ -464,6 +527,10 @@ impl<'a> Interpreter<'a> {
     }
 
     pub(crate) fn lookup(&self, name: Atom) -> Option<Object> {
+        // Most figures have a few dictionaries, for which one step is enough.
+        if self.dicts.len() > 32 {
+            work(self.dicts.len() / 16);
+        }
         self.dicts.iter().rev().find_map(|dict| dict.name(name))
     }
 
@@ -477,8 +544,8 @@ impl<'a> Interpreter<'a> {
                 Some(value) => Key::Int(value),
                 None => Key::Real(value.to_bits()),
             },
-            Value::Dict(dict) => Key::Address(dict.address()),
-            Value::Array(array) => Key::Address(Rc::as_ptr(&array.data) as usize),
+            Value::Dict(dict) => Key::Address(dict.id()),
+            Value::Array(array) => Key::Address(array.data.id),
             Value::Op(index) => Key::Address(*index),
             Value::Null => return Err(TYPE_CHECK),
             _ => return Err(TYPE_CHECK),
@@ -524,10 +591,12 @@ impl<'a> Interpreter<'a> {
     fn run(&mut self, base: usize) -> Res {
         while self.frames.len() > base {
             if let Err(signal) = self.step() {
-                if self.handle(&signal)? {
-                    continue;
+                match self.handle(&signal) {
+                    Ok(true) => {}
+                    Ok(false) => self.unwind(signal, base)?,
+                    // The handler does not even begin.
+                    Err(signal) => self.unwind(signal, base)?,
                 }
-                self.unwind(signal, base)?;
             }
         }
         Ok(())
@@ -565,7 +634,12 @@ impl<'a> Interpreter<'a> {
                             | Frame::For { .. }
                             | Frame::Each { .. },
                         ) => return Ok(()),
-                        Some(frame @ (Frame::Stopped | Frame::File(_))) => {
+                        // Strings that run are files too, but only the figure itself is one here.
+                        Some(frame @ Frame::File(_)) if self.frames.is_empty() => {
+                            self.frames.push(frame);
+                            return self.unwind(Signal::Error("invalidexit"), base);
+                        }
+                        Some(frame @ Frame::Stopped) => {
                             self.frames.push(frame);
                             return self.unwind(Signal::Error("invalidexit"), base);
                         }
@@ -611,6 +685,9 @@ impl<'a> Interpreter<'a> {
             }
             Frame::File(file) => {
                 let file = file.clone();
+                if self.dicts.len() > 32 {
+                    work(self.dicts.len() / 16);
+                }
                 let dicts = &self.dicts;
                 let lookup = |name| dicts.iter().rev().find_map(|dict| dict.name(name));
                 match scan(&file, &mut self.names, &lookup)? {
@@ -656,7 +733,7 @@ impl<'a> Interpreter<'a> {
                     self.frames.pop();
                     return Ok(());
                 }
-                *next += *step;
+                *next = f64::from((*next + *step) as f32);
                 let object = if *is_int {
                     Object::int(value as i64)
                 } else {
@@ -670,6 +747,7 @@ impl<'a> Interpreter<'a> {
                 values,
                 per_turn,
                 body,
+                ..
             } => {
                 if values.is_empty() {
                     self.frames.pop();

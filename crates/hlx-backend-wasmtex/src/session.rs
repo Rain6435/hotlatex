@@ -463,10 +463,16 @@ impl Session {
     }
 
     /// Gives the other engines another chance if what they had read has changed.
+    /// Edits in the text do not count, as each would cost a run of an engine that cannot be used.
     fn forget_asked_format(&mut self) -> Result<(), WasmTexError> {
         let project = lock(&self.project);
         for (path, record) in self.asked_format.iter().flat_map(|(_, reads)| reads) {
-            if !record.allows(project.read_vfs(path)?.as_ref()) {
+            let contents = project.read_vfs(path)?;
+            let is_same = match (&record.contents, &contents) {
+                (Some(old), Some(new)) if is_source(path) => setup_lines(old).eq(setup_lines(new)),
+                _ => false,
+            };
+            if !is_same && !record.allows(contents.as_ref()) {
                 drop(project);
                 self.asked_format = None;
                 break;
@@ -628,6 +634,29 @@ fn is_postscript(path: &str) -> bool {
 fn is_broken_off(log: &str) -> bool {
     log.lines().any(|line| {
         line.trim_end().ends_with("Emergency stop.") || line.contains("==> Fatal error occurred")
+    })
+}
+
+/// Lines of a source file that may decide which engine can typeset the document.
+fn setup_lines(source: &[u8]) -> impl Iterator<Item = &[u8]> {
+    const WORDS: [&str; 13] = [
+        "\\document",
+        "{document}",
+        "package",
+        "Package",
+        "\\input",
+        "\\include",
+        "\\def",
+        "command",
+        "\\if",
+        "\\fi",
+        "\\special",
+        "psf",
+        "PSf",
+    ];
+    source.split(|byte| *byte == b'\n').filter(|line| {
+        let has = |word: &&str| line.windows(word.len()).any(|part| part == word.as_bytes());
+        WORDS.iter().any(has)
     })
 }
 

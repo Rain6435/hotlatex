@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::budget::{Charge, room, work};
 use crate::object::{Res, Signal};
 
 const IO_ERROR: Signal = Signal::Error("ioerror");
@@ -25,6 +26,7 @@ struct Stream {
     encrypted: Option<Encrypted>,
     is_jpeg: bool,
     depth: usize,
+    charge: Charge,
 }
 
 struct Encrypted {
@@ -75,6 +77,7 @@ pub(crate) struct Predictor {
 
 impl File {
     fn from_stream(stream: Stream) -> Self {
+        stream.charge.set(stream.data.len());
         Self(Rc::new(RefCell::new(stream)))
     }
 
@@ -86,6 +89,7 @@ impl File {
             encrypted: None,
             is_jpeg: false,
             depth: 0,
+            charge: Charge::default(),
         })
     }
 
@@ -102,6 +106,7 @@ impl File {
             encrypted: None,
             is_jpeg,
             depth,
+            charge: Charge::default(),
         }))
     }
 
@@ -138,6 +143,7 @@ impl File {
             }),
             is_jpeg: false,
             depth,
+            charge: Charge::default(),
         }))
     }
 
@@ -147,17 +153,48 @@ impl File {
 
     /// Reads all that a filter gives, as soon as somebody wants the first byte of it.
     fn fill(&self) -> Res {
+        self.fill_raw()?;
+        let mut stream = self.0.borrow_mut();
+        if std::mem::take(&mut stream.is_jpeg) {
+            // The program wants the pixels, not the file.
+            stream.data = jpeg_samples(&stream.data)?;
+            stream.pos = 0;
+            stream.charge.set(stream.data.len());
+            work(stream.data.len() / 4);
+        }
+        Ok(())
+    }
+
+    /// The JPEG file that a filter begins with, or `None` if there is none.
+    pub(crate) fn read_jpeg(&self) -> Res<Option<Vec<u8>>> {
+        if !self.0.borrow().is_jpeg {
+            return Ok(None);
+        }
+        self.fill_raw()?;
+        let mut stream = self.0.borrow_mut();
+        stream.is_jpeg = false;
+        stream.charge.set(0);
+        Ok(Some(std::mem::take(&mut stream.data)))
+    }
+
+    /// Leaves JPEG files as they are.
+    fn fill_raw(&self) -> Res {
         let Some((source, filter)) = self.0.borrow_mut().pending.take() else {
             return Ok(());
         };
         source.fill()?;
+        // Whoever reads the end of the memory learns of it at the next step.
+        let most = MAX_DECODED.min(room());
         let (data, used) = {
             let stream = source.0.borrow();
             let rest = stream.data.get(stream.pos..).unwrap_or_default();
-            decode(&filter, rest)?
+            decode(&filter, rest, most)?
         };
+        work((used + data.len()) / 16);
         source.0.borrow_mut().pos += used;
-        self.0.borrow_mut().data = data;
+        let mut stream = self.0.borrow_mut();
+        stream.charge.set(data.len());
+        stream.data = data;
         Ok(())
     }
 
@@ -181,6 +218,7 @@ impl File {
         let mut stream = self.0.borrow_mut();
         let start = stream.pos;
         let end = start.saturating_add(count).min(stream.data.len());
+        work((end - start.min(end)) / 32);
         stream.pos = end;
         Ok(stream.data.get(start..end).unwrap_or_default().to_vec())
     }
@@ -191,6 +229,7 @@ impl File {
         let mut stream = self.0.borrow_mut();
         let mut bytes = Vec::with_capacity(count.min(1 << 16));
         let mut high = None;
+        let start = stream.pos;
         while bytes.len() < count {
             let Some(byte) = stream.data.get(stream.pos).copied() else {
                 break;
@@ -204,12 +243,8 @@ impl File {
                 None => high = Some(digit),
             }
         }
+        work((stream.pos - start) / 16);
         Ok(bytes)
-    }
-
-    /// Whether the data is a JPEG file, which stays as it is.
-    pub(crate) fn is_jpeg(&self) -> bool {
-        self.0.borrow().is_jpeg
     }
 
     pub(crate) fn available(&self) -> Res<usize> {
@@ -336,13 +371,13 @@ pub(crate) fn ascii85(source: &[u8]) -> (Vec<u8>, usize) {
     (bytes, used)
 }
 
-fn run_length(source: &[u8]) -> (Vec<u8>, usize) {
+fn run_length(source: &[u8], most: usize) -> (Vec<u8>, usize) {
     let mut bytes = Vec::new();
     let mut at = 0;
     while let Some(&length) = source.get(at) {
         at += 1;
         let length = usize::from(length);
-        if length == 128 || bytes.len() > MAX_DECODED {
+        if length == 128 || bytes.len() > most {
             break;
         } else if length < 128 {
             let end = (at + length + 1).min(source.len());
@@ -356,7 +391,7 @@ fn run_length(source: &[u8]) -> (Vec<u8>, usize) {
     (bytes, at)
 }
 
-fn lzw(source: &[u8], early: bool) -> (Vec<u8>, usize) {
+fn lzw(source: &[u8], early: bool, most: usize) -> (Vec<u8>, usize) {
     const CLEAR: usize = 256;
     const END: usize = 257;
     // Each code is a string that is already in the output: its start and length.
@@ -374,7 +409,7 @@ fn lzw(source: &[u8], early: bool) -> (Vec<u8>, usize) {
         }
         held -= bits;
         let code = (buffer >> held) as usize & ((1 << bits) - 1);
-        if code == END || bytes.len() > MAX_DECODED {
+        if code == END || bytes.len() > most {
             break;
         }
         if code == CLEAR {
@@ -414,12 +449,12 @@ fn lzw(source: &[u8], early: bool) -> (Vec<u8>, usize) {
     (bytes, at)
 }
 
-fn flate(source: &[u8]) -> Res<(Vec<u8>, usize)> {
+fn flate(source: &[u8], most: usize) -> Res<(Vec<u8>, usize)> {
     use miniz_oxide::inflate::core::{DecompressorOxide, decompress, inflate_flags};
     let flags = inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER
         | inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
     let mut state = Box::<DecompressorOxide>::default();
-    let mut bytes = vec![0; (source.len() * 4).clamp(1 << 12, MAX_DECODED)];
+    let mut bytes = vec![0; (source.len() * 4).max(1 << 12).min(most.max(1 << 12))];
     let (mut read, mut written) = (0, 0);
     loop {
         let (status, used, given) =
@@ -427,10 +462,10 @@ fn flate(source: &[u8]) -> Res<(Vec<u8>, usize)> {
         read += used;
         written += given;
         let is_full = status == miniz_oxide::inflate::TINFLStatus::HasMoreOutput;
-        if !is_full || bytes.len() >= MAX_DECODED {
+        if !is_full || bytes.len() >= most {
             break;
         }
-        bytes.resize((bytes.len() * 2).min(MAX_DECODED), 0);
+        bytes.resize((bytes.len() * 2).min(most), 0);
     }
     bytes.truncate(written);
     if written == 0 && !source.is_empty() {
@@ -520,18 +555,40 @@ fn jpeg_length(source: &[u8]) -> usize {
     source.len()
 }
 
+/// Pixels of a JPEG file, with as many bytes each as the file has components.
+fn jpeg_samples(file: &[u8]) -> Res<Vec<u8>> {
+    use zune_jpeg::JpegDecoder;
+    use zune_jpeg::zune_core::bytestream::ZCursor;
+    use zune_jpeg::zune_core::colorspace::ColorSpace;
+    use zune_jpeg::zune_core::options::DecoderOptions;
+    let mut decoder = JpegDecoder::new(ZCursor::new(file));
+    decoder.decode_headers().map_err(|_| IO_ERROR)?;
+    let space = match decoder.input_colorspace() {
+        Some(ColorSpace::Luma) => ColorSpace::Luma,
+        Some(ColorSpace::CMYK | ColorSpace::YCCK) => ColorSpace::CMYK,
+        _ => ColorSpace::RGB,
+    };
+    let (width, height) = decoder.dimensions().ok_or(IO_ERROR)?;
+    if width.saturating_mul(height).saturating_mul(4) > MAX_DECODED.min(room()) {
+        return Err(Signal::Limit);
+    }
+    decoder.set_options(DecoderOptions::default().jpeg_set_out_colorspace(space));
+    decoder.decode().map_err(|_| IO_ERROR)
+}
+
 /// Rows of a fax image, as bits.
 struct FaxRows {
     bytes: Vec<u8>,
     columns: u32,
     black_is_1: bool,
+    most: usize,
 }
 
 impl hayro_ccitt::Decoder for FaxRows {
     fn push_row(&mut self, changes: &[u32]) {
         let start = self.bytes.len();
         let length = self.columns.div_ceil(8) as usize;
-        if start + length > MAX_DECODED {
+        if start + length > self.most {
             return;
         }
         self.bytes.resize(start + length, 0);
@@ -548,11 +605,12 @@ impl hayro_ccitt::Decoder for FaxRows {
     }
 }
 
-fn fax(source: &[u8], options: Fax) -> (Vec<u8>, usize) {
+fn fax(source: &[u8], options: Fax, most: usize) -> (Vec<u8>, usize) {
     let mut rows = FaxRows {
         bytes: Vec::new(),
         columns: options.columns,
         black_is_1: options.black_is_1,
+        most,
     };
     let settings = hayro_ccitt::DecodeSettings {
         columns: options.columns,
@@ -573,25 +631,28 @@ fn fax(source: &[u8], options: Fax) -> (Vec<u8>, usize) {
     (rows.bytes, used.unwrap_or(source.len()).min(source.len()))
 }
 
-fn decode(filter: &Filter, source: &[u8]) -> Res<(Vec<u8>, usize)> {
+fn decode(filter: &Filter, source: &[u8], most: usize) -> Res<(Vec<u8>, usize)> {
     Ok(match filter {
         Filter::AsciiHex => hex_digits(source),
         Filter::Ascii85 => ascii85(source),
-        Filter::RunLength => run_length(source),
+        Filter::RunLength => run_length(source, most),
         Filter::Lzw { early, predictor } => {
-            let (bytes, used) = lzw(source, *early);
+            let (bytes, used) = lzw(source, *early, most);
             (undo_predictor(bytes, *predictor), used)
         }
         Filter::Flate(predictor) => {
-            let (bytes, used) = flate(source)?;
+            let (bytes, used) = flate(source, most)?;
             (undo_predictor(bytes, *predictor), used)
         }
         Filter::Jpeg => {
             let length = jpeg_length(source);
             (source[..length].to_vec(), length)
         }
-        Filter::Fax(options) => fax(source, *options),
+        Filter::Fax(options) => fax(source, *options, most),
         Filter::SubFile { count, mark } => {
+            if mark.len() > 1024 {
+                return Err(Signal::Error("limitcheck"));
+            }
             if mark.is_empty() {
                 let end = if *count == 0 { source.len() } else { *count };
                 let end = end.min(source.len());
@@ -627,15 +688,15 @@ mod tests {
     fn filters_leave_what_follows_them() {
         assert_eq!(hex_digits(b"41 4> x"), (b"A@".to_vec(), 5));
         assert_eq!(ascii85(b"87cUR\nDZ~> x"), (b"Hello".to_vec(), 10));
-        assert_eq!(run_length(b"\x01ab\xfec\x80x"), (b"abccc".to_vec(), 6));
+        assert_eq!(run_length(b"\x01ab\xfec\x80x", 99), (b"abccc".to_vec(), 6));
         let packed = miniz_oxide::deflate::compress_to_vec_zlib(b"aaaaaaaaab", 6);
         let length = packed.len();
         let source = [&packed[..], b"rest"].concat();
-        assert_eq!(flate(&source), Ok((b"aaaaaaaaab".to_vec(), length)));
+        assert_eq!(flate(&source, 99), Ok((b"aaaaaaaaab".to_vec(), length)));
         // The example in the PostScript manual.
         let source = [0x80, 0x0b, 0x60, 0x50, 0x22, 0x0c, 0x0c, 0x85, 0x01];
         let expected = [45, 45, 45, 45, 45, 65, 45, 45, 45, 66];
-        assert_eq!(lzw(&source, true).0, expected);
+        assert_eq!(lzw(&source, true, 99).0, expected);
     }
 
     #[test]

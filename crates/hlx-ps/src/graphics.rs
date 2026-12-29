@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use crate::budget::{Charge, work};
 use crate::matrix::{Matrix, Point};
 use crate::object::{Dict, Object, Res, Signal};
 
@@ -20,6 +21,9 @@ pub(crate) struct Clip {
     pub(crate) even_odd: bool,
     pub(crate) outer: Option<Rc<Self>>,
     pub(crate) depth: usize,
+    /// The box around what all of them leave: left, bottom, right and top.
+    pub(crate) area: [f64; 4],
+    pub(crate) _charge: Charge,
 }
 
 /// A colour that PDF knows.
@@ -69,6 +73,42 @@ impl Space {
             Self::Pattern(base) => base.as_ref().map_or(0, |base| base.components()),
         }
     }
+
+    /// Bytes of its tables.
+    fn size(&self) -> usize {
+        match self {
+            Self::Indexed {
+                base,
+                table: Table::Bytes(bytes),
+                ..
+            } => bytes.len() + base.size(),
+            Self::Indexed { base, .. } | Self::Pattern(Some(base)) => base.size(),
+            Self::Tint { other, .. } => other.size(),
+            _ => 0,
+        }
+    }
+
+    /// Takes out the values of the program that it has.
+    pub(crate) fn into_objects(self, objects: &mut Vec<Object>) {
+        let mut next = Some(self);
+        while let Some(space) = next {
+            let inner = match space {
+                Self::Indexed { base, table, .. } => {
+                    if let Table::Procedure(procedure) = table {
+                        objects.push(procedure);
+                    }
+                    Some(base)
+                }
+                Self::Tint { other, convert, .. } => {
+                    objects.push(convert);
+                    Some(other)
+                }
+                Self::Pattern(base) => base,
+                _ => None,
+            };
+            next = inner.and_then(|inner| Rc::try_unwrap(inner).ok());
+        }
+    }
 }
 
 /// What paint consists of.
@@ -104,6 +144,47 @@ pub(crate) struct GState {
     pub(crate) font: Option<Dict>,
     /// Set by `strokepath`: the path stands for the outline of its stroke.
     pub(crate) is_outline: bool,
+    /// What `settransfer` changes in each colour.
+    pub(crate) transfer: Option<Rc<Transfer>>,
+    charge: Charge,
+}
+
+/// The functions that a program has for red, green, blue and gray.
+pub(crate) struct Transfer {
+    pub(crate) procedures: [Object; 4],
+    /// Their results for 256 values, or `None` if they change nothing.
+    pub(crate) tables: Option<[Vec<f64>; 4]>,
+}
+
+impl Transfer {
+    /// Applies the function of one component.
+    pub(crate) fn apply(table: &[f64], value: f64) -> f64 {
+        let at = value.clamp(0.0, 1.0) * 255.0;
+        let get = |at: f64| table.get(at as usize).copied().unwrap_or(value);
+        let (low, high) = (get(at.floor()), get(at.ceil()));
+        low + (high - low) * at.fract()
+    }
+
+    pub(crate) fn color(&self, color: Color) -> Color {
+        let Some([red, green, blue, gray]) = &self.tables else {
+            return color;
+        };
+        match color {
+            Color::Gray(level) => Color::Gray(Self::apply(gray, level)),
+            Color::Rgb([r, g, b]) => Color::Rgb([
+                Self::apply(red, r),
+                Self::apply(green, g),
+                Self::apply(blue, b),
+            ]),
+            // The functions are about light, not about ink.
+            Color::Cmyk([c, m, y, k]) => Color::Cmyk([
+                1.0 - Self::apply(red, 1.0 - c),
+                1.0 - Self::apply(green, 1.0 - m),
+                1.0 - Self::apply(blue, 1.0 - y),
+                1.0 - Self::apply(gray, 1.0 - k),
+            ]),
+        }
+    }
 }
 
 const NO_POINT: Signal = Signal::Error("nocurrentpoint");
@@ -131,6 +212,29 @@ impl GState {
             flatness: 1.0,
             font: None,
             is_outline: false,
+            transfer: None,
+            charge: Charge::default(),
+        }
+    }
+
+    /// A copy whose memory counts.
+    pub(crate) fn copy(&self) -> Self {
+        let copy = self.clone();
+        copy.charge.set(
+            self.path.len() * size_of::<Segment>()
+                + self.clips.len() * size_of::<Option<Rc<Clip>>>()
+                + self.components.len() * size_of::<f64>()
+                + self.space.size()
+                + size_of::<Self>(),
+        );
+        copy
+    }
+
+    /// The paint after the transfer functions.
+    pub(crate) fn final_paint(&self) -> Paint {
+        match (&self.paint, &self.transfer) {
+            (Paint::Color(color), Some(transfer)) => Paint::Color(transfer.color(*color)),
+            (paint, _) => paint.clone(),
         }
     }
 
@@ -267,6 +371,7 @@ impl GState {
 
 /// Left, bottom, right and top of the points in `path`.
 pub(crate) fn bounds(path: &[Segment]) -> Option<[f64; 4]> {
+    work(path.len() / 8);
     let mut area: Option<[f64; 4]> = None;
     let mut add = |point: &Point| {
         let [l, b, r, t] = area.unwrap_or([point.x, point.y, point.x, point.y]);

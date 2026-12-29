@@ -73,11 +73,8 @@ middle of the document (test `measure`):
 
 ## Still open
 
-- **Documents for `latex` with dvips.** `.ps` figures and figures without an extension are errors in
-  pdfTeX, as with pdfLaTeX, so there is no PDF. XeTeX gives pages without those figures.
-- **EPS figures.** TeX Live converts them with Ghostscript. Here pdfTeX draws a frame with the file name, and
-  `hlx` warns. 1306.0085v1 counts as passed although its eight figures are missing, because only words are
-  compared. XeTeX does not draw them either.
+- **PostScript in the document itself**, such as that of PSTricks. Figures are done in
+  [T27](T27-postscript-figures.md).
 - Layers, form fields and attached files are not written, with a warning, as with XeTeX. Inline images, blend modes, invisible text and text in a form that also has a shading are left
   out with a warning. Stroked text is drawn filled, and text under a soft mask without the mask, also
   with a warning.
