@@ -143,6 +143,7 @@ if (import.meta.main ?? process.argv[1] === import.meta.filename) {
   }
   if (command === 'format' && site) {
     makeFormat(site, 'pdflatex');
+    makeFormat(site, 'latex');
     makeFormat(site, 'plain');
   } else if (command === 'compile' && site && main && output) {
     compile(site, main, output);

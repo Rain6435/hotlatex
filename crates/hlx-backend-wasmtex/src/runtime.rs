@@ -96,6 +96,11 @@ impl Runtime {
         self.with_format(&self.pdftex, "pdftex", TexFormat::PdfTex)
     }
 
+    /// Whether the bundle has what documents for dvips need.
+    pub(crate) fn has_latex(&self) -> Result<bool, WasmTexError> {
+        Ok(self.pdftex()?.is_some() && self.tree.has_format(TexFormat::Latex)?)
+    }
+
     /// Returns `None` if the bundle has no LuaHBTeX, or no format for it.
     pub(crate) fn luahbtex(&self) -> Result<Option<&Module>, WasmTexError> {
         self.with_format(&self.luahbtex, "luahbtex", TexFormat::LuaLatex)

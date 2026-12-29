@@ -1,5 +1,7 @@
 //! Finds out which TeX format a document is written for.
 
+use std::ops::RangeInclusive;
+
 /// Macros of TeX for one engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TexFormat {
@@ -8,6 +10,8 @@ pub(crate) enum TexFormat {
     XeLatex,
     /// pdfLaTeX with its own engine.
     PdfTex,
+    /// LaTeX with pdfTeX, for documents that go through dvips.
+    Latex,
     /// LuaLaTeX with LuaHBTeX.
     LuaLatex,
     /// Plain TeX with pdfTeX, on which AMS-TeX and others build.
@@ -15,10 +19,11 @@ pub(crate) enum TexFormat {
 }
 
 impl TexFormat {
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::PdfLatex,
         Self::XeLatex,
         Self::PdfTex,
+        Self::Latex,
         Self::LuaLatex,
         Self::Plain,
     ];
@@ -28,6 +33,7 @@ impl TexFormat {
             Self::PdfLatex => "pdflatex",
             Self::XeLatex => "xelatex",
             Self::PdfTex => "pdftex-pdflatex",
+            Self::Latex => "pdftex-latex",
             Self::LuaLatex => "luahbtex-lualatex",
             Self::Plain => "pdftex-plain",
         }
@@ -39,6 +45,7 @@ impl TexFormat {
             Self::PdfLatex => "/web2c/pdflatex.fmt",
             Self::XeLatex => "/web2c/xelatex.fmt",
             Self::PdfTex => "/web2c/pdftex-pdflatex.fmt",
+            Self::Latex => "/web2c/pdftex-latex.fmt",
             Self::LuaLatex => "/web2c/luahbtex-lualatex.fmt",
             Self::Plain => "/web2c/pdftex-plain.fmt",
         }
@@ -205,7 +212,56 @@ fn commands(line: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
-/// The format for LaTeX source. What shows neither XeLaTeX nor LuaLaTeX is taken for pdfLaTeX.
+/// Packages whose pictures are PostScript, which pdfTeX leaves out.
+const DVIPS_FILES: [&str; 11] = [
+    "auto-pst-pdf.sty",
+    "axodraw.sty",
+    "axodraw4j.sty",
+    "feynarts.sty",
+    "powerdot.cls",
+    "prosper.cls",
+    "psfrag.sty",
+    "pst-pdf.sty",
+    "pstcol.sty",
+    "pstricks.sty",
+    "pstricks.tex",
+];
+
+/// Whether the log of pdfLaTeX says that the document needs dvips: it loaded a package that draws
+/// with PostScript, or told LaTeX that another program follows it.
+pub(crate) fn asks_for_dvips(log: &str) -> bool {
+    const WRONG_DRIVER: [&str; 2] = [
+        "hyperref Error: Wrong DVI mode driver option",
+        "LaTeX Error: Backend request inconsistent with engine",
+    ];
+    // TeX breaks its lines anywhere.
+    let log: String = log.split('\n').collect();
+    WRONG_DRIVER.iter().any(|message| log.contains(message)) || loads_dvips_file(&log)
+}
+
+fn loads_dvips_file(log: &str) -> bool {
+    DVIPS_FILES.iter().any(|file| {
+        log.match_indices(file).any(|(at, _)| {
+            let path = &log[..at];
+            path.ends_with('/') && path.rfind('(') > path.rfind(char::is_whitespace)
+        })
+    })
+}
+
+/// Whether the log of pdfLaTeX says that the document needs another engine only for the links of
+/// hyperref's `hypertex` driver, which dvips leaves out.
+pub(crate) fn asks_for_hypertex(log: &str) -> bool {
+    let log: String = log.split('\n').collect();
+    log.contains("Wrong DVI mode driver option `hypertex'") && !loads_dvips_file(&log)
+}
+
+/// Whether the log of LaTeX for dvips says that it found figures which only pdfLaTeX takes.
+pub(crate) fn has_figures_for_pdf(log: &str) -> bool {
+    log.contains("LaTeX Error: Cannot determine size of graphic")
+        || log.contains("LaTeX Error: Unknown graphics extension")
+}
+
+/// The format for LaTeX source. What shows no other engine is taken for pdfLaTeX.
 fn engine_of(preamble: &str) -> TexFormat {
     if let Some(format) = preamble.lines().find_map(magic_comment) {
         return format;
@@ -233,6 +289,8 @@ fn engine_of(preamble: &str) -> TexFormat {
         TexFormat::LuaLatex
     } else if loads(&XELATEX_PACKAGES) || code.contains("\\setmainfont") || has_class(&["ctex"]) {
         TexFormat::XeLatex
+    } else if pdf_output(preamble.as_bytes()).is_some_and(|(_, output)| output == b'0') {
+        TexFormat::Latex
     } else {
         TexFormat::PdfLatex
     }
@@ -252,8 +310,14 @@ fn magic_comment(line: &str) -> Option<TexFormat> {
     let is = |known: &[&str]| known.iter().any(|known| name.starts_with(known));
     if is(&["xelatex", "xetex"]) {
         Some(TexFormat::XeLatex)
+    } else if is(&["lualatex", "luatex", "luahbtex"]) {
+        Some(TexFormat::LuaLatex)
     } else {
-        is(&["lualatex", "luatex", "luahbtex"]).then_some(TexFormat::LuaLatex)
+        // Names such as `latexmk` say nothing.
+        let word = name
+            .split(|next: char| !next.is_ascii_alphanumeric())
+            .next();
+        matches!(word, Some("latex" | "dvips")).then_some(TexFormat::Latex)
     }
 }
 
@@ -286,11 +350,21 @@ const PDF_OUTPUT_RANGE: usize = 4096;
 /// Blanks out `\pdfoutput=1`, which arXiv asks for. XeTeX has no such command, and packages would
 /// take one for a sign of pdfTeX.
 pub(crate) fn without_pdf_output(source: &[u8]) -> Option<Vec<u8>> {
+    let (range, _) = pdf_output(source)?;
+    let mut changed = source.to_vec();
+    changed[range].fill(b' ');
+    Some(changed)
+}
+
+/// Finds the place where `source` sets `\pdfoutput`, and the digit.
+fn pdf_output(source: &[u8]) -> Option<(RangeInclusive<usize>, u8)> {
     const COMMAND: &[u8] = b"\\pdfoutput";
     let head = &source[..source.len().min(PDF_OUTPUT_RANGE)];
-    let start = head
-        .windows(COMMAND.len())
-        .position(|part| part == COMMAND)?;
+    let is_set = |&start: &usize| {
+        let before = head[..start].trim_ascii_end();
+        head[start..].starts_with(COMMAND) && !before.ends_with(b"\\ifnum")
+    };
+    let start = (0..head.len()).find(is_set)?;
     let skip_space = |mut at: usize| {
         while head.get(at).is_some_and(u8::is_ascii_whitespace) {
             at += 1;
@@ -301,12 +375,8 @@ pub(crate) fn without_pdf_output(source: &[u8]) -> Option<Vec<u8>> {
     if head.get(end) == Some(&b'=') {
         end = skip_space(end + 1);
     }
-    if !matches!(head.get(end), Some(b'0' | b'1')) {
-        return None;
-    }
-    let mut changed = source.to_vec();
-    changed[start..=end].fill(b' ');
-    Some(changed)
+    let digit = *head.get(end)?;
+    matches!(digit, b'0' | b'1').then_some((start..=end, digit))
 }
 
 #[cfg(test)]
@@ -410,6 +480,38 @@ mod tests {
     }
 
     #[test]
+    fn documents_for_dvips_are_recognized() {
+        for source in [
+            "% !TeX program = latex\n\\documentclass{article}",
+            "\\pdfoutput=0\n\\documentclass{article}",
+        ] {
+            let format = TexFormat::of(source.as_bytes());
+            assert_eq!(format, TexFormat::Latex, "{source}");
+        }
+        for source in ["% !TeX program = latexmk\n", "\\pdfoutput=1\n"] {
+            let format = TexFormat::of(source.as_bytes());
+            assert_eq!(format, TexFormat::PdfLatex, "{source}");
+        }
+        for log in [
+            "(/texmf/tex/generic/pstricks/pstricks.tex",
+            "(/texmf/tex/latex/psfr\nag/psfrag.sty\n",
+            "\n! Package hyperref Error: Wrong DVI mode driver option `dvips',",
+        ] {
+            assert!(asks_for_dvips(log), "{log}");
+        }
+        let hypertex = "Package hyperref Error: Wrong DVI mode driver option `hypertex',";
+        assert!(asks_for_hypertex(hypertex));
+        assert!(!asks_for_hypertex(&format!("{hypertex}(/a/pstricks.tex")));
+        for log in ["File: a/pstricks.tex", "(/x/my-psfrag.sty", "psfrag.sty"] {
+            assert!(!asks_for_dvips(log), "{log}");
+        }
+        assert!(has_figures_for_pdf(
+            "! LaTeX Error: Cannot determine size of graphic in a.png"
+        ));
+        assert!(!has_figures_for_pdf(""));
+    }
+
+    #[test]
     fn plain_tex_is_recognized() {
         for source in [
             "\\input amstex\n\\documentstyle{amsppt}\n\\begin{x}",
@@ -442,5 +544,8 @@ mod tests {
         assert_eq!(changed, b"% x\n               % arXiv\n");
         assert_eq!(without_pdf_output(b"\\pdfoutput"), None);
         assert_eq!(without_pdf_output(b"\\ifnum\\pdfoutput>0"), None);
+        assert_eq!(without_pdf_output(b"\\ifnum\\pdfoutput=0 a\\fi"), None);
+        let changed = without_pdf_output(b"\\ifnum \\pdfoutput=0\\pdfoutput1").unwrap();
+        assert_eq!(changed, b"\\ifnum \\pdfoutput=0           ");
     }
 }

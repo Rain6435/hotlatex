@@ -79,7 +79,8 @@ HLX_TEX_DIR=/tmp/xetex-wasm/site hlx compile --backend wasmtex main.tex
   `bbm`. hotlatex turns these pictures into outlines.
 - `src/fontlist.cpp` replaces Fontconfig with a list of fonts from `pack.py`.
 - `pdflatex.ini` makes a format that sets text like pdfLaTeX, with the 8-bit fonts and encodings
-  that most documents expect. It serves documents for dvips, and all for pdfLaTeX if there is no pdfTeX. `hlx-engine.tex` lists the packages that choose their fonts by the engine; add a
+  that most documents expect. It serves documents for dvips that also have PNG, JPEG or PDF figures,
+  and all for pdfLaTeX if there is no pdfTeX. `hlx-engine.tex` lists the packages that choose their fonts by the engine; add a
   package there if it looks different from pdfLaTeX.
 
 ## Limits

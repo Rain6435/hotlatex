@@ -97,8 +97,12 @@ static void add_shared_resources(struct writer *w) {
    P page_object
    F number tfm_name font_file encoding_file slant extend
    D destination_object name
-   O object dictionary */
+   O object dictionary
+
+   A page of a DVI file needs no description, so that of one is empty. */
 EMSCRIPTEN_KEEPALIVE int hlx_page_info(char *out, int capacity) {
+    if (fixedpdfoutputset && fixedpdfoutput <= 0)
+        return 0;
     struct writer w = {out, capacity, 0};
     add(&w, "P\t%d\n", (int)pdflastpage);
     for (int f = 1; f <= fontptr; f++) {

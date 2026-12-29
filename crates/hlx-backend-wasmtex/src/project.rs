@@ -91,6 +91,11 @@ impl Project {
         })
     }
 
+    /// Whether the project itself has this file.
+    pub(crate) fn has_file(&self, path: &str) -> bool {
+        self.vfs.resolve_path(path).is_ok_and(|file| file.is_some())
+    }
+
     fn read_file(&self, path: &str) -> Result<Contents, VfsError> {
         match self.vfs.resolve_path(path) {
             Ok(file) => Ok(file.map(|file| file.bytes)),
@@ -268,6 +273,15 @@ impl BundleProvider for AssetFiles {
                 None => Ok(None),
             };
         }
+        // Specials name files as the source does. What TeX itself wrote is only here.
+        let is_in_tree = canonical_path.starts_with(TREE_ROOT.trim_start_matches('/'));
+        let project = self.project.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(project) = project.as_ref().filter(|_| !is_in_tree)
+            && let Some(bytes) = lock(project).read(canonical_path)?
+        {
+            return Ok(Some(entry(bytes)));
+        }
+        drop(project);
         let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(entry) = known.get(canonical_path) {
             return Ok(entry.clone());

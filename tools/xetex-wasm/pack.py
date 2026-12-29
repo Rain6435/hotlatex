@@ -30,6 +30,8 @@ ROOTS = [
 WANTED = re.compile(
     r"^(tex/(latex|generic|xelatex|xetex|plain|amstex|lualatex|luatex)|bibtex/(bib|bst|csf)|makeindex|metapost"
     r"|fonts/(opentype|truetype|type1|tfm|vf|pk|enc|cmap|map|misc))/|^scripts/.*\.lua$"
+    # Code that dvips puts before the pages, also of PSTricks.
+    r"|^dvips/.*\.pro$"
 )
 UNWANTED = re.compile(
     r"(^|/)(README|CHANGES|ls-R.*|[^/]*\.(md|log|dtx|ins|afm|pfm))$"

@@ -281,8 +281,16 @@ EMSCRIPTEN_KEEPALIVE void hlx_pending_dvi(int *out) {
 
 #else
 
-/* The same for the bytes of the PDF file. */
+/* The same for the bytes of the PDF file, or of the DVI file if the document wants that. */
 EMSCRIPTEN_KEEPALIVE void hlx_pending_dvi(int *out) {
+    if (fixedpdfoutputset && fixedpdfoutput <= 0) {
+        int wrapped = dvilimit == halfbuf;
+        out[0] = (int)(intptr_t)(dvibuf + halfbuf);
+        out[1] = wrapped ? dvibufsize - halfbuf : 0;
+        out[2] = (int)(intptr_t)dvibuf;
+        out[3] = dviptr;
+        return;
+    }
     out[0] = (int)(intptr_t)pdfopbuf;
     out[1] = pdfosmode ? pdfopptr : pdfptr;
     out[2] = out[3] = 0;
