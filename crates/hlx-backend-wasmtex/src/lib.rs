@@ -10,6 +10,7 @@
 //! the network, the clock or other programs, and its memory, time and output are limited.
 
 mod backend;
+mod biber;
 mod bibliography;
 mod bundle;
 mod checkpoint;

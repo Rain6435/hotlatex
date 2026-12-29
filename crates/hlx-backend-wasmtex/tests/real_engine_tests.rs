@@ -394,29 +394,132 @@ fn glossaries_and_symbols_are_sorted() {
     assert!(!text.contains("TeXaprogram"), "{text}");
 }
 
+/// The TeX files without one of the programs.
+struct Without(&'static str, DirectoryBundle);
+
+impl BundleSource for Without {
+    fn read(&self, name: &str) -> Result<Option<Vec<u8>>, WasmTexError> {
+        if name.starts_with(self.0) {
+            return Ok(None);
+        }
+        self.1.read(name)
+    }
+
+    fn location(&self) -> String {
+        self.1.location()
+    }
+}
+
+fn config_without(program: &'static str) -> WasmTexConfig {
+    let bundle = Without(program, DirectoryBundle::new(tex_dir()));
+    WasmTexConfig {
+        module_cache: config().module_cache,
+        ..WasmTexConfig::with_bundle(Arc::new(bundle))
+    }
+}
+
 #[test]
 #[ignore = "needs HLX_TEX_DIR"]
 fn a_missing_makeindex_is_reported() {
-    struct Without(DirectoryBundle);
-    impl BundleSource for Without {
-        fn read(&self, name: &str) -> Result<Option<Vec<u8>>, WasmTexError> {
-            if name.starts_with("makeindex") {
-                return Ok(None);
-            }
-            self.0.read(name)
-        }
-
-        fn location(&self) -> String {
-            self.0.location()
-        }
-    }
-    let mut config = WasmTexConfig::with_bundle(Arc::new(Without(DirectoryBundle::new(tex_dir()))));
-    config.module_cache = self::config().module_cache;
     let files = vec![("main.tex".to_owned(), INDEXED.as_bytes().to_vec())];
-    let output = Document::new(files, config).converge();
+    let output = Document::new(files, config_without("makeindex")).converge();
     assert!(output.converged);
     let messages = messages(&output);
     assert!(messages.contains("without MakeIndex"), "{messages}");
+}
+
+const WITH_BIBER: &str = "\\documentclass{article}\\usepackage{biblatex}\n\
+    \\addbibresource{refs.bib}\n\\begin{document}\nOne \\cite{one}.\n\\newpage\nWord\n\
+    \\printbibliography\n\\end{document}\n";
+
+fn book(key: &str, author: &str) -> String {
+    format!("@book{{{key}, author={{{author}}}, title={{Title}}, date={{2020-05}}}}\n")
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn biber_follows_citations_and_databases() {
+    let mut document = Document::text(WITH_BIBER);
+    let output = document.converge();
+    assert!(messages(&output).contains("Biber: Cannot find 'refs.bib'!"));
+
+    let both = book("one", "Zuse, Konrad") + &book("two", "Émilie Ångström");
+    document.mount("refs.bib", &both);
+    let output = document.assert_like_new("new database");
+    let text = words(&output);
+    assert!(text.contains("KonradZuse"), "{text}");
+    assert!(
+        !messages(&output).contains("Biber"),
+        "{}",
+        messages(&output)
+    );
+    let original = hashes(&output);
+
+    document.replace("main.tex", "\\cite{one}", "\\cite{one,two}");
+    let text = words(&document.assert_like_new("new citation"));
+    // Sorted by the last names, whose accents do not count.
+    let place = |name| {
+        text.rfind(name)
+            .unwrap_or_else(|| panic!("no {name} in {text}"))
+    };
+    assert!(place("Angstr") < place("Zuse"), "{text}");
+
+    document.mount("refs.bib", &both.replace("Konrad", "Horst"));
+    let output = document.assert_like_new("changed database");
+    assert!(words(&output).contains("HorstZuse"));
+    document.mount("refs.bib", &both);
+    document.replace("main.tex", "\\cite{one,two}", "\\cite{one}");
+    assert_eq!(hashes(&document.converge()), original);
+
+    document.replace("main.tex", "Word", "Words");
+    document.assert_like_new("edit of the text");
+    document.replace("main.tex", "\\cite{one}", "\\cite{other}");
+    let output = document.assert_like_new("citation without an entry");
+    assert!(messages(&output).contains("database entry for 'other'"));
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn a_supplied_bibliography_replaces_biber() {
+    let database = book("one", "Konrad Zuse");
+    let files = |list: &[(&str, &[u8])]| -> Files {
+        let list = list
+            .iter()
+            .map(|(path, text)| ((*path).to_owned(), text.to_vec()));
+        list.collect()
+    };
+    let main = ("main.tex", WITH_BIBER.as_bytes());
+    let output = Document::new(files(&[main]), config_without("biber")).converge();
+    assert!(
+        messages(&output).contains("without Biber"),
+        "{}",
+        messages(&output)
+    );
+
+    // Made by TeX Live's Biber for this document.
+    let bibliography = include_bytes!("fixtures/biber.bbl");
+    for (list, config) in [
+        (vec![main, ("main.bbl", bibliography)], config()),
+        (
+            vec![
+                main,
+                ("main.bbl", bibliography),
+                ("refs.bib", database.as_bytes()),
+            ],
+            config_without("biber"),
+        ),
+    ] {
+        let text = words(&Document::new(files(&list), config).converge());
+        assert!(text.contains("SuppliedZuse"), "{text}");
+    }
+    // A database that is there counts more.
+    let list = [
+        main,
+        ("main.bbl", bibliography),
+        ("refs.bib", database.as_bytes()),
+    ];
+    let text = words(&Document::new(files(&list), config()).converge());
+    assert!(text.contains("KonradZuse"), "{text}");
 }
 
 #[test]

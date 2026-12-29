@@ -16,7 +16,7 @@ for file in index.json pdftex.wasm pdftex-pdflatex.fmt.gz xetex.wasm pdflatex.fm
     }
 done
 # Every engine needs its source code beside it.
-for engine in xetex bibtex makeindex pdftex; do
+for engine in xetex bibtex makeindex pdftex biber; do
     if [ -e "$TEX/$engine.wasm" ] && ! grep -qF "$engine.wasm" "$TEX/source/README.txt"; then
         echo "the source code of $engine.wasm is missing; run tools/xetex-wasm/pack-source.sh again" >&2
         exit 1
@@ -35,7 +35,7 @@ rm -rf "$DIST/tex/generated"
 cp demo/_headers "$DIST"
 # Fills one of the lists in licenses.html with links to files.
 links() {
-    (cd "$DIST" && find "$1" -type f ! -name README.txt ! -name GPL-2.txt ! -name MakeIndex-licence.txt ! -name PACKAGES.txt | LC_ALL=C sort) |
+    (cd "$DIST" && find "$1" -type f ! -name README.txt ! -name GPL-2.txt ! -name MakeIndex-licence.txt ! -name Artistic.txt ! -name PACKAGES.txt | LC_ALL=C sort) |
         sed -E 's|(.*)/([^/]*)|      <li><a href="\1/\2">\2</a></li>|'
 }
 awk -v source="$(links tex/source)" -v tex="$(links tex/licenses)" '

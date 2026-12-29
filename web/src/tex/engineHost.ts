@@ -82,6 +82,7 @@ export class EngineHost {
   readonly work: WorkFiles;
   files: FileState = { descriptors: new Map(), outputs: new Map(), reads: new Map() };
   terminal = '';
+  #time = 0n;
   readonly #tree: TexTree;
   readonly #decoder = new TextDecoder();
 
@@ -128,7 +129,10 @@ export class EngineHost {
           this.#stringSizes(environment, count, size),
         environ_get: (list: number, buffer: number) => this.#strings(environment, list, buffer),
         clock_time_get: (_clock: number, _precision: bigint, out: number) => {
-          this.#view().setBigUint64(out, BigInt(Date.now()) * 1_000_000n, true);
+          // Biber waits until the time has changed, to get unique names.
+          const now = BigInt(Date.now()) * 1_000_000n;
+          this.#time = now > this.#time ? now : this.#time + 1000n;
+          this.#view().setBigUint64(out, this.#time, true);
           return 0;
         },
         fd_read: (fd: number, list: number, count: number, out: number) =>

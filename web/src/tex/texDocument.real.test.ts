@@ -26,6 +26,7 @@ function install(missing: TexFormat[] = []): TexInstallation {
   );
   const bibtex = compile('bibtex.wasm');
   const makeindex = compile('makeindex.wasm');
+  const biber = compile('biber.wasm');
   const engines = { pdftex: compile('pdftex.wasm'), xetex: compile('xetex.wasm') };
   const added = new Set<TexFormat>();
   return {
@@ -38,7 +39,8 @@ function install(missing: TexFormat[] = []): TexInstallation {
         added.add(format);
         tree.add(`${TREE_ROOT}/web2c/${format}.fmt`, gunzipSync(read(`${format}.fmt.gz`)));
       }
-      return { tex: usesPdftex(format) ? engines.pdftex : engines.xetex, bibtex, makeindex };
+      const tex = usesPdftex(format) ? engines.pdftex : engines.xetex;
+      return { tex, bibtex, makeindex, biber: () => biber };
     },
     prefetch: async () => undefined,
   };
@@ -212,6 +214,31 @@ describe.skipIf(site === '')('TexDocument', { timeout: 120_000 }, () => {
     await finish(dotted.document);
     const fresh = await typeset(source.replace('Two', replacement), style('delim_0 "\\\\dotfill "'));
     expect(withoutDates(dotted.receiver.pages)).toEqual(withoutDates(fresh.receiver.pages));
+  });
+
+  it('makes bibliographies with Biber', async () => {
+    const database = (author: string) => {
+      const text = `@book{key, author={${author}}, title={Title}, date={2020}}`;
+      return [{ path: 'refs.bib', bytes: new TextEncoder().encode(text) }];
+    };
+    const source = latex(
+      '\\usepackage{biblatex}\\addbibresource{refs.bib}',
+      'One\\cite{key}.\n\\newpage\nTwo.\n\\printbibliography',
+    );
+    const missing = await typeset(source);
+    expect(missing.receiver.log).toContain("Biber: Cannot find 'refs.bib'!");
+    const first = await typeset(source, database('Knuth, Donald'));
+    expect(first.receiver.log).not.toContain('Biber');
+    expect(first.receiver.log).not.toContain('undefined');
+    const second = await typeset(source, database('Lamport, Leslie'));
+    expect(withoutDates(second.receiver.pages)).not.toEqual(withoutDates(first.receiver.pages));
+
+    // The bibliography is not made again, and the document stays the same.
+    const startByte = source.indexOf('Two');
+    await second.document.edit([{ startByte, endByte: startByte + 3, replacement: 'Three' }], 1);
+    await finish(second.document);
+    const fresh = await typeset(source.replace('Two', 'Three'), database('Lamport, Leslie'));
+    expect(withoutDates(second.receiver.pages)).toEqual(withoutDates(fresh.receiver.pages));
   });
 
   it('leaves documents for dvips to XeTeX until their setup changes', async () => {

@@ -85,6 +85,47 @@ describe('loadTex', () => {
     expect(fetchMock.mock.calls.map(([url]) => url).filter((url) => /xetex/.test(url))).toEqual([]);
   });
 
+  it('downloads Biber when the source or a finished pass asks for it', async () => {
+    const files = ['bibtex.wasm', 'pdftex.wasm', 'pdftex-pdflatex.fmt.gz', 'biber.wasm'];
+    const fetchMock = serve(files);
+    const requests: string[] = [];
+    let status = 200;
+    class Request {
+      status = 0;
+      response = module.buffer;
+      open(_method: string, url: string) {
+        requests.push(url);
+      }
+      send() {
+        this.status = status;
+      }
+      getResponseHeader() {
+        return 'application/wasm';
+      }
+    }
+    vi.stubGlobal('XMLHttpRequest', Request);
+    const load = async (source: string) => {
+      const tex = await loadTex('tex/', source, () => undefined);
+      return (await tex.load('pdftex-pdflatex'))!.biber;
+    };
+    const fetched = () => fetchMock.mock.calls.some(([url]) => url === 'tex/biber.wasm');
+
+    const plain = await load('\\documentclass{article}');
+    expect(fetched()).toBe(false);
+    expect(plain()).toBeInstanceOf(WebAssembly.Module);
+    expect(plain()).toBe(plain());
+    expect(requests).toEqual(['tex/biber.wasm']);
+
+    const early = await load('\\usepackage{biblatex}');
+    await vi.waitFor(() => expect(fetched()).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(early()).toBeInstanceOf(WebAssembly.Module);
+    expect(requests).toHaveLength(1);
+
+    status = 404;
+    expect((await load('\\documentclass{article}'))()).toBeNull();
+  });
+
   it('says that pdfTeX is missing, but fails without XeTeX', async () => {
     serve(['bibtex.wasm']);
     const tex = await loadTex('tex/', '\\documentclass{article}', () => undefined);

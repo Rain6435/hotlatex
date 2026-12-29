@@ -28,6 +28,9 @@ python3 pack.py $site fonts           # index.json, blobs/ and licenses/
 node build-format.ts $site            # pdflatex.fmt.gz and xelatex.fmt.gz
 ```
 
+Without [Biber](../biber-wasm/README.md), which is optional, most documents with `biblatex` lack their
+bibliography. Build it before you run `pack.py`, which takes its files as a third argument.
+
 Then build [pdfTeX](../pdftex-wasm/README.md) into the same folder. Without it, XeTeX also typesets the
 documents for pdfLaTeX, which then look a little different. Run `pack-source.sh` after that.
 
@@ -79,8 +82,7 @@ HLX_TEX_DIR=/tmp/xetex-wasm/site hlx compile --backend wasmtex main.tex
 
 ## Limits
 
-- Biber, xindy and shell escape (`minted`) are missing. BibTeX works, also with
-  `\usepackage[backend=bibtex]{biblatex}`.
+- xindy and shell escape (`minted`) are missing.
 - `microtype` stretches no fonts with XeTeX. With pdfTeX, it does.
 - Large, rare font families are not packed; see `EXTRA_FAMILIES` in `pack.py`.
 

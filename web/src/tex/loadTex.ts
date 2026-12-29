@@ -1,4 +1,4 @@
-import { TexTree, TREE_ROOT, type TreeIndex } from './texTree.ts';
+import { needsBiber, TexTree, TREE_ROOT, type TreeIndex } from './texTree.ts';
 import { texFormatOf, usesPdftex, type TexFormat } from './texFormat.ts';
 import type { TexModules } from './texSession.ts';
 
@@ -14,6 +14,7 @@ export interface TexInstallation {
   prefetch(source: string): Promise<void>;
 }
 
+const BIBER = 'biber.wasm';
 /** Pauses before another attempt at a download that has failed. */
 const RETRY_DELAYS_MS = [500, 2000];
 /** Time without any data after which a download counts as failed. */
@@ -117,6 +118,14 @@ export async function loadTex(
       return module;
     });
 
+  // Older TeX files come without some of the programs.
+  const optional = (path: string): Promise<WebAssembly.Module | null> =>
+    compile(path).catch((err: unknown) => {
+      if (err instanceof MissingFileError) {
+        return null;
+      }
+      throw err;
+    });
   const downloadFormat = once((format: TexFormat) => download(`${format}.fmt.gz`).then(gunzip));
   const compileEngine = once((name: 'pdftex' | 'xetex') => compile(`${name}.wasm`));
   const engineOf = (format: TexFormat): Promise<WebAssembly.Module> =>
@@ -130,23 +139,40 @@ export async function loadTex(
     void prefetch(tree, source);
     return tree;
   };
-  const prefetch = (tree: TexTree, text: string): Promise<void> =>
-    tree.prefetch(text, (blob) => download(`blobs/${blob}.gz`));
+  // Biber is large, so only documents that use it load it: early if their source says so, or else
+  // when TeX is done.
+  let biber: WebAssembly.Module | null | undefined;
+  const prefetchBiber = once(async (path: string) => {
+    const module = await optional(path);
+    biber ??= module;
+  });
+  const biberNow = (): WebAssembly.Module | null => {
+    if (biber === undefined) {
+      try {
+        biber = new WebAssembly.Module(downloadNow(`${baseUrl}${BIBER}`) as BufferSource);
+      } catch (err) {
+        if (!(err instanceof MissingFileError)) {
+          throw err;
+        }
+        biber = null;
+      }
+    }
+    return biber;
+  };
+  const prefetch = async (tree: TexTree, text: string): Promise<void> => {
+    if (needsBiber(text)) {
+      prefetchBiber(BIBER).catch(() => undefined);
+    }
+    await tree.prefetch(text, (blob) => download(`blobs/${blob}.gz`));
+  };
 
   const wanted = texFormatOf(source);
   for (const loading of [downloadFormat(wanted), engineOf(wanted)]) {
     loading.catch(() => undefined);
   }
-  // Older TeX files come without MakeIndex.
-  const compileMakeindex = compile('makeindex.wasm').catch((err: unknown) => {
-    if (err instanceof MissingFileError) {
-      return null;
-    }
-    throw err;
-  });
   const [bibtex, makeindex, tree] = await Promise.all([
     compile('bibtex.wasm'),
-    compileMakeindex,
+    optional('makeindex.wasm'),
     openTree(),
   ]);
   return {
@@ -155,7 +181,7 @@ export async function loadTex(
       try {
         const [tex, contents] = await Promise.all([engineOf(format), downloadFormat(format)]);
         tree.add(`${TREE_ROOT}/web2c/${format}.fmt`, contents);
-        return { tex, bibtex, makeindex };
+        return { tex, bibtex, makeindex, biber: biberNow };
       } catch (err) {
         if (err instanceof MissingFileError && usesPdftex(format)) {
           return null;
@@ -195,6 +221,10 @@ function downloadNow(url: string): Uint8Array {
         continue;
       }
       throw err;
+    }
+    const type = request.getResponseHeader('content-type');
+    if (request.status === 404 || (request.status === 200 && type?.includes('html'))) {
+      throw new MissingFileError(`${url} does not exist`);
     }
     if (request.status === 200) {
       return new Uint8Array(request.response as ArrayBuffer);

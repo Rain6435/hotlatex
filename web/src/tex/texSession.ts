@@ -1,3 +1,4 @@
+import { Biber } from './biber.ts';
 import { lacksSources } from './bibliography.ts';
 import { EngineHost, WORK, type FileState, type ReadRecord } from './engineHost.ts';
 import { originalOf, ProjectFiles, sameBytes, type ConvertedFigure } from './projectFiles.ts';
@@ -38,6 +39,8 @@ export interface TexModules {
   bibtex: WebAssembly.Module;
   /** `null` if the server does not have it. */
   makeindex: WebAssembly.Module | null;
+  /** Gives Biber, which is downloaded when a document needs it. The same applies to it. */
+  biber: () => WebAssembly.Module | null;
 }
 
 /** Page that TeX finished, as the bytes that it added to its output files. */
@@ -129,6 +132,7 @@ export class TexSession {
   /** Whether the project came with a `.bbl` file. */
   readonly #hasBibliography: boolean;
   readonly #indexes: Indexes;
+  readonly #biber: Biber;
 
   /** Paths of `files` are relative to the project directory, as is `mainPath`. */
   constructor(
@@ -153,6 +157,7 @@ export class TexSession {
     this.#main = this.#work.get(this.#mainPath) ?? new Uint8Array();
     this.#hasBibliography = this.#work.has(this.#outputPath('bbl'));
     this.#indexes = new Indexes(modules.makeindex, tree, this.#work, indexPlanner);
+    this.#biber = new Biber(modules.biber, tree, this.#work, this.#jobName);
   }
 
   get pageCount(): number {
@@ -386,7 +391,9 @@ export class TexSession {
     }
     this.#runBibtex();
     let log = this.#log();
-    for (const warning of this.#indexes.sort(this.#jobName, log, engine.files)) {
+    const warnings = this.#indexes.sort(this.#jobName, log, engine.files);
+    warnings.push(...this.#biber.update(engine.files));
+    for (const warning of warnings) {
       log += `\nLaTeX Warning: ${warning}.\n\n`;
     }
     let end: Uint8Array | null = null;

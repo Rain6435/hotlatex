@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use wasmtime::{Cache, CacheConfig, Config, Engine, Instance, Module, Store, Trap, UpdateDeadline};
 
+use crate::biber::Loaded;
 use crate::bundle::{BundleSource, TexTree};
 use crate::config::{ModuleCache, WasmTexConfig};
 use crate::error::WasmTexError;
@@ -33,6 +34,10 @@ pub(crate) struct Runtime {
     bibtex: OnceLock<Module>,
     /// Compiled for the first document that needs it; `None` if the bundle does not have it.
     makeindex: OnceLock<Option<Module>>,
+    /// Compiled for the first document that needs it; `None` if the bundle does not have it.
+    biber: OnceLock<Option<Module>>,
+    /// Set by the first run of Biber.
+    pub(crate) loaded_biber: OnceLock<Loaded>,
     ticker: Ticker,
 }
 
@@ -72,6 +77,8 @@ impl Runtime {
             pdftex: OnceLock::new(),
             bibtex: OnceLock::new(),
             makeindex: OnceLock::new(),
+            biber: OnceLock::new(),
+            loaded_biber: OnceLock::new(),
             ticker: Ticker::start(engine.clone())?,
             engine,
         })
@@ -107,6 +114,15 @@ impl Runtime {
         }
         let module = compile_optional(&self.engine, self.source.as_ref(), "makeindex")?;
         Ok(self.makeindex.get_or_init(|| module).as_ref())
+    }
+
+    /// Returns `None` if the bundle has no Biber.
+    pub(crate) fn biber(&self) -> Result<Option<&Module>, WasmTexError> {
+        if let Some(module) = self.biber.get() {
+            return Ok(module.as_ref());
+        }
+        let module = compile_optional(&self.engine, self.source.as_ref(), "biber")?;
+        Ok(self.biber.get_or_init(|| module).as_ref())
     }
 
     /// Prepares a new instance of `module` without running it.

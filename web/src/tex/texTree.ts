@@ -102,6 +102,9 @@ export class TexTree {
       }
     };
     const names = loadedPackages(source);
+    if (needsBiber(source)) {
+      names.add('hlx-biber.pl');
+    }
     for (const [path, blob] of this.#blobOf) {
       if (names.has(path.slice(path.lastIndexOf('/') + 1))) {
         add(blob);
@@ -147,6 +150,12 @@ export class TexTree {
     }
     this.#unpacked.add(blob);
   }
+}
+
+/** Whether LaTeX source loads `biblatex` in a way that needs Biber. */
+export function needsBiber(source: string): boolean {
+  const load = /\\usepackage\s*(\[[^\]]*\])?\s*\{[^}]*\bbiblatex\b[^}]*\}/.exec(source);
+  return load !== null && !/\bbackend\s*=\s*\{?\s*bibtex/.test(load[1] ?? '');
 }
 
 /** Returns the file names of the classes and packages that LaTeX source loads. */
