@@ -117,7 +117,7 @@ async function typesetInPage({ worker, engine, main, source, files }) {
     }));
     const opened = await call({ type: 'openRoot', rootPath: main, source, engine, assets });
     let state = opened;
-    for (let i = 0; !state.converged && i < 60; i += 1) {
+    for (let i = 0; !state.converged && i < 5000; i += 1) {
       state = await call({ type: 'driveBackground', dpi: 72 });
     }
     const exported = await call({ type: 'exportPdf', profile: 'standard' });
