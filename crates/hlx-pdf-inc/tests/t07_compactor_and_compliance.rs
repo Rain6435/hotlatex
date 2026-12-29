@@ -1831,6 +1831,7 @@ fn link_frames_are_written_for_the_screen_only() {
             link(3, Some(underline)),
         ])],
         resources: resources.clone(),
+        ..DocumentScene::default()
     };
     let mut session = IncrementalPdfSession::new(PdfVersion::Pdf20, [7; 16]);
     session.initialize(&doc, &resources).unwrap();

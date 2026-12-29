@@ -17,6 +17,7 @@ mod bibliography;
 mod channel;
 #[cfg(unix)]
 mod coordinator;
+mod document;
 mod error;
 mod fonts;
 mod graphics;

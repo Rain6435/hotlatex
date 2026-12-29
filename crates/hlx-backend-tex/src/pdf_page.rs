@@ -6,7 +6,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use hlx_scene::{
@@ -16,6 +16,7 @@ use hlx_scene::{
 use hlx_vfs::Vfs;
 
 use crate::asset_resolver::TexAssetResolver;
+use crate::document::{DocumentRecord, has_unknown_action};
 use crate::error::TexBridgeError;
 use crate::fonts::{MapEntry, TexFont, TexFontShape};
 use crate::graphics::{PageGraphics, XdvWarning, color_operator};
@@ -120,6 +121,8 @@ pub(crate) struct PdfPageTranslator {
     page_count: u32,
     gfx: PageGraphics,
     destinations: DestinationTable,
+    /// Bookmarks and the like, which pdfTeX writes at the end.
+    document: DocumentRecord,
     fonts: BTreeMap<u32, (FontSource, Option<Arc<TexFont>>)>,
 }
 
@@ -136,6 +139,7 @@ impl PdfPageTranslator {
             page_count: 0,
             gfx: PageGraphics::new(),
             destinations: DestinationTable::new(),
+            document: DocumentRecord::default(),
             fonts: BTreeMap::new(),
         }
     }
@@ -146,6 +150,10 @@ impl PdfPageTranslator {
 
     pub(crate) const fn destinations(&self) -> &DestinationTable {
         &self.destinations
+    }
+
+    pub(crate) const fn document(&self) -> &DocumentRecord {
+        &self.document
     }
 
     pub(crate) fn warnings(&self) -> &[XdvWarning] {
@@ -216,7 +224,7 @@ impl PdfPageTranslator {
             let is_done = self.gfx.objects.entries(&format!("@{name}"));
             if is_done.is_some_and(|entries| {
                 let kind = find_entry(&entries, "Type");
-                matches!(kind, Some("/Page" | "/Annot")) || find_entry(&entries, "D").is_some()
+                matches!(kind, Some("/Page" | "/Annot")) || is_destination(&entries)
             }) {
                 self.gfx.objects.remove(&name);
             }
@@ -231,23 +239,109 @@ impl PdfPageTranslator {
         Ok(PageScene::new(index, size, items, to.resources)?)
     }
 
-    /// Looks at the end of the file for what is not translated.
+    /// Reads the bookmarks and the other properties of the document at the end of the file.
     pub(crate) fn push_end(&mut self, pdf: &[u8]) {
-        for number in self.read_objects(pdf) {
-            let name = object_name(number);
-            let entries = self.gfx.objects.entries(&format!("@{name}"));
-            if let Some(entries) =
-                entries.filter(|entries| find_entry(entries, "Type") == Some("/Catalog"))
-            {
-                if find_entry(&entries, "Outlines").is_some() {
-                    self.gfx
-                        .warn_once(unsupported::pdf_special("outline", "").unwrap_or_default());
-                }
-                for message in unsupported::put_into("catalog", &entries) {
-                    self.gfx.warn_once(message);
-                }
+        let numbers = self.read_objects(pdf);
+        for &number in &numbers {
+            let Some(entries) = self.dictionary(number) else {
+                continue;
+            };
+            if find_entry(&entries, "Type") == Some("/Catalog") {
+                self.read_catalog(&entries);
+            } else if find_entry(&entries, "PTEX.Fullbanner").is_some() {
+                self.read_info(&entries);
             }
-            self.gfx.objects.remove(&name);
+        }
+        for number in numbers {
+            self.gfx.objects.remove(&object_name(number));
+        }
+    }
+
+    fn read_catalog(&mut self, catalog: &Entries) {
+        if let Some(outlines) = find_entry(catalog, "Outlines") {
+            self.read_outline(outlines);
+        }
+        if let Some(mode) = find_entry(catalog, "PageMode") {
+            self.document.set_page_mode(mode);
+        }
+        let objects = &self.gfx.objects;
+        if let Some(labels) = find_entry(catalog, "PageLabels")
+            && !(self.document).set_page_labels(labels, |value| objects.entries(value))
+        {
+            self.gfx.warn_once(unsupported::PAGE_LABELS.to_owned());
+        }
+        for message in unsupported::put_into("catalog", catalog) {
+            self.gfx.warn_once(message);
+        }
+    }
+
+    /// Reads the information dictionary, without what pdfTeX adds to it by itself.
+    fn read_info(&mut self, info: &Entries) {
+        let own = |key: &str| {
+            key.starts_with("PTEX.")
+                || matches!(key, "Producer" | "CreationDate" | "ModDate" | "Trapped")
+        };
+        let info: Entries = info.iter().filter(|(key, _)| !own(key)).cloned().collect();
+        self.document.add_info(&info);
+        for message in unsupported::put_into("docinfo", &info) {
+            self.gfx.warn_once(message);
+        }
+    }
+
+    /// Follows the bookmarks from one to the next, as they are linked in the file.
+    fn read_outline(&mut self, outlines: &str) {
+        let first = |entries: &Entries| find_entry(entries, "First").map(str::to_owned);
+        let root = self.gfx.objects.entries(outlines);
+        let mut waiting: Vec<(String, u32)> = root
+            .as_ref()
+            .and_then(first)
+            .map(|id| (id, 0))
+            .into_iter()
+            .collect();
+        let mut seen = BTreeSet::new();
+        while let Some((id, level)) = waiting.pop() {
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let Some(entries) = self.gfx.objects.entries(&id) else {
+                continue;
+            };
+            if let Some(next) = find_entry(&entries, "Next") {
+                waiting.push((next.to_owned(), level));
+            }
+            if let Some(child) = first(&entries) {
+                waiting.push((child, level.saturating_add(1)));
+            }
+            self.read_bookmark(&entries, level);
+        }
+    }
+
+    fn read_bookmark(&mut self, entries: &Entries, level: u32) {
+        let objects = &self.gfx.objects;
+        let mut bookmark: Entries = Vec::new();
+        for (key, value) in entries {
+            let value = match key.as_str() {
+                "Title" | "C" | "F" | "Dest" => {
+                    let reference = split_reference(value);
+                    reference.map_or_else(|| Some(value.clone()), |(name, _)| objects.value(name))
+                }
+                "A" => objects
+                    .entries(value)
+                    .map(|action| format!("<<{}>>", write_entries(&action))),
+                _ => None,
+            };
+            bookmark.extend(value.map(|value| (key.clone(), value)));
+        }
+        let count = find_entry(entries, "Count").and_then(parse_number);
+        let state = if count.is_some_and(|count| count > 0.0) {
+            "[]"
+        } else {
+            "[-]"
+        };
+        let bookmark = format!("{state} {level} <<{}>>", write_entries(&bookmark));
+        // The page of the bookmark itself is not known, so it stays until the end is read again.
+        if self.document.add_bookmark(&bookmark, u32::MAX, 0.0) && has_unknown_action(&bookmark) {
+            self.gfx.warn_once(unsupported::LINK_ACTIONS.to_owned());
         }
     }
 
@@ -844,6 +938,11 @@ struct RawObject<'a> {
 }
 
 /// Name of object `number` among [`crate::pdf_objects::PdfObjects`].
+/// Whether an object is the target of links. Actions also have a `/D`, and bookmarks need them later.
+fn is_destination(entries: &Entries) -> bool {
+    find_entry(entries, "D").is_some() && find_entry(entries, "S").is_none()
+}
+
 fn object_name(number: u32) -> String {
     format!("o{number}")
 }

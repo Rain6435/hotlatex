@@ -16,6 +16,7 @@ use crate::font_registry::{CidWidthEntry, FontProgramFormat, LiveFontEntry, Live
 use crate::image_codec::{DecodedImage, ImageColorSpace, decode_image_for_pdf};
 use crate::image_registry::{LiveImageEntry, LiveImageRegistry};
 use crate::page_tree::{BalancedPageTree, PageLeaf, PageTreeNode, PagesBranch};
+use crate::properties::{CatalogLinks, InfoTexts, PropertyObjects, PropertyRefs};
 use crate::xref::{XrefEmitParams, XrefEntry, append_xref_stream_and_trailer};
 
 /// Default zlib compression level for embedded font and ToUnicode streams.
@@ -86,6 +87,24 @@ struct PageEmitMeta {
     annot_refs: Vec<Ref>,
 }
 
+/// Bookmarks and other properties of the document as the file has them.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct WrittenProperties {
+    info: Option<Ref>,
+    catalog: CatalogLinks,
+    objects: BTreeMap<i32, ContentHash>,
+}
+
+impl WrittenProperties {
+    fn of(properties: &PropertyObjects) -> Self {
+        Self {
+            info: properties.info,
+            catalog: properties.catalog,
+            objects: properties.hashes(),
+        }
+    }
+}
+
 /// Append-only ISO 32000-2 §7.5.6 incremental PDF session using pure `/Type /XRef` streams.
 #[derive(Debug)]
 pub struct IncrementalPdfSession {
@@ -103,6 +122,8 @@ pub struct IncrementalPdfSession {
     image_problems: BTreeMap<ContentHash, ImageProblem>,
     ext_gstates: BTreeMap<AlphaStateKey, Ref>,
     page_meta: BTreeMap<Ref, PageEmitMeta>,
+    property_refs: PropertyRefs,
+    written_properties: WrittenProperties,
     prev_xref_offset: Option<u64>,
     prev_xref_obj_id: Option<i32>,
     revision_count: u64,
@@ -129,6 +150,8 @@ impl IncrementalPdfSession {
             image_problems: BTreeMap::new(),
             ext_gstates: BTreeMap::new(),
             page_meta: BTreeMap::new(),
+            property_refs: PropertyRefs::default(),
+            written_properties: WrittenProperties::default(),
             prev_xref_offset: None,
             prev_xref_obj_id: None,
             revision_count: 0,
@@ -323,6 +346,15 @@ impl IncrementalPdfSession {
             page_annot_refs.push(refs);
         }
 
+        let mut property_refs = PropertyRefs::default();
+        let properties = PropertyObjects::build(
+            doc,
+            &page_tree,
+            &InfoTexts::of_document(&doc.properties),
+            &mut property_refs,
+            &mut alloc,
+        )?;
+
         // Allocate xref stream ref last so `/Size == alloc.next_id()`.
         let xref_ref = alloc.alloc()?;
 
@@ -333,7 +365,10 @@ impl IncrementalPdfSession {
         let mut writer = RevisionWriter::new(chunk_base);
 
         // Emit Catalog.
-        writer.write_catalog(catalog_ref, page_tree.root_ref());
+        writer.write_catalog(catalog_ref, page_tree.root_ref(), properties.catalog);
+        for (id, object) in &properties.objects {
+            writer.write_object(*id, object);
+        }
 
         // Emit all fonts once.
         let pending_font_hashes: Vec<ContentHash> = font_registry
@@ -425,6 +460,7 @@ impl IncrementalPdfSession {
                 xref_ref,
                 size: alloc.next_id(),
                 catalog_ref,
+                info_ref: properties.info,
                 prev_xref_offset: None,
                 doc_seed: self.doc_seed,
                 revision: 0,
@@ -453,6 +489,8 @@ impl IncrementalPdfSession {
         self.image_problems = image_problems;
         self.ext_gstates = ext_gstates;
         self.page_meta = page_meta;
+        self.property_refs = property_refs;
+        self.written_properties = WrittenProperties::of(&properties);
         self.prev_xref_offset = Some(xref_res.xref_abs_offset);
         self.prev_xref_obj_id = Some(xref_ref.get());
         self.revision_count = 0;
@@ -474,7 +512,10 @@ impl IncrementalPdfSession {
     /// Applies an incremental [`DocumentDiff`] and appends only newly added or modified indirect
     /// objects plus a delta `/Type /XRef` stream chained via `/Prev`.
     ///
-    /// Returns `Ok(None)` without growing the PDF buffer when `diff` has zero PDF-affecting changes.
+    /// The [`DocumentScene::properties`] of `doc` are compared with those in the file, because
+    /// `diff` does not cover them. Only their objects that changed are written.
+    ///
+    /// Returns `Ok(None)` without growing the PDF buffer when nothing in the PDF changes.
     pub fn apply_diff(
         &mut self,
         diff: &DocumentDiff,
@@ -568,7 +609,16 @@ impl IncrementalPdfSession {
             || !pdf_modified_indices.is_empty()
             || has_new_unregistered_font
             || has_new_unregistered_image;
-        if !has_changes {
+        let info = InfoTexts::of_document(&doc.properties);
+        if !has_changes
+            && WrittenProperties::of(&PropertyObjects::build(
+                doc,
+                current_tree,
+                &info,
+                &mut self.property_refs.clone(),
+                &mut self.allocator.clone(),
+            )?) == self.written_properties
+        {
             return Ok(None);
         }
 
@@ -780,6 +830,17 @@ impl IncrementalPdfSession {
             new_annot_refs_by_idx.insert(idx, refs);
         }
 
+        // Page references are final, so bookmarks and destinations can be written.
+        let mut property_refs = self.property_refs.clone();
+        let properties = PropertyObjects::build(doc, &tree, &info, &mut property_refs, &mut alloc)?;
+        let written_properties = WrittenProperties::of(&properties);
+        let known_objects = &self.written_properties.objects;
+        superseded_objs.extend(
+            known_objects
+                .keys()
+                .filter(|id| !written_properties.objects.contains_key(id)),
+        );
+
         // Allocate fresh xref stream object ID.
         let xref_ref = alloc.alloc()?;
 
@@ -788,9 +849,14 @@ impl IncrementalPdfSession {
         let next_revision = self.revision_count + 1;
         let mut writer = RevisionWriter::new(base_byte_offset);
 
-        // Rewrite /Catalog only if the root /Pages ref changed.
-        if tree.root_changed() {
-            writer.write_catalog(catalog_ref, tree.root_ref());
+        // Rewrite /Catalog only if something that it refers to is new or gone.
+        if tree.root_changed() || properties.catalog != self.written_properties.catalog {
+            writer.write_catalog(catalog_ref, tree.root_ref(), properties.catalog);
+        }
+        for (id, object) in &properties.objects {
+            if known_objects.get(&id.get()) != written_properties.objects.get(&id.get()) {
+                writer.write_object(*id, object);
+            }
         }
 
         // Emit only newly registered fonts (never re-embed previously emitted fonts).
@@ -893,6 +959,7 @@ impl IncrementalPdfSession {
                 xref_ref,
                 size: alloc.next_id(),
                 catalog_ref,
+                info_ref: properties.info,
                 prev_xref_offset: self.prev_xref_offset,
                 doc_seed: self.doc_seed,
                 revision: next_revision,
@@ -939,6 +1006,8 @@ impl IncrementalPdfSession {
         self.image_problems = image_problems;
         self.ext_gstates = ext_gstates;
         self.page_meta = page_meta;
+        self.property_refs = property_refs;
+        self.written_properties = written_properties;
         self.prev_xref_offset = Some(xref_res.xref_abs_offset);
         self.prev_xref_obj_id = Some(xref_ref.get());
         self.revision_count = next_revision;
@@ -1116,11 +1185,17 @@ impl RevisionWriter {
         self.recorded.push((obj_ref.get(), self.chunk.len()));
     }
 
-    fn write_catalog(&mut self, catalog_ref: Ref, pages_root_ref: Ref) {
+    fn write_object(&mut self, id: Ref, object: &Chunk) {
+        self.mark(id);
+        self.chunk.extend(object);
+    }
+
+    fn write_catalog(&mut self, catalog_ref: Ref, pages_root_ref: Ref, links: CatalogLinks) {
         self.mark(catalog_ref);
         let mut catalog = self.chunk.indirect(catalog_ref).dict();
         catalog.pair(Name(b"Type"), Name(b"Catalog"));
         catalog.pair(Name(b"Pages"), pages_root_ref);
+        links.write_into(&mut catalog);
         catalog.finish();
     }
 

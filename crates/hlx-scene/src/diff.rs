@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::SceneError;
 use crate::geometry::Rect;
 use crate::hash::{compute_item_hashes, rects_quantized_eq};
+use crate::properties::DocumentProperties;
 use crate::resource::{FontId, ImageId, ResourceRegistry};
 use crate::scene::{ItemId, PageScene, SceneHash, SceneItem, SceneKind};
 
@@ -18,6 +19,10 @@ pub struct DocumentScene {
     pub resources: ResourceRegistry,
     /// Ordered pages (`page.page_index == index`).
     pub pages: Vec<PageScene>,
+    /// Bookmarks, title, page labels and named destinations. A [`DocumentDiff`] does not cover
+    /// them.
+    #[serde(default)]
+    pub properties: DocumentProperties,
 }
 
 impl DocumentScene {
@@ -28,7 +33,8 @@ impl DocumentScene {
     }
 
     /// Constructs a validated [`DocumentScene`], checking resource metadata, page geometry,
-    /// item resource references, and contiguous `0..pages.len()` page ordering.
+    /// item resource references, and contiguous `0..pages.len()` page ordering. Its
+    /// [`Self::properties`] are empty.
     pub fn new(pages: Vec<PageScene>, resources: ResourceRegistry) -> Result<Self, SceneError> {
         resources.validate()?;
         for (idx, page) in pages.iter().enumerate() {
@@ -44,7 +50,11 @@ impl DocumentScene {
             }
             page.validate(&resources)?;
         }
-        Ok(Self { resources, pages })
+        Ok(Self {
+            resources,
+            pages,
+            properties: DocumentProperties::default(),
+        })
     }
 
     /// Returns the page at 0-based `page_index`, if present.

@@ -10,7 +10,7 @@ use std::time::Instant;
 use hlx_backend::{
     CancelToken, CompileMetrics, CompileOutput, Diagnostic, DiagnosticCode, Severity,
 };
-use hlx_scene::{PageScene, ResourceRegistry};
+use hlx_scene::{DocumentProperties, PageScene, ResourceRegistry};
 use hlx_span::{LineIndex, SpanId, SpanTable};
 use hlx_vfs::{ContentHash, EditSummary, FileId, Vfs};
 
@@ -18,6 +18,7 @@ use crate::asset_resolver::{AssetTier, TexAssetResolver, tex_search_env};
 use crate::backend::{TexBridgeConfig, TexCompileStats};
 use crate::bibliography::{Bibliography, BibliographyRunner};
 use crate::channel::{WorkerChannel, WorkerRequest};
+use crate::document::DocumentRecord;
 use crate::error::TexBridgeError;
 use crate::graphics::XdvWarning;
 use crate::launcher::WorkerLauncher;
@@ -220,8 +221,9 @@ struct SinglePassOutcome {
     written_aux: BTreeMap<String, Vec<u8>>,
     /// `.bbl` files that the document tried to read.
     requested_bibliographies: Vec<String>,
-    /// Named destinations of the executed run; `None` when no worker finished.
-    destinations: Option<DestinationTable>,
+    /// Named destinations, bookmarks and the like of the executed run; `None` when no worker
+    /// finished.
+    document: Option<(DestinationTable, DocumentRecord)>,
 }
 
 /// Coordinator managing checkpointed TeX workers, snapshots, 3-tier asset resolution, image
@@ -242,6 +244,8 @@ pub(crate) struct SnapshotCoordinator {
     resources: ResourceRegistry,
     last_pages: Vec<Arc<PageScene>>,
     destinations: DestinationTable,
+    document: DocumentRecord,
+    properties: Arc<DocumentProperties>,
     last_stats: TexCompileStats,
     needs_recompile: bool,
     root_restarts: u64,
@@ -285,6 +289,8 @@ impl SnapshotCoordinator {
             resources: ResourceRegistry::new(),
             last_pages: Vec::new(),
             destinations: DestinationTable::new(),
+            document: DocumentRecord::default(),
+            properties: Arc::default(),
             last_stats: TexCompileStats::default(),
             needs_recompile: true,
             root_restarts: 0,
@@ -304,6 +310,8 @@ impl SnapshotCoordinator {
         self.resources = ResourceRegistry::new();
         self.last_pages.clear();
         self.destinations.clear();
+        self.document = DocumentRecord::default();
+        self.properties = Arc::default();
         self.last_stats = TexCompileStats::default();
         self.needs_recompile = true;
         self.spans.ensure_indexed(root_file, vfs)?;
@@ -488,7 +496,7 @@ impl SnapshotCoordinator {
             stopped_early: false,
             written_aux: BTreeMap::new(),
             requested_bibliographies: Vec::new(),
-            destinations: None,
+            document: None,
         });
 
         let mut final_pages = outcome.final_pages;
@@ -498,12 +506,22 @@ impl SnapshotCoordinator {
         diagnostics.extend(self.bibliography_diagnostics(root_file, vfs));
         let stopped_early = outcome.stopped_early;
 
+        let has_fatal_error = diagnostics.iter().any(|d| d.severity == Severity::Error);
+        let gave_up = has_fatal_error && final_pages.len() < prev_pages.len() && !stopped_early;
+
         // Resolve internal links now that destinations on later pages are known.
-        match outcome.destinations {
-            // A run stopped at the viewport only refreshes the pages it reached.
-            Some(fresh) if stopped_early => self.destinations.extend(fresh),
-            Some(fresh) => self.destinations = fresh,
-            None => {}
+        if let Some((destinations, mut document)) = outcome.document {
+            if stopped_early || gave_up {
+                // The run only refreshes the pages that it reached.
+                self.destinations.extend(destinations);
+                document.fill_from(&self.document, final_pages.len());
+            } else {
+                self.destinations = destinations;
+            }
+            self.document = document;
+            self.properties = self
+                .document
+                .properties(&self.destinations, &self.properties);
         }
         let page_count = u32::try_from(final_pages.len()).unwrap_or(u32::MAX);
         for page in &mut final_pages {
@@ -526,17 +544,15 @@ impl SnapshotCoordinator {
         }
 
         // Only replace last_pages if we didn't hit a hard error with zero pages.
-        let has_fatal_error = diagnostics.iter().any(|d| d.severity == Severity::Error);
-        let output_pages =
-            if has_fatal_error && final_pages.len() < prev_pages.len() && !stopped_early {
-                let mut merged = final_pages;
-                for p in prev_pages.iter().skip(merged.len()) {
-                    merged.push(Arc::clone(p));
-                }
-                merged
-            } else {
-                final_pages
-            };
+        let output_pages = if gave_up {
+            let mut merged = final_pages;
+            for p in prev_pages.iter().skip(merged.len()) {
+                merged.push(Arc::clone(p));
+            }
+            merged
+        } else {
+            final_pages
+        };
         if !has_fatal_error || !output_pages.is_empty() {
             self.last_pages = output_pages.clone();
         }
@@ -575,6 +591,7 @@ impl SnapshotCoordinator {
             font_data: self.embeddable_fonts(),
             image_data: self.asset_resolver.image_data().clone(),
             resources: resources_arc,
+            properties: Arc::clone(&self.properties),
             diagnostics,
             converged: !stopped_early && !has_fatal_error && aux_converged,
             metrics,
@@ -808,7 +825,10 @@ impl SnapshotCoordinator {
                     .filter(|key| key.ends_with(".bbl"))
                     .collect(),
                 written_aux: worker.written_aux,
-                destinations: Some(worker.xdv_translator.destinations().clone()),
+                document: Some((
+                    worker.xdv_translator.destinations().clone(),
+                    worker.xdv_translator.document().clone(),
+                )),
             })
         } else if let Some(err) = run_error {
             if self.last_pages.is_empty() {
@@ -830,7 +850,7 @@ impl SnapshotCoordinator {
                 stopped_early,
                 written_aux: BTreeMap::new(),
                 requested_bibliographies: Vec::new(),
-                destinations: None,
+                document: None,
             })
         } else {
             Ok(SinglePassOutcome {
@@ -841,7 +861,7 @@ impl SnapshotCoordinator {
                 stopped_early,
                 written_aux: BTreeMap::new(),
                 requested_bibliographies: Vec::new(),
-                destinations: None,
+                document: None,
             })
         }
     }

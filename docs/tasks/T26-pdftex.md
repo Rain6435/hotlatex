@@ -78,8 +78,7 @@ middle of the document (test `measure`):
 - **EPS figures.** TeX Live converts them with Ghostscript. Here pdfTeX draws a frame with the file name, and
   `hlx` warns. 1306.0085v1 counts as passed although its eight figures are missing, because only words are
   compared. XeTeX does not draw them either.
-- Bookmarks, page labels, layers, form fields and attached files are not written, with a warning, as
-  with XeTeX. Inline images, blend modes, text that is stroked or invisible and text in a form that also
+- Layers, form fields and attached files are not written, with a warning, as with XeTeX. Inline images, blend modes, text that is stroked or invisible and text in a form that also
   has a shading are left out with a warning.
 - Some viewers complain about missing fonts in pictures of `pgf` shadings. Those pictures contain no
   text, but their resources name fonts that pdfTeX writes later.

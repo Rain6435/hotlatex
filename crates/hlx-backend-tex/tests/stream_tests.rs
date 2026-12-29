@@ -244,9 +244,9 @@ fn messages(output: &CompileOutput) -> Vec<&str> {
 #[test]
 fn translator_warnings_follow_the_pages_through_rewinds() {
     const FORM: &str = "pdf:put @catalog <</AcroForm @aform>>";
-    const OUTLINE: &str = "pdf:outline 1 <</Title(a)>>";
+    const LAYER: &str = "pdf:put @catalog <</OCProperties<<>>>>";
     const FORMS: &str = "page 2: form fields are not supported yet";
-    const BOOKMARKS: &str = "page 3: PDF bookmarks are not written yet";
+    const LAYERS: &str = "page 3: PDF layers are not supported; all layers are always shown";
     let mut host = Host::new();
     let ship = |host: &Host, number, specials: &[&str]| {
         host.stream
@@ -255,21 +255,80 @@ fn translator_warnings_follow_the_pages_through_rewinds() {
     ship(&host, 1, &[]);
     host.stream.checkpoint();
     ship(&host, 2, &[FORM]);
-    ship(&host, 3, &[FORM, OUTLINE]);
+    ship(&host, 3, &[FORM, LAYER]);
     host.stream.finish(String::new());
-    assert_eq!(messages(&host.converge()), [FORMS, BOOKMARKS]);
+    assert_eq!(messages(&host.converge()), [FORMS, LAYERS]);
 
     // Typeset again, the same special is reported once.
     host.stream.rewind(1);
     ship(&host, 2, &[FORM]);
-    assert_eq!(messages(&host.converge()), [FORMS, BOOKMARKS]);
+    assert_eq!(messages(&host.converge()), [FORMS, LAYERS]);
 
     // The form is gone from page 2; page 3 is not reached yet.
     host.stream.rewind(1);
     ship(&host, 2, &[]);
-    assert_eq!(messages(&host.converge()), [BOOKMARKS]);
+    assert_eq!(messages(&host.converge()), [LAYERS]);
 
     ship(&host, 3, &[]);
     host.stream.finish(String::new());
     assert_eq!(messages(&host.converge()), Vec::<&str>::new());
+}
+
+#[test]
+fn bookmarks_and_destinations_follow_the_pages_through_rewinds() {
+    const SECOND: &str = "pdf:out [] 2 <</Title(Second)/A<</S/GoTo/D(b)>>>>";
+    const DEST: &str = "pdf:dest (b) [@thispage /XYZ @xpos @ypos null]";
+    let mut host = Host::new();
+    let ship = |host: &Host, number, specials: &[&str]| {
+        host.stream
+            .push_page(page_with(number, 10.0, specials), Vec::new());
+    };
+    let titles = |output: &CompileOutput| -> Vec<(String, u32)> {
+        let outline = output.properties.outline.iter();
+        outline.map(|i| (i.title.clone(), i.level)).collect()
+    };
+    let named = |title: &str, level| (title.to_owned(), level);
+    ship(
+        &host,
+        1,
+        &[
+            "pdf:docinfo <</Title(T)>>",
+            "pdf:docview <</PageMode/UseOutlines>>",
+            "pdf:put @catalog <</PageLabels<</Nums[0<</S/r>>]>>>>",
+            "pdf:out [-] 1 <</Title(First)>>",
+        ],
+    );
+    host.stream.checkpoint();
+    ship(&host, 2, &[]);
+    ship(&host, 3, &[DEST, SECOND]);
+    host.stream.finish(String::new());
+    let first = host.converge();
+    assert_eq!(titles(&first), [named("First", 0), named("Second", 1)]);
+    assert_eq!(first.properties.info.title.as_deref(), Some("T"));
+    assert!(first.properties.show_outline);
+    assert_eq!(first.properties.page_labels.len(), 1);
+    assert_eq!(first.properties.destinations["b"].0, 2);
+    assert!(first.diagnostics.is_empty());
+    assert!(Arc::ptr_eq(&host.converge().properties, &first.properties));
+
+    // Page 3 is not reached yet, so its bookmark stays.
+    host.stream.rewind(1);
+    ship(&host, 2, &["pdf:out [] 2 <</Title(New)>>"]);
+    let partial = host.compile(1).unwrap();
+    let all = [named("First", 0), named("New", 1), named("Second", 1)];
+    assert_eq!(titles(&partial), all);
+
+    // It moves to page 4 with everything on its page.
+    ship(&host, 3, &[]);
+    ship(&host, 4, &[DEST, SECOND]);
+    host.stream.finish(String::new());
+    let moved = host.converge();
+    assert_eq!(titles(&moved), all);
+    assert_eq!(moved.properties.destinations["b"].0, 3);
+
+    host.stream.rewind(1);
+    host.stream.finish(String::new());
+    let short = host.converge();
+    assert_eq!(titles(&short), [named("First", 0)]);
+    assert!(short.properties.destinations.is_empty());
 }

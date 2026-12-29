@@ -158,7 +158,8 @@ pub(crate) fn ignored_command_args(name: &str) -> Option<usize> {
     Some(match name {
         "vspace" | "vskip" | "phantom" | "vphantom" | "pagestyle" | "thispagestyle"
         | "pagenumbering" | "hypersetup" | "enlargethispage" | "stepcounter" | "selectlanguage"
-        | "usetikzlibrary" | "tikzset" | "pgfplotsset" | "sisetup" | "setlist" | "fontfamily" => 1,
+        | "inputencoding" | "usetikzlibrary" | "tikzset" | "pgfplotsset" | "sisetup"
+        | "setlist" | "fontfamily" => 1,
         "setcounter" | "addtocounter" | "setlength" | "addtolength" | "fontsize"
         | "hyphenation" => 2,
         "addcontentsline" => 3,

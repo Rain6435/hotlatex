@@ -139,12 +139,40 @@ fn files_without_a_finished_page_are_an_error() {
 }
 
 #[test]
-fn the_catalog_tells_what_is_missing() {
+fn the_end_of_the_file_has_the_bookmarks_and_information() {
     let mut reader = Reader::new();
-    reader
+    // An action that was written along with a page is still there at the end.
+    let action = "12 0 obj\n<< /S /GoTo /D (section.1) >>\nendobj\n";
+    reader.page(&page_file("", "", action), "P\t3\n");
+    reader.pages.push_end(
+        b"20 0 obj\n(\\376\\377\\000\\334)\nendobj\n21 0 obj\n(Two)\nendobj\n\
+          14 0 obj\n<< /Title 21 0 R /A << /S /Launch >> /Parent 13 0 R /Next 13 0 R >>\nendobj\n\
+          13 0 obj\n<< /Title 20 0 R /A 12 0 R /First 14 0 R /Count 1 >>\nendobj\n\
+          15 0 obj\n<< /First 13 0 R /Count 1 >>\nendobj\n\
+          16 0 obj\n<< /Type /Catalog /Outlines 15 0 R /PageMode/UseOutlines /AcroForm 9 0 R\n\
+          /PageLabels << /Nums [0 << /S /r >> ] >> >>\nendobj\n\
+          17 0 obj\n<< /Title (T) /Producer (p) /PTEX.Fullbanner (b) /CreationDate (D:1) >>\nendobj\n",
+    );
+    let properties = reader
         .pages
-        .push_end(b"9 0 obj\n<< /Type /Catalog /Outlines 8 0 R >>\nendobj\n");
-    assert!(reader.warnings().contains("bookmarks"));
+        .document()
+        .properties(&DestinationTable::new(), &Arc::default());
+    let bookmarks: Vec<_> = properties
+        .outline
+        .iter()
+        .map(|item| (item.title.as_str(), item.level, item.open))
+        .collect();
+    // The bookmarks lead in a circle here, which ends.
+    assert_eq!(bookmarks, [("\u{dc}", 0, true), ("Two", 1, false)]);
+    let target = LinkTarget::NamedDest("section.1".to_owned());
+    assert_eq!(properties.outline[0].target, Some(target));
+    assert_eq!(properties.outline[1].target, None);
+    assert_eq!(properties.info.title.as_deref(), Some("T"));
+    assert_eq!(properties.page_labels.len(), 1);
+    assert!(properties.show_outline);
+    let warnings = reader.warnings();
+    assert!(warnings.contains("form fields") && warnings.contains("run actions"));
+    assert_eq!(warnings.lines().count(), 2, "{warnings}");
 }
 
 #[test]

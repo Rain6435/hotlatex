@@ -22,6 +22,7 @@ use crate::export::{ExportConfig, SRGB_ICC_PROFILE, build_xmp_metadata};
 use crate::font_registry::{CidWidthEntry, FontProgramFormat};
 use crate::image_codec::{DecodedImage, ImageColorSpace, decode_image_for_pdf};
 use crate::page_tree::{BalancedPageTree, PageLeaf, PageTreeNode, PagesBranch};
+use crate::properties::{CatalogLinks, InfoTexts, PropertyObjects, PropertyRefs};
 use crate::session::PdfVersion;
 use crate::subset::{SubsetFont, build_subset_font};
 use crate::xref::{XrefEmitParams, XrefEntry, append_xref_stream_and_trailer};
@@ -43,6 +44,9 @@ const MAX_OBJ_STM_OBJECTS: usize = 100;
 /// - **Deduplicated images and `ExtGState` dictionaries** across all pages.
 /// - **Unreadable images** become a crossed-out box in the standard profile. PDF/A-4 and PDF/UA-2
 ///   export fail instead.
+/// - **Bookmarks, page labels and named destinations** of `doc`. Its title, author, subject,
+///   keywords and creator fill in what `config` leaves open. They go into the XMP metadata and,
+///   except in PDF/A-4, which does not allow it, into the information dictionary.
 /// - **Zero `unsafe`**, **zero panics**, and **byte-for-byte deterministic** output for identical
 ///   inputs.
 pub fn compact_export(
@@ -64,6 +68,8 @@ pub fn compact_export(
             });
         }
     }
+
+    let config = &config.with_document_info(&doc.properties.info);
 
     // 1. Pre-flight compliance validation (PDF/UA-2 metadata & alt text, PDF/A-4 color rules).
     let mut issues = Vec::new();
@@ -301,6 +307,15 @@ pub fn compact_export(
         None
     };
 
+    let info = if config.profile.is_pdf_a4() {
+        InfoTexts::default()
+    } else {
+        config.metadata.info_texts()
+    };
+    let mut property_refs = PropertyRefs::default();
+    let properties =
+        PropertyObjects::build(doc, &page_tree, &info, &mut property_refs, &mut alloc)?;
+
     // 5. Serialize clean single-revision PDF 2.0.
     let mut out_buf = Vec::new();
     out_buf.extend_from_slice(PdfVersion::Pdf20.header_bytes());
@@ -314,12 +329,13 @@ pub fn compact_export(
         metadata_ref,
         icc_ref,
         struct_alloc.as_ref().map(|s| s.struct_tree_root_ref),
+        properties.catalog,
         config,
     );
 
     // Emit clear-text, UNCOMPRESSED XMP metadata stream (no /Filter, ISO 16684).
     if let Some(meta_ref) = metadata_ref {
-        let doc_fingerprint = compute_doc_fingerprint(doc, config);
+        let doc_fingerprint = compute_doc_fingerprint(doc, &properties, config);
         let xmp_bytes = build_xmp_metadata(config, &doc_fingerprint);
         direct.write_xmp_metadata(meta_ref, &xmp_bytes);
     }
@@ -373,6 +389,11 @@ pub fn compact_export(
             gs.stroking_alpha(key.stroke_alpha());
             gs.finish();
         });
+    }
+
+    // Bookmarks, page labels, named destinations and the information dictionary.
+    for (id, object) in &properties.objects {
+        packer.push_chunk(*id, object);
     }
 
     // Link annotations (with /StructParent when tagged).
@@ -438,6 +459,7 @@ pub fn compact_export(
             xref_ref,
             size: alloc.next_id(),
             catalog_ref,
+            info_ref: properties.info,
             prev_xref_offset: None,
             doc_seed: config.doc_seed,
             revision: 0,
@@ -750,13 +772,20 @@ fn allocate_struct_tree(
     })
 }
 
-fn compute_doc_fingerprint(doc: &DocumentScene, config: &ExportConfig) -> [u8; 32] {
+fn compute_doc_fingerprint(
+    doc: &DocumentScene,
+    properties: &PropertyObjects,
+    config: &ExportConfig,
+) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"hlx-pdf-inc:export-fp:v1");
     hasher.update(&config.doc_seed);
     hasher.update(&(doc.pages.len() as u64).to_le_bytes());
     for page in &doc.pages {
         hasher.update(page.pdf_hash.as_bytes());
+    }
+    for (_, object) in &properties.objects {
+        hasher.update(object.as_bytes());
     }
     *hasher.finalize().as_bytes()
 }
@@ -786,6 +815,7 @@ impl<'a> DirectObjWriter<'a> {
         self.out.extend_from_slice(chunk.as_bytes());
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn write_catalog(
         &mut self,
         catalog_ref: Ref,
@@ -793,6 +823,7 @@ impl<'a> DirectObjWriter<'a> {
         metadata_ref: Option<Ref>,
         icc_ref: Option<Ref>,
         struct_tree_root_ref: Option<Ref>,
+        links: CatalogLinks,
         config: &ExportConfig,
     ) {
         let mut chunk = Chunk::with_settings(Settings { pretty: false });
@@ -800,6 +831,7 @@ impl<'a> DirectObjWriter<'a> {
             .indirect(catalog_ref)
             .start::<pdf_writer::writers::Catalog<'_>>();
         catalog.pages(pages_root_ref);
+        links.write_into(&mut catalog);
         if let Some(meta_ref) = metadata_ref {
             catalog.metadata(meta_ref);
         }
@@ -973,6 +1005,11 @@ impl ObjStmPacker {
     {
         let mut chunk = Chunk::with_settings(Settings { pretty: false });
         f(chunk.indirect(obj_ref));
+        self.push_chunk(obj_ref, &chunk);
+    }
+
+    /// Adds an object that `chunk` holds alone.
+    fn push_chunk(&mut self, obj_ref: Ref, chunk: &Chunk) {
         let bytes = chunk.as_bytes();
         // Strip leading `<id> 0 obj\n` and trailing `\nendobj\n` produced by `Chunk::indirect`.
         let start = bytes

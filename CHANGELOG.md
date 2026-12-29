@@ -22,8 +22,11 @@
 
 - Typesets with full LaTeX without an installed TeX: `--backend wasmtex` runs the same XeTeX as the web editor, inside a sandbox. `hlx watch` repeats only what follows an edit. The TeX files are built separately and named with `--tex-dir` or `HLX_TEX_DIR`; see [`tools/xetex-wasm`](tools/xetex-wasm/README.md).
 - Stops a document that runs in an endless loop, or needs too much memory or disk space, with an error (`--backend wasmtex`).
+- Typesets pdfLaTeX documents with real pdfTeX with `--backend wasmtex`, if [its files](tools/pdftex-wasm/README.md) are in the TeX directory. `microtype` can then stretch fonts, and packages that ask for pdfTeX work. Documents for XeLaTeX still use XeTeX.
 - Reads only files in the folder of the main file with `--backend wasmtex`, also when a link leads elsewhere.
 - Contains the crate `option-ext` under the MPL 2.0, for the cache of the full LaTeX engine. All other crates have permissive licenses.
+- Accepts source files that are not UTF-8, such as Latin-1. Files on disk are never changed. With `--backend wasmtex`, TeX reads the bytes as they are and `inputenc` decodes them, as in pdfLaTeX. The other backends get a copy in UTF-8: `hlx` takes the encoding from `inputenc`, or else guesses Windows-1252, and says which one it used.
+- Documents for LaTeX 2.09 (`\documentstyle`) no longer fail because of the banner that LaTeX prints for them (TeX backend and `--backend wasmtex`).
 - `hlx watch` notices edits that were made while the document compiled for the first time.
 - Needs Rust 1.98 to build `hlx`.
 
@@ -36,6 +39,7 @@
 - Limits deeply nested math, `@string` values and macros that expand endlessly, with a warning, instead of running out of stack, memory or time.
 - Applies the transparent colour of grey and RGB PNG images.
 - Reads all kinds of PNG images: interlaced ones, and those with 1, 2, 4 or 16 bits per value. 16-bit colours are stored with 8 bits.
+- Exports take the title, author, subject, keywords and creator from the document where the export settings leave them open, so PDF/UA-2 export works without a title in the settings. They now also have the information dictionary that many viewers read, except PDF/A-4, which does not allow it.
 - An image that can't be read no longer stops the PDF from updating. A crossed-out box takes its place, and a warning says why, and names the file if it is part of the project. PDF/A and PDF/UA export still fail instead.
 - Rejects export dates that don't exist, such as 31 February.
 - **Rust API:** `CompileOutput` has no `document` field any more. Use `pages`, or `to_document_scene()`.
@@ -44,10 +48,11 @@
 
 - Draws gradients, patterns, soft masks and transparency.
 - Draws smooth `pgfplots` surfaces (`shader=interp`), which were missing.
-- Warns once when a document uses something that is not written yet, such as form fields, comments, bookmarks, document information, page background colours, page rotation or PostScript specials. These were left out without a word.
+- Warns once when a document uses something that is not written yet, such as form fields, comments, page background colours, page rotation or PostScript specials. These were left out without a word.
+- Writes the PDF bookmarks, title, author, subject, keywords, page labels and named destinations that `hyperref` and `bookmark` set, in the live PDF and in exports. An edit adds to the live PDF only what it changes of them.
 - Reports these and its other warnings in the web page too, where they were never shown.
 - Keeps the frames that `hyperref` draws around links, with their width, colour and dashes. They are not printed.
-- **Rust API:** `LinkAnnotation` has a new field, `border`.
+- **Rust API:** `LinkAnnotation` has a new field, `border`. `DocumentScene` and `CompileOutput` have a new field, `properties`, with bookmarks and document information.
 
 ### Known limits
 
@@ -102,7 +107,9 @@ TeX backend:
 - It doesn't run on Windows or in the browser.
 - Tests against a real TeX worker run by hand, not in CI.
 - The frames around links are in the PDF, where viewers draw them on screen; the web page's preview does not show them. PDF/A-4 exports have none. They can sit a point or two tighter around the text than with `xelatex`.
-- Bookmarks, the PDF title and author, page labels, form fields, comments, attached files, page background colours, page rotation and PostScript specials are left out, with a warning.
+- Form fields, comments, attached files, page background colours, page rotation and PostScript specials are left out, with a warning.
+- Bookmarks that open other files or run actions do nothing; they give a warning, as do PDF dates and custom entries of the document information.
+- While an edit is compiled, bookmarks of pages after the visible one stay as they were until those pages are done.
 - Artificial slant, stretch and bold on OpenType fonts are not drawn; they give a warning.
 - PDFs in a live session embed whole fonts, so a document with a large Chinese font can reach about 32 MB.
 - Biber is slow to start: a small `biblatex` document took about 2.4 s to compile the first time.

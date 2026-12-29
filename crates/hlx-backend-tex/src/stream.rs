@@ -10,12 +10,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use hlx_backend::{
     BackendError, CancelToken, CompileMetrics, CompileOutput, CompilerBackend, Diagnostic, Severity,
 };
-use hlx_scene::{PageScene, ResourceRegistry};
+use hlx_scene::{DocumentProperties, PageScene, ResourceRegistry};
 use hlx_span::{LineIndex, SpanTable};
 use hlx_vfs::{BundleProvider, FileId, Vfs};
 
 use crate::asset_resolver::TexAssetResolver;
 use crate::backend::TexBridgeConfig;
+use crate::document::DocumentRecord;
 use crate::error::TexBridgeError;
 use crate::graphics::XdvWarning;
 use crate::log_parser::parse_tex_log;
@@ -154,6 +155,14 @@ impl Readers {
         }
     }
 
+    fn document(&self) -> DocumentRecord {
+        if self.uses_pdf() {
+            self.pdf.document().clone()
+        } else {
+            self.xdv.document().clone()
+        }
+    }
+
     fn warnings(&self) -> &[XdvWarning] {
         if self.uses_pdf() {
             self.pdf.warnings()
@@ -186,6 +195,8 @@ pub struct StreamedTexBackend {
     /// The translator's warnings for the last output.
     last_warnings: Vec<XdvWarning>,
     last_destinations: DestinationTable,
+    last_document: DocumentRecord,
+    last_properties: Arc<DocumentProperties>,
     last_pages: Vec<Arc<PageScene>>,
     linked_pages: Vec<LinkedPage>,
 }
@@ -235,6 +246,8 @@ impl StreamedTexBackend {
             diagnostics: Vec::new(),
             last_warnings: Vec::new(),
             last_destinations: DestinationTable::new(),
+            last_document: DocumentRecord::default(),
+            last_properties: Arc::default(),
             last_pages: Vec::new(),
             linked_pages: Vec::new(),
         }
@@ -352,11 +365,17 @@ impl StreamedTexBackend {
 
         // Links to pages that are still to come lead where they led before.
         let fresh = self.readers.destinations().clone();
+        let mut document = self.readers.document();
         if self.complete {
             self.last_destinations = fresh;
         } else {
             self.last_destinations.extend(fresh);
+            document.fill_from(&self.last_document, self.pages.len());
         }
+        self.last_document = document;
+        self.last_properties = self
+            .last_document
+            .properties(&self.last_destinations, &self.last_properties);
         let page_count = u32::try_from(pages.len().max(self.last_pages.len())).unwrap_or(u32::MAX);
         for (index, page) in pages.iter_mut().enumerate() {
             let destinations = &self.last_destinations;
@@ -422,6 +441,7 @@ impl StreamedTexBackend {
         Ok(CompileOutput {
             updated_pages,
             resources: Arc::new(self.resources.clone()),
+            properties: Arc::clone(&self.last_properties),
             font_data: self.embeddable_fonts(),
             image_data: self.asset_resolver.image_data().clone(),
             diagnostics: self

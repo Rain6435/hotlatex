@@ -7,18 +7,19 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use hlx_scene::{
-    Color, ContentHash, FillRule, FillStyle, FontDescriptor, FontId, FontStyle, GlyphRun,
-    ImageDescriptor, ImageFormat, ImageItem, PageScene, PathCmd, PathItem, Point, PositionedGlyph,
-    Rect, ResourceRegistry, SceneKind, Size, Transform2D,
+    Color, ContentHash, DocumentProperties, FillRule, FillStyle, FontDescriptor, FontId, FontStyle,
+    GlyphRun, ImageDescriptor, ImageFormat, ImageItem, PageScene, PathCmd, PathItem, Point,
+    PositionedGlyph, Rect, ResourceRegistry, SceneKind, Size, Transform2D,
 };
 use hlx_vfs::Vfs;
 
 use crate::asset_resolver::TexAssetResolver;
+use crate::document::{DocumentRecord, has_unknown_action};
 use crate::error::TexBridgeError;
 use crate::fonts::{OutlineFont, TexFont, TexFontShape, VfCommand, VirtualShape, scale_dimension};
 use crate::graphics::{PageGraphics, XdvWarning, scene_matrix};
 use crate::media::probe_media;
-use crate::pdf_objects::Pictures;
+use crate::pdf_objects::{Entries, Pictures, find_entry, parse_entries};
 use crate::specials::{
     DestY, DestinationTable, dim_option, number_option, parse_color_spec, parse_dest,
     parse_image_args, parse_link_border, parse_link_target, parse_numbers, parse_pdf_color,
@@ -99,6 +100,7 @@ pub struct XdvTranslator {
     fonts: BTreeMap<u32, FontDef>,
     gfx: PageGraphics,
     destinations: DestinationTable,
+    document: DocumentRecord,
     saw_preamble: bool,
     saw_post: bool,
 }
@@ -130,6 +132,7 @@ impl XdvTranslator {
             fonts: BTreeMap::new(),
             gfx: PageGraphics::new(),
             destinations: DestinationTable::new(),
+            document: DocumentRecord::default(),
             saw_preamble: false,
             saw_post: false,
         }
@@ -161,6 +164,17 @@ impl XdvTranslator {
     #[must_use]
     pub const fn destinations(&self) -> &DestinationTable {
         &self.destinations
+    }
+
+    /// Returns the bookmarks, document information, page labels and named destinations seen so far.
+    #[must_use]
+    pub fn document_properties(&self) -> Arc<DocumentProperties> {
+        self.document
+            .properties(&self.destinations, &Arc::default())
+    }
+
+    pub(crate) const fn document(&self) -> &DocumentRecord {
+        &self.document
     }
 
     /// Returns the non-fatal problems found in specials so far, in stream order.
@@ -1356,6 +1370,15 @@ impl XdvTranslator {
                 self.set_page_size(size, false);
             }
             "dest" => self.handle_pdf_dest(args),
+            "outline" | "out" => self.handle_pdf_outline(args),
+            "docinfo" => self.put_into("docinfo", &parse_entries(args).unwrap_or_default()),
+            // Another way to add to the catalog.
+            "docview" => self.put_into("catalog", &parse_entries(args).unwrap_or_default()),
+            "put" => {
+                if let Some((name, entries)) = self.gfx.put_object(args) {
+                    self.put_into(&name, &entries);
+                }
+            }
             "ann" | "annot" | "annotate" | "annotation" => self.handle_pdf_ann(args)?,
             "bann" | "bannot" | "beginann" => {
                 self.gfx.end_link();
@@ -1399,6 +1422,38 @@ impl XdvTranslator {
             self.default_page_size = size;
         }
         self.gfx.set_page_size(size);
+    }
+
+    fn handle_pdf_outline(&mut self, args: &str) {
+        let height = self.current_page_size.height;
+        if !self.document.add_bookmark(args, self.page_counter, height) {
+            self.gfx
+                .warn_once("ignored a malformed PDF bookmark".to_owned());
+        } else if has_unknown_action(args) {
+            self.gfx.warn_once(unsupported::LINK_ACTIONS.to_owned());
+        }
+    }
+
+    /// Adds `entries` to an object that the file has by itself, such as `@catalog`.
+    fn put_into(&mut self, name: &str, entries: &Entries) {
+        match name {
+            "docinfo" => self.document.add_info(entries),
+            "catalog" => {
+                if let Some(mode) = find_entry(entries, "PageMode") {
+                    self.document.set_page_mode(mode);
+                }
+                let gfx = &self.gfx;
+                if let Some(labels) = find_entry(entries, "PageLabels")
+                    && !(self.document).set_page_labels(labels, |value| gfx.dictionary(value))
+                {
+                    self.gfx.warn_once(unsupported::PAGE_LABELS.to_owned());
+                }
+            }
+            _ => {}
+        }
+        for message in unsupported::put_into(name, entries) {
+            self.gfx.warn_once(message);
+        }
     }
 
     fn handle_pdf_dest(&mut self, args: &str) {
