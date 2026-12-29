@@ -27,6 +27,7 @@ use crate::specials::{
     parse_tex_dim_pt, parse_transform_options, rotation, split_command,
 };
 use crate::unsupported;
+use crate::xdv_page::SpecialsAhead;
 
 /// DVI/XDV scaled point conversion fallback (72.0 / 72.27 pt per TeX pt = 1/65536 sp).
 const DEFAULT_DVI_TO_PT: f64 = 72.0 / (72.27 * 65536.0);
@@ -100,6 +101,8 @@ pub struct XdvTranslator {
     current_font: Option<u32>,
     fonts: BTreeMap<u32, FontDef>,
     gfx: PageGraphics,
+    /// What was read ahead of a form while the page is not complete.
+    ahead: SpecialsAhead,
     destinations: DestinationTable,
     document: DocumentRecord,
     /// Size and bounding box of the figure that `psfig` announced.
@@ -134,6 +137,7 @@ impl XdvTranslator {
             current_font: None,
             fonts: BTreeMap::new(),
             gfx: PageGraphics::new(),
+            ahead: SpecialsAhead::default(),
             destinations: DestinationTable::new(),
             document: DocumentRecord::default(),
             tex_figure: None,
@@ -571,6 +575,15 @@ impl XdvTranslator {
                     return Ok(StepOutcome::NeedMore);
                 };
                 let special = String::from_utf8_lossy(payload).into_owned();
+                if self.gfx.needs_outlook(&special) {
+                    // PGF names the graphics states of a form only after it.
+                    let rest = self.buf.get(self.cursor..).unwrap_or_default();
+                    if !self.ahead.read(rest, self.xdv_version) {
+                        return Ok(StepOutcome::NeedMore);
+                    }
+                    let ahead = std::mem::take(&mut self.ahead);
+                    self.gfx.set_outlook(&ahead.specials);
+                }
                 self.handle_special(&special, resources, vfs, resolver)?;
                 Ok(StepOutcome::Continue)
             }

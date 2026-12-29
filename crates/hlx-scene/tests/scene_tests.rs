@@ -3,12 +3,13 @@
 use std::f64::consts::FRAC_PI_2;
 
 use hlx_scene::{
-    Color, ContentHash, DocumentDiff, DocumentScene, FileId, FillRule, FillStyle, FontDescriptor,
-    FontId, FontStyle, GlyphRun, GroupItem, ImageDescriptor, ImageFormat, ImageId, ImageItem,
-    ItemId, LineCap, LineJoin, LinkAnnotation, LinkTarget, MAX_GROUP_DEPTH, PageScene, PathCmd,
-    PathItem, Point, PositionedGlyph, Rect, ResourceRegistry, SceneError, SceneItem, SceneKind,
-    Size, SpanId, StrokeStyle, StructTag, Transform2D, canonicalize_f64, compute_page_hash,
-    compute_page_hashes, diff_documents, path_bounds, to_pdf_coords,
+    BlendMode, Color, Compositing, ContentHash, DocumentDiff, DocumentScene, FileId, FillRule,
+    FillStyle, FontDescriptor, FontId, FontStyle, GlyphRun, GroupItem, ImageDescriptor,
+    ImageFormat, ImageId, ImageItem, ItemId, LineCap, LineJoin, LinkAnnotation, LinkTarget,
+    MAX_GROUP_DEPTH, PageScene, PathCmd, PathItem, Point, PositionedGlyph, Rect, ResourceRegistry,
+    SceneError, SceneItem, SceneKind, Size, SpanId, StrokeStyle, StructTag, Transform2D,
+    canonicalize_f64, compute_page_hash, compute_page_hashes, diff_documents, path_bounds,
+    to_pdf_coords,
 };
 
 fn sample_resources() -> (ResourceRegistry, FontId, ImageId) {
@@ -220,6 +221,7 @@ fn build_complex_page(resources: &ResourceRegistry, font: FontId, image: ImageId
             ]),
             clip_rule: hlx_scene::FillRule::NonZero,
             opacity: 0.75,
+            compositing: Default::default(),
             children: vec![inner_child],
         },
     )
@@ -235,6 +237,7 @@ fn build_complex_page(resources: &ResourceRegistry, font: FontId, image: ImageId
             clip: None,
             clip_rule: hlx_scene::FillRule::NonZero,
             opacity: 0.9,
+            compositing: Default::default(),
             children: vec![inner_group],
         },
     )
@@ -353,6 +356,7 @@ fn hash_stability_neg_zero_and_subquantum_jitter() {
                 ]),
                 clip_rule: hlx_scene::FillRule::NonZero,
                 opacity: 1.0,
+                compositing: Default::default(),
                 children: vec![glyph, path, img, link],
             },
         )
@@ -525,6 +529,7 @@ fn invalid_geometry_and_metadata_are_rejected() {
             clip: None,
             clip_rule: hlx_scene::FillRule::NonZero,
             opacity: 1.5,
+            compositing: Default::default(),
             children: vec![],
         },
     );
@@ -571,6 +576,7 @@ fn invalid_geometry_and_metadata_are_rejected() {
             clip: None,
             clip_rule: hlx_scene::FillRule::NonZero,
             opacity: 1.0,
+            compositing: Default::default(),
             children: vec![child],
         }),
     );
@@ -589,6 +595,7 @@ fn invalid_geometry_and_metadata_are_rejected() {
             clip: None,
             clip_rule: hlx_scene::FillRule::NonZero,
             opacity: 1.0,
+            compositing: Default::default(),
             children: vec![],
         },
     )
@@ -604,6 +611,7 @@ fn invalid_geometry_and_metadata_are_rejected() {
                 clip: None,
                 clip_rule: hlx_scene::FillRule::NonZero,
                 opacity: 1.0,
+                compositing: Default::default(),
                 children: vec![nested],
             }),
         };
@@ -724,6 +732,7 @@ fn geometry_primitives_and_pdf_coord_conversion() {
         ]),
         clip_rule: hlx_scene::FillRule::NonZero,
         opacity: 1.0,
+        compositing: Default::default(),
         children: vec![child],
     };
     assert_eq!(
@@ -752,6 +761,7 @@ fn geometry_primitives_and_pdf_coord_conversion() {
         ]),
         clip_rule: hlx_scene::FillRule::NonZero,
         opacity: 1.0,
+        compositing: Default::default(),
         children: vec![disjoint_child],
     };
     assert_eq!(clipped_out.compute_bbox().unwrap(), Rect::ZERO);
@@ -1059,6 +1069,7 @@ fn visual_and_pdf_hash_separation() {
             clip: None,
             clip_rule: hlx_scene::FillRule::NonZero,
             opacity: 1.0,
+            compositing: Default::default(),
             children: vec![link_item],
         },
     )
@@ -1743,4 +1754,69 @@ mod test_serde {
             }
         }
     }
+}
+
+#[test]
+fn hashes_and_files_include_how_a_group_is_composited() {
+    let page = |opacity, compositing| {
+        let child = SceneItem::new(
+            ItemId::from_raw(1),
+            Rect::new(0.0, 0.0, 10.0, 10.0).unwrap(),
+            SpanId::DETACHED,
+            None,
+            SceneKind::Path(PathItem {
+                commands: vec![],
+                fill: None,
+                stroke: None,
+            }),
+        );
+        let group = GroupItem {
+            transform: Transform2D::IDENTITY,
+            clip: None,
+            clip_rule: FillRule::NonZero,
+            opacity,
+            compositing,
+            children: vec![child.unwrap()],
+        };
+        let is_layer = group.is_layer();
+        let item = SceneItem::group(ItemId::from_raw(2), SpanId::DETACHED, None, group).unwrap();
+        let size = Size::new(100.0, 100.0).unwrap();
+        let page = PageScene::new(0, size, vec![item], &ResourceRegistry::new()).unwrap();
+        ((page.visual_hash, page.pdf_hash), is_layer)
+    };
+    let default = Compositing::default();
+    let mut hashes = vec![];
+    for blend_mode in BlendMode::ALL {
+        let mode = Compositing {
+            blend_mode,
+            ..default
+        };
+        let (hash, is_layer) = page(1.0, mode);
+        assert_eq!(is_layer, blend_mode != BlendMode::Normal);
+        hashes.push(hash);
+    }
+    let [isolated, knockout] = [(true, false), (false, true)].map(|(isolated, knockout)| {
+        let mode = Compositing {
+            isolated,
+            knockout,
+            ..default
+        };
+        page(1.0, mode)
+    });
+    assert!(isolated.1 && knockout.1 && page(0.5, default).1);
+    let grouped = page(
+        1.0,
+        Compositing {
+            grouped: true,
+            ..default
+        },
+    );
+    assert!(
+        !grouped.1,
+        "nothing is different without an opacity or a blend mode"
+    );
+    hashes.extend([isolated.0, knockout.0, grouped.0]);
+    hashes.sort();
+    hashes.dedup();
+    assert_eq!(hashes.len(), 19);
 }

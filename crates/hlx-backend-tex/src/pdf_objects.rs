@@ -39,7 +39,7 @@ pub(crate) struct Form {
     pub(crate) content: String,
     pub(crate) resources: Entries,
     /// Further entries of the form's dictionary.
-    pub(crate) attributes: String,
+    pub(crate) attributes: Entries,
     /// The same content as scene items, relative to the form's origin.
     pub(crate) items: Vec<SceneItem>,
     /// Whether `items` lacks a gradient of `content`.
@@ -230,12 +230,13 @@ impl PdfObjects {
         })
     }
 
-    /// Writes a one-page PDF file that shows `content`.
+    /// Writes a one-page PDF file that shows `content`, with the transparency `group` if it is one.
     pub(crate) fn picture(
         &self,
         content: &str,
         resources: &Entries,
         bounds: FormBox,
+        group: Option<&str>,
     ) -> Option<(Vec<u8>, Size)> {
         let size = Size {
             width: bounds.right - bounds.left,
@@ -250,6 +251,9 @@ impl PdfObjects {
             queue: Vec::new(),
         };
         let page_resources = writer.link(&write_entries(resources));
+        let group = group.map_or_else(String::new, |group| {
+            format!("/Group {}", writer.link(group))
+        });
         let content = format!(
             "1 0 0 1 {} {} cm\n{content}",
             number(-bounds.left),
@@ -259,7 +263,7 @@ impl PdfObjects {
             b"<</Type/Catalog/Pages 2 0 R>>".to_vec(),
             b"<</Type/Pages/Kids[3 0 R]/Count 1>>".to_vec(),
             format!(
-                "<</Type/Page/Parent 2 0 R/MediaBox[0 0 {} {}]/Contents 4 0 R/Resources<<{page_resources}>>>>",
+                "<</Type/Page/Parent 2 0 R/MediaBox[0 0 {} {}]/Contents 4 0 R/Resources<<{page_resources}>>{group}>>",
                 number(size.width),
                 number(size.height)
             )
@@ -333,7 +337,7 @@ impl PictureWriter<'_> {
                     number(right),
                     number(top),
                     self.link(&write_entries(&form.resources)),
-                    self.link(&form.attributes)
+                    self.link(&write_entries(&form.attributes))
                 );
                 stream(&dictionary, form.content.as_bytes())
             }
@@ -662,7 +666,7 @@ mod tests {
             top: 1.0,
         };
         let resources = entries("<</X @data>>");
-        let (bytes, _) = objects.picture("", &resources, bounds).unwrap();
+        let (bytes, _) = objects.picture("", &resources, bounds, None).unwrap();
         let text = String::from_utf8(bytes).unwrap();
         assert!(text.contains("<</Kind /Test /Length 5>>stream\n00ff>\nendstream"));
         for malformed in ["<<>> stream", "<< stream endstream", "<<>> streamendstream"] {
@@ -685,7 +689,7 @@ mod tests {
             right: 9.0,
             top: 3.0,
         };
-        let (bytes, size) = objects.picture("0 g", &resources, bounds).unwrap();
+        let (bytes, size) = objects.picture("0 g", &resources, bounds, None).unwrap();
         let text = String::from_utf8(bytes).unwrap();
         assert_eq!((size.width, size.height), (10.0, 5.0));
         assert!(text.contains("1 0 0 1 1 2 cm\n0 g"));

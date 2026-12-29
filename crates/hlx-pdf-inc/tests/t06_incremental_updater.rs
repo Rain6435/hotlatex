@@ -454,6 +454,7 @@ fn make_rich_page(
             ]),
             clip_rule: hlx_scene::FillRule::NonZero,
             opacity: 0.75,
+            compositing: Default::default(),
             children: vec![group_child],
         },
     )

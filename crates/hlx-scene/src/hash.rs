@@ -4,9 +4,9 @@ use crate::error::SceneError;
 use crate::geometry::{Color, Point, Rect, Size, Transform2D};
 use crate::resource::{FontId, ImageId, ResourceRegistry};
 use crate::scene::{
-    FillRule, FillStyle, GlyphRun, GroupItem, ImageItem, LineCap, LineJoin, LinkAnnotation,
-    LinkTarget, PageScene, PathCmd, PathItem, PositionedGlyph, SceneHash, SceneItem, SceneKind,
-    StrokeStyle, StructTag,
+    Compositing, FillRule, FillStyle, GlyphRun, GroupItem, ImageItem, LineCap, LineJoin,
+    LinkAnnotation, LinkTarget, PageScene, PathCmd, PathItem, PositionedGlyph, SceneHash,
+    SceneItem, SceneKind, StrokeStyle, StructTag,
 };
 
 /// Quantization scale for coordinates and lengths in points (`1e-4 pt` precision).
@@ -445,6 +445,18 @@ fn hash_group_header(hasher: &mut Hasher, group: &GroupItem) -> Result<(), Scene
             hash_path_commands(hasher, cmds)?;
         }
     }
+    let Compositing {
+        blend_mode,
+        isolated,
+        knockout,
+        grouped,
+    } = group.compositing;
+    hasher.update(&[
+        blend_mode as u8,
+        u8::from(isolated),
+        u8::from(knockout),
+        u8::from(grouped),
+    ]);
     hash_quantized(hasher, f64::from(group.opacity), UNIT_QUANT_SCALE)
 }
 

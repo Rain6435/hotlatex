@@ -627,6 +627,90 @@ impl LinkAnnotation {
     }
 }
 
+/// How the colours of a layer mix with what is below it, as PDF defines it.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+#[allow(missing_docs)]
+pub enum BlendMode {
+    #[default]
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+    ColorDodge,
+    ColorBurn,
+    HardLight,
+    SoftLight,
+    Difference,
+    Exclusion,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
+}
+
+impl BlendMode {
+    /// All modes.
+    pub const ALL: [Self; 16] = [
+        Self::Normal,
+        Self::Multiply,
+        Self::Screen,
+        Self::Overlay,
+        Self::Darken,
+        Self::Lighten,
+        Self::ColorDodge,
+        Self::ColorBurn,
+        Self::HardLight,
+        Self::SoftLight,
+        Self::Difference,
+        Self::Exclusion,
+        Self::Hue,
+        Self::Saturation,
+        Self::Color,
+        Self::Luminosity,
+    ];
+
+    /// Name of the mode in PDF files.
+    #[must_use]
+    pub const fn pdf_name(self) -> &'static str {
+        match self {
+            Self::Normal => "Normal",
+            Self::Multiply => "Multiply",
+            Self::Screen => "Screen",
+            Self::Overlay => "Overlay",
+            Self::Darken => "Darken",
+            Self::Lighten => "Lighten",
+            Self::ColorDodge => "ColorDodge",
+            Self::ColorBurn => "ColorBurn",
+            Self::HardLight => "HardLight",
+            Self::SoftLight => "SoftLight",
+            Self::Difference => "Difference",
+            Self::Exclusion => "Exclusion",
+            Self::Hue => "Hue",
+            Self::Saturation => "Saturation",
+            Self::Color => "Color",
+            Self::Luminosity => "Luminosity",
+        }
+    }
+}
+
+/// How a [`GroupItem`] is put onto what is below it, apart from its opacity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Compositing {
+    /// Mixes the colours of the finished group with those below it.
+    pub blend_mode: BlendMode,
+    /// The children do not see what is below the group, which matters for their blend modes.
+    pub isolated: bool,
+    /// Each child replaces the ones before it instead of covering them.
+    pub knockout: bool,
+    /// The children are one picture also if the only one is a PDF figure. Otherwise, each part of
+    /// the figure gets the opacity and blend mode, as PDF has it for figures without a group.
+    pub grouped: bool,
+}
+
 /// Composite group applying an affine transform, optional clip path, and opacity layer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GroupItem {
@@ -639,11 +723,26 @@ pub struct GroupItem {
     pub clip_rule: FillRule,
     /// Layer opacity in `[0.0, 1.0]`.
     pub opacity: f32,
+    /// Further settings of the layer.
+    #[serde(default)]
+    pub compositing: Compositing,
     /// Child scene items in deterministic back-to-front paint order.
     pub children: Vec<SceneItem>,
 }
 
 impl GroupItem {
+    /// Whether the children are drawn as one picture before it is put onto the page.
+    #[must_use]
+    pub fn is_layer(&self) -> bool {
+        let Compositing {
+            blend_mode,
+            isolated,
+            knockout,
+            grouped: _,
+        } = self.compositing;
+        self.opacity < 1.0 || blend_mode != BlendMode::Normal || isolated || knockout
+    }
+
     /// Computes the tight axis-aligned bounding box enclosing all transformed (and optionally
     /// clipped) child bounding boxes, or `Rect::ZERO` when empty or completely clipped out.
     pub fn compute_bbox(&self) -> Result<Rect, SceneError> {

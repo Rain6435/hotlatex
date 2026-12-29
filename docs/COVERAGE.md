@@ -97,8 +97,6 @@ pdfTeX ([T29](tasks/T29-pdftex-in-the-web-page.md)), passes on the same 130. The
 
 | Input | Result |
 | --- | --- |
-| Overlapping shapes in a TikZ transparency group | the overlap is darker |
-| `blend mode=multiply` | drawn without blending |
 | `makeidx`, `glossaries` | the index and the list are missing |
 
 ### Full LaTeX, with a warning
@@ -126,7 +124,8 @@ The documents above were not run again since these warnings were added.
 
 ## Limits found in the code, not run
 
-- Group opacity replaces the opacity inside the group (`crates/hlx-pdf-inc/src/content.rs`).
+- The live preview draws knockout groups as ordinary ones, and blend modes in a group that is not isolated do not mix with the page. `hayro` lacks both. The PDF file has them.
+- An opacity set for a form without a transparency group, in which another form has one, also goes to the items of the inner form (XeTeX only).
 - A named link without a target is written although it leads nowhere.
 - PDF/UA-2 asks for structure destinations; links and bookmarks lead to pages instead. Exports have not been checked with veraPDF.
 - Bookmarks and links keep the horizontal position of the view, while `xelatex` also sets it.

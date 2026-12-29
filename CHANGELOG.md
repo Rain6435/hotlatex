@@ -54,11 +54,14 @@
 ### TeX backend
 
 - Draws gradients, patterns, soft masks and transparency.
+- Draws transparency groups of TikZ as one picture, so that shapes that overlap in them are no longer darker there, and supports all blend modes, such as `blend mode=multiply`.
+- Draws what follows a gradient in a transparency group, and graphics states and patterns in one, which XeTeX documents lost.
 - Draws smooth `pgfplots` surfaces (`shader=interp`), which were missing.
 - Warns once when a document uses something that is not written yet, such as form fields, comments, page background colours, page rotation or PostScript code. These were left out without a word.
 - Writes the PDF bookmarks, title, author, subject, keywords, page labels and named destinations that `hyperref` and `bookmark` set, in the live PDF and in exports. An edit adds to the live PDF only what it changes of them.
 - Reports these and its other warnings in the web page too, where they were never shown.
 - Keeps the frames that `hyperref` draws around links, with their width, colour and dashes. They are not printed.
+- **Rust API:** `GroupItem` has a new field, `compositing`, and `is_layer()`.
 - **Rust API:** `LinkAnnotation` has a new field, `border`. `DocumentScene` and `CompileOutput` have a new field, `properties`, with bookmarks and document information.
 
 ### Known limits

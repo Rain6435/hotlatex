@@ -470,6 +470,38 @@ fn unsupported_operators_warn_once_and_keep_the_rest_of_the_page() {
     );
 }
 
+/// The PDF file of the only page of `xdv`, which must not cause warnings, with its pictures.
+fn draw(mut xdv: XdvBuilder) -> (Vec<u8>, PageScene) {
+    xdv.eop();
+    xdv.post();
+    let mut translator = XdvTranslator::default();
+    let mut resources = ResourceRegistry::new();
+    let mut resolver = TexAssetResolver::from_config(&TexBridgeConfig::default());
+    let vfs = Vfs::new();
+    let mut translated = translator
+        .push_bytes_with_resolver(
+            &xdv.into_bytes(),
+            &mut resources,
+            Some(&vfs),
+            Some(&mut resolver),
+        )
+        .unwrap();
+    assert_eq!(translator.warnings(), []);
+    let page = translated.remove(0);
+
+    let mut session = IncrementalPdfSession::new(PdfVersion::Pdf20, [7; 16]);
+    for (&hash, bytes) in resolver.image_data() {
+        session.provide_image_bytes(hash, bytes.to_vec());
+    }
+    let doc = DocumentScene {
+        pages: vec![page],
+        resources: resources.clone(),
+        ..DocumentScene::default()
+    };
+    session.initialize(&doc, &resources).unwrap();
+    (session.full_bytes().to_vec(), doc.pages[0].clone())
+}
+
 /// Gradients, patterns and soft masks become PDF figures; everything else stays in the scene.
 #[test]
 fn gradients_patterns_and_transparency_are_drawn() {
@@ -504,35 +536,8 @@ fn gradients_patterns_and_transparency_are_drawn() {
     xdv.right4(pt_to_sp(28.0));
     xdv.down4(pt_to_sp(20.0));
     xdv.special("pdf:uxobj @shade");
-    xdv.eop();
-    xdv.post();
-
-    let mut translator = XdvTranslator::default();
-    let mut resources = ResourceRegistry::new();
-    let mut resolver = TexAssetResolver::from_config(&TexBridgeConfig::default());
-    let vfs = Vfs::new();
-    let mut translated = translator
-        .push_bytes_with_resolver(
-            &xdv.into_bytes(),
-            &mut resources,
-            Some(&vfs),
-            Some(&mut resolver),
-        )
-        .unwrap();
-    assert_eq!(translator.warnings(), []);
-    let page = translated.remove(0);
-
-    let mut session = IncrementalPdfSession::new(PdfVersion::Pdf20, [7; 16]);
-    for (&hash, bytes) in resolver.image_data() {
-        session.provide_image_bytes(hash, bytes.to_vec());
-    }
-    let doc = DocumentScene {
-        pages: vec![page],
-        resources: resources.clone(),
-        ..DocumentScene::default()
-    };
-    session.initialize(&doc, &resources).unwrap();
-    let pixmap = render(session.full_bytes().to_vec());
+    let (pdf, _) = draw(xdv);
+    let pixmap = render(pdf);
     let at = |x: usize, y: usize| {
         let start = (y * pixmap.width as usize + x) * 4;
         [0, 1, 2].map(|i| pixmap.pixels[start + i])
@@ -550,6 +555,128 @@ fn gradients_patterns_and_transparency_are_drawn() {
         .collect();
     let changes = stripes.windows(2).filter(|pair| pair[0] != pair[1]).count();
     assert!((11..=13).contains(&changes), "{stripes:?}");
+}
+
+#[test]
+fn transparency_groups_are_one_picture_and_blend_modes_mix_colors() {
+    let squares = "pdf:code 1 0 0 rg 0 0 20 20 re f 10 0 20 20 re f";
+    let shading = "pdf:put @resources <</Shading <</Sh <</ShadingType 2 /ColorSpace /DeviceRGB \
+                   /Coords [0 0 1 0] /Extend [true true] /Function <</FunctionType 2 /Domain [0 1] \
+                   /C0 [1 0 0] /C1 [1 0 0] /N 1>>>>>>>>";
+    let bounds = "width 50bp height 50bp";
+    let group = "pdf:exobj <</Group <</S /Transparency /I true>>>>";
+    let mut xdv = XdvBuilder::new();
+    xdv.preamble(7, "groups");
+    xdv.bop(1);
+    // The lower left corner of a page of 612 by 792 bp is the origin of `pdf:code`.
+    xdv.down4(pt_to_sp(700.0));
+    for special in [
+        "pdf:obj @states <<>>",
+        "pdf:put @resources <</ExtGState @states>>",
+        "pdf:put @states <</half <</ca .5 /CA .5>> /mix <</BM /Multiply>>>>",
+        &format!("pdf:bxobj @group {bounds}"),
+        squares,
+        group,
+        &format!("pdf:bxobj @plain {bounds}"),
+        squares,
+        "pdf:exobj",
+        &format!("pdf:bxobj @shaded {bounds}"),
+        shading,
+        "pdf:code q 0 0 20 20 re W n /Sh sh Q 10 0 20 20 re W n /Sh sh",
+        group,
+        "pdf:code q /half gs",
+        "pdf:uxobj @group matrix 1 0 0 1 0 0",
+        "pdf:uxobj @plain matrix 1 0 0 1 100 0",
+        "pdf:uxobj @shaded matrix 1 0 0 1 200 0",
+        "pdf:code Q q 1 1 0 rg 300 -100 100 300 re f /mix gs 0 1 1 rg 300 -100 100 300 re f Q",
+    ] {
+        xdv.special(special);
+    }
+    let (pdf, page) = draw(xdv);
+    qpdf_check(&pdf, "transparency");
+    let layers = page
+        .items
+        .iter()
+        .filter(|item| matches!(&item.kind, SceneKind::Group(group) if group.compositing.isolated));
+    assert_eq!(layers.count(), 2);
+
+    let pixmap = render(pdf);
+    // The left ones of the squares are at 72, 172 and 272, and the others 10 to their right.
+    for (left, overlap) in [(72.0, 127), (172.0, 63), (272.0, 127)] {
+        let once = [255, 127, 127];
+        assert_pixel(&pixmap, left + 5.0, 30.0, once);
+        assert_pixel(&pixmap, left + 15.0, 30.0, [255, overlap, overlap]);
+        assert_pixel(&pixmap, left + 25.0, 30.0, once);
+    }
+    // Yellow times cyan.
+    assert_pixel(&pixmap, 350.0, 100.0, [0, 255, 0]);
+}
+
+/// PGF writes a form before the graphics states that it uses, and leaves the picture in it.
+#[test]
+fn forms_use_what_the_page_defines_later() {
+    let specials = [
+        "pdf:obj @states <<>>",
+        "pdf:put @resources <</ExtGState @states>>",
+        "pdf:bxobj @group bbox -20 -20 85 85",
+        "pdf:code q /half gs 1 0 0 rg 0 0 20 20 re f",
+        "pdf:code q",
+        "pdf: econtent",
+        "pdf: bcontent",
+        "pdf:code Q Q 0 0 1 rg 30 0 20 20 re f",
+        "pdf:exobj <</Group <</S /Transparency>>>>",
+        "pdf:put @states <</half <</ca .5>>>>",
+        "pdf:uxobj @group",
+    ];
+    let mut xdv = builder();
+    xdv.bop(1);
+    xdv.down4(pt_to_sp(700.0));
+    for special in specials {
+        xdv.special(special);
+    }
+    xdv.eop();
+    let bytes = xdv.into_bytes();
+    let whole = translate(&bytes, None);
+    assert_eq!(whole.warnings(), [""; 0]);
+    let pixmap = render(build_pdf(&whole, &[]));
+    assert_pixel(&pixmap, 82.0, 30.0, [255, 127, 127]);
+    assert_pixel(&pixmap, 112.0, 30.0, [0, 0, 255]);
+
+    // The result does not depend on how much of the page is there at a time.
+    let mut translator = XdvTranslator::default();
+    let mut resources = ResourceRegistry::new();
+    let mut pages = Vec::new();
+    for byte in bytes.chunks(1) {
+        pages.extend(translator.push_bytes(byte, &mut resources, None).unwrap());
+    }
+    assert_eq!(pages, whole.pages);
+    assert_eq!(translator.warnings(), []);
+}
+
+#[test]
+fn forms_pass_on_the_opacity_of_strokes_and_end_at_their_box() {
+    let translated = translate_specials(&[&[
+        "pdf:obj @states <<>>",
+        "pdf:put @resources <</ExtGState @states>>",
+        "pdf:put @states <</a <</CA .5>>>>",
+        "pdf:bxobj @form width 50bp height 50bp",
+        "pdf:code q 0 0 20 20 re W n 1 0 0 RG 4 w 0 10 m 20 10 l S Q 0 0 1 rg 30 0 90 20 re f",
+        "pdf:exobj",
+        "pdf:code q /a gs 1 0 0 1 100 100 cm",
+        "pdf:uxobj @form",
+        "pdf:code Q",
+    ]]);
+    assert_eq!(translated.warnings(), [""; 0]);
+    let page = &translated.pages[0];
+    let [form] = page.items.as_slice() else {
+        panic!("{:?}", page.items);
+    };
+    let form = as_group(form);
+    assert!(form.clip.is_some());
+    assert_eq!(page.items[0].bbox.width, 50.0);
+    let clipped = as_group(&form.children[0]);
+    assert_eq!(as_group(&clipped.children[0]).opacity, 0.5);
+    as_path(&form.children[1]);
 }
 
 #[test]

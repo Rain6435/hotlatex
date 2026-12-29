@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use hlx_scene::{
-    Color, ContentHash, FontDescriptor, FontId, FontStyle, GlyphRun, GroupItem, ImageDescriptor,
-    ImageFormat, ImageId, ImageItem, ItemId, MAX_GROUP_DEPTH, PageScene, PathCmd, PathItem, Point,
-    PositionedGlyph, Rect, ResourceRegistry, SceneItem, SceneKind, Size, StrokeStyle, StructTag,
-    Transform2D,
+    BlendMode, Color, Compositing, ContentHash, FontDescriptor, FontId, FontStyle, GlyphRun,
+    GroupItem, ImageDescriptor, ImageFormat, ImageId, ImageItem, ItemId, MAX_GROUP_DEPTH,
+    PageScene, PathCmd, PathItem, Point, PositionedGlyph, Rect, ResourceRegistry, SceneItem,
+    SceneKind, Size, StrokeStyle, StructTag, Transform2D,
 };
 use hlx_span::{ByteRange, LineIndex, SpanId, SpanNodeInput, SpanTable};
 use hlx_spatial::{
@@ -357,6 +357,7 @@ fn nested_group_transform_clip_priority_and_degenerate_rules() {
             ]),
             clip_rule: hlx_scene::FillRule::NonZero,
             opacity: 1.0,
+            compositing: Default::default(),
             children: vec![
                 make_rect_path(ItemId::from_raw(21), local_frame, s_frame, 1.0, None),
                 make_glyph_item(
@@ -389,6 +390,7 @@ fn nested_group_transform_clip_priority_and_degenerate_rules() {
             clip: None,
             clip_rule: hlx_scene::FillRule::NonZero,
             opacity: 1.0,
+            compositing: Default::default(),
             children: vec![inner_group],
         },
     )
@@ -831,6 +833,7 @@ fn dirty_rect_precision_and_edge_cases() {
             clip: None,
             clip_rule: hlx_scene::FillRule::NonZero,
             opacity: 1.0,
+            compositing: Default::default(),
             children: vec![leaf_a.clone(), leaf_b_old],
         },
     )
@@ -844,6 +847,7 @@ fn dirty_rect_precision_and_edge_cases() {
             clip: None,
             clip_rule: hlx_scene::FillRule::NonZero,
             opacity: 1.0,
+            compositing: Default::default(),
             children: vec![leaf_a, leaf_b_new],
         },
     )
@@ -943,6 +947,7 @@ fn dirty_rect_precision_and_edge_cases() {
                 clip: None,
                 clip_rule: hlx_scene::FillRule::NonZero,
                 opacity: 1.0,
+                compositing: Default::default(),
                 children: vec![nested],
             }),
         };
@@ -1064,5 +1069,67 @@ fn performance_2000_item_rebuild_and_queries() {
             avg_bwd.as_micros() < 50,
             "expected backward_lookup < 50 us in release, got {avg_bwd:?}"
         );
+    }
+}
+
+#[test]
+fn a_changed_layer_is_dirty_beside_other_changes() {
+    let (resources, font_id, _) = sample_resources();
+    let page = |opacity, child_opacity, compositing, text: &str| {
+        let leaf = |id, x, text: &str| {
+            let area = Rect::new(x, 100.0, 20.0, 10.0).unwrap();
+            make_glyph_item(
+                ItemId::from_raw(id),
+                area,
+                SpanId::DETACHED,
+                font_id,
+                text,
+                None,
+            )
+        };
+        let group = |id, opacity, compositing, children| {
+            let group = GroupItem {
+                transform: Transform2D::IDENTITY,
+                clip: None,
+                clip_rule: hlx_scene::FillRule::NonZero,
+                opacity,
+                compositing,
+                children,
+            };
+            SceneItem::group(ItemId::from_raw(id), SpanId::DETACHED, None, group).unwrap()
+        };
+        let children = [leaf(1, 50.0, "a"), leaf(2, 60.0, "b")]
+            .into_iter()
+            .zip([11, 12]);
+        let children =
+            children.map(|(leaf, id)| group(id, child_opacity, Compositing::default(), vec![leaf]));
+        let layer = group(3, opacity, compositing, children.collect());
+        let size = Size::new(612.0, 792.0).unwrap();
+        PageScene::new(0, size, vec![layer, leaf(4, 500.0, text)], &resources).unwrap()
+    };
+    let default = Compositing::default();
+    let old = page(0.5, 1.0, default, "old");
+    let covers = |new: &PageScene, x: f64| {
+        let dirty = compute_dirty_rects(&old, new, 2.0).unwrap();
+        dirty
+            .iter()
+            .any(|rect| rect.min_x() < x && rect.max_x() > x)
+    };
+    let other = page(0.5, 1.0, default, "new");
+    assert!(covers(&other, 505.0) && !covers(&other, 55.0));
+    let multiply = Compositing {
+        blend_mode: BlendMode::Multiply,
+        ..default
+    };
+    let knockout = Compositing {
+        knockout: true,
+        ..default
+    };
+    for new in [
+        page(0.5, 1.0, multiply, "new"),
+        page(0.5, 1.0, knockout, "new"),
+        page(1.0, 0.5, default, "new"),
+    ] {
+        assert!(covers(&new, 505.0) && covers(&new, 55.0));
     }
 }

@@ -980,6 +980,7 @@ impl<'a> PaginateState<'a> {
                                 clip: None,
                                 clip_rule: hlx_scene::FillRule::NonZero,
                                 opacity: 1.0,
+                                compositing: Default::default(),
                                 children: std::mem::take(&mut bib_list_items),
                             },
                         )?;
@@ -1004,6 +1005,7 @@ impl<'a> PaginateState<'a> {
                     clip: None,
                     clip_rule: hlx_scene::FillRule::NonZero,
                     opacity: 1.0,
+                    compositing: Default::default(),
                     children: bib_list_items,
                 },
             )?;

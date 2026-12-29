@@ -38,6 +38,7 @@ pub mod texpresso;
 pub mod unix_ipc;
 mod unsupported;
 mod xdv;
+mod xdv_page;
 
 pub use crate::asset_resolver::{AssetTier, LsRDatabase, ResolvedAsset, TexAssetResolver};
 pub use crate::backend::{
