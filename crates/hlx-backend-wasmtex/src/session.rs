@@ -493,9 +493,13 @@ impl Session {
     }
 
     /// Whether the last run looked for figures that only `dvips` draws, and pdfTeX does not, or told
-    /// hyperref that a program follows LaTeX.
+    /// LaTeX that another program follows it.
     fn is_for_dvips(&self, log: &str) -> Result<bool, WasmTexError> {
-        if log.contains("hyperref Error: Wrong DVI mode driver option") {
+        const WRONG_DRIVER: [&str; 2] = [
+            "hyperref Error: Wrong DVI mode driver option",
+            "LaTeX Error: Backend request inconsistent with engine",
+        ];
+        if WRONG_DRIVER.iter().any(|message| log.contains(message)) {
             return Ok(true);
         }
         let leaves_out_specials = log.contains("Non-PDF special ignored");

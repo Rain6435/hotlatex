@@ -248,10 +248,9 @@ impl Runs<'_> {
                 dots.extend(std::iter::repeat_n(is_black, run.min(row_left)));
                 run -= run.min(row_left);
                 if dots.len() % width == 0 {
-                    for _ in 0..std::mem::take(&mut self.repeat) {
-                        if dots.len() < count {
-                            dots.extend_from_within(dots.len() - width..);
-                        }
+                    let rows_left = (count - dots.len()) / width;
+                    for _ in 0..std::mem::take(&mut self.repeat).min(rows_left) {
+                        dots.extend_from_within(dots.len() - width..);
                     }
                 }
             }
@@ -282,7 +281,11 @@ impl Runs<'_> {
                     value = self.half_byte()?;
                 }
                 for _ in 0..zeros {
-                    value = value.checked_mul(16)?.checked_add(self.half_byte()?)?;
+                    value = value * 16 + self.half_byte()?;
+                    // No run is longer than a whole picture.
+                    if value > MAX_DOTS {
+                        return None;
+                    }
                 }
                 (value + dynamic + (13usize.checked_sub(dynamic)?) * 16).checked_sub(15)
             }
@@ -383,6 +386,10 @@ mod tests {
         assert_eq!(runs(&[0x01, 0x00]), Some(16 - 15 + 11 * 16 + 2));
         assert_eq!(runs(&[0xFF, 0x10]), None);
         assert_eq!(runs(&[0x00]), None);
+        assert_eq!(
+            runs(&[0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]),
+            None
+        );
     }
 
     #[test]
@@ -393,6 +400,9 @@ mod tests {
             assert!(PkFont::parse(&whole[..end]).is_none(), "{end}");
         }
         assert!(PkFont::parse(&font(0xC0, [255, 255, 0, 0], &[0x11])).is_none());
+        // The first row again, as often as the format can say, though there is only one more.
+        let endless = [0xE0, 0x00, 0x00, 0x1F, 0xFF, 0xFF, 0x11];
+        assert!(PkFont::parse(&font(0xC8, [1, 2, 0, 0], &endless)).is_some());
         // A character without dots, such as a space.
         let empty = PkFont::parse(&font(0xE0, [0, 0, 0, 0], &[])).unwrap();
         let mut lines = Lines::default();

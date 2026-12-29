@@ -92,43 +92,50 @@ pub(crate) fn contained_files(source: &[u8]) -> Option<String> {
     (!files.is_empty()).then_some(files)
 }
 
-/// Whether the source is written for plain TeX or AMS-TeX. A file that shows neither is taken for LaTeX.
+/// Whether the source is written for plain TeX or AMS-TeX. A file that shows neither is taken for
+/// LaTeX, such as one that only has `\input`.
 fn is_plain(source: &str) -> bool {
-    // AMS-TeX uses the same command as LaTeX 2.09.
-    const LATEX: [&str; 6] = [
-        "\\documentclass",
-        "\\documentstyle",
-        "\\begin{",
-        "\\usepackage",
-        "\\RequirePackage",
-        "\\section",
-    ];
-    const PLAIN: [&str; 8] = [
-        "\\bye",
-        "\\end",
-        "\\magnification",
-        "\\hsize",
-        "\\vsize",
-        "\\headline",
-        "\\footline",
-        "\\beginsection",
-    ];
-    let is_command = |line: &str, command: &str| {
-        line.split(command).skip(1).any(|rest| {
-            command.ends_with('{') || !rest.starts_with(|next: char| next.is_ascii_alphabetic())
-        })
-    };
     let mut found = false;
     for line in source.lines().map(without_comment) {
-        if line.contains("\\input amstex") || line.contains("\\documentstyle{amsppt}") {
-            return true;
+        let mut before = "";
+        for (command, rest) in commands(line) {
+            // Documents define commands of their own with names that LaTeX has too, and vice versa.
+            let is_defined = matches!(before, "def" | "gdef" | "edef" | "xdef" | "let");
+            before = command;
+            if is_defined {
+                continue;
+            }
+            let argument = rest.trim_start();
+            match command {
+                "input" if argument.starts_with("amstex") => return true,
+                // AMS-TeX uses the same command as LaTeX 2.09.
+                "documentstyle" => return argument.starts_with("{amsppt}"),
+                "documentclass" | "usepackage" | "RequirePackage" => return false,
+                "begin" | "end" if argument.starts_with("{document}") => return false,
+                "end" => found |= argument.is_empty(),
+                "bye" | "magnification" | "headline" | "footline" | "beginsection" => found = true,
+                _ => {}
+            }
         }
-        if LATEX.iter().any(|command| is_command(line, command)) {
-            return false;
-        }
-        found |= PLAIN.iter().any(|command| is_command(line, command));
     }
     found
+}
+
+/// Returns the names of the commands in `line`, each with what follows it.
+fn commands(line: &str) -> impl Iterator<Item = (&str, &str)> {
+    let mut rest = line;
+    std::iter::from_fn(move || {
+        let (_, after) = rest.split_once('\\')?;
+        let end = after.find(|next: char| !next.is_ascii_alphabetic());
+        // A command such as `\,` has one character.
+        let end = match end.unwrap_or(after.len()) {
+            0 => after.chars().next().map_or(0, char::len_utf8),
+            end => end,
+        };
+        let (command, next) = after.split_at(end);
+        rest = next;
+        Some((command, next))
+    })
 }
 
 /// Whether LaTeX source is written for XeLaTeX or LuaLaTeX. All else is taken for pdfLaTeX.
@@ -271,6 +278,8 @@ mod tests {
             "\\input amstex\n\\documentstyle{amsppt}\n\\begin{x}",
             "Hello\n\\bye\n",
             "\\magnification=\\magstep1\nText\n\\end",
+            "\\def\\section#1{{\\bf #1}}\n\\section{A}\n\\bye",
+            "\\def\\begin#1{}\\begin{abstract}\n\\end % done",
         ] {
             let format = TexFormat::of(source.as_bytes());
             assert_eq!(format, TexFormat::Plain, "{source}");
@@ -281,6 +290,9 @@ mod tests {
             "\\input preamble\n\\begin{document}\\bye\\end{document}",
             "\\hsize=3in\\documentstyle[12pt]{article}",
             "\\endinput",
+            "\\input{preamble}\n\\input{body}\n\\end{document}",
+            "\\input{preamble}\n\\hsize=4in\n\\begin {document}\n\\end {document}",
+            "\\input{a}\\\\end\\let\\bye\\relax",
         ] {
             let format = TexFormat::of(source.as_bytes());
             assert_eq!(format, TexFormat::PdfLatex, "{source}");

@@ -45,16 +45,17 @@ same day and build, without the arXiv papers.
 | Engine features | 6 | 2 | 1 |
 | Languages | 9 | 2 | 2 |
 
-The paper that fails is math/9906005 (AMS-TeX). 2506.01282 prints the current date, so the papers ran with
+The paper that failed is math/9906005 (AMS-TeX), which passes with [T28](tasks/T28-more-tex-files.md). The
+languages have not been counted again since then. 2506.01282 prints the current date, so the papers ran with
 the date of the references. 
 
 Among 200 other arXiv papers, picked by chance, 141 compile with this TeX Live. Here pictures count too:
 88 passed with pdfTeX and 76 with XeTeX. With PostScript figures ([T27](tasks/T27-postscript-figures.md)),
-118 pass, and all that passed before still do. The other 23:
+118 pass. With more of TeX Live, plain TeX and AMS-TeX ([T28](tasks/T28-more-tex-files.md)), 130 pass, no paper
+ends with an error any more, and all that passed before still do. The other 11:
 
 | Papers | Reason |
 | --- | --- |
-| 12 | They end with an error: AMS-TeX (4), a missing package or font, or an option for dvips that `hyperref` refuses |
 | 9 | A page looks different, though all words are there. In seven of them less than 0.4% of the pixels differ |
 | 2 | Words are in other places |
 

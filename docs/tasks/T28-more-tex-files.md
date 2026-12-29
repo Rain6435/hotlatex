@@ -39,3 +39,12 @@ Drawing the PostScript code of PSTricks, plain TeX in the web app, plain XeTeX, 
 - Unit tests for the choice of the format and for PK files.
 - Tests with the real engines for plain TeX, AMS-TeX, Russian, `bbm` and the options of `hyperref`.
 - The papers of `tools/coverage/corpus.json`: none that passed before fails.
+
+## Result
+
+Measured on 2026-12-29:
+
+- All 141 papers with a reference compile, and 130 pass, up from 118. None that passed before fails.
+- The Chinese, Greek, Hebrew, Russian and Vietnamese documents of `tools/coverage` differ from TeX Live in
+  less than 0.01% of the pixels.
+- The packed files take 1.07 GB in about 15,500 blobs, the largest of 6 MB.

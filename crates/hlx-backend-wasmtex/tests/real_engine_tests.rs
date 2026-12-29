@@ -691,7 +691,7 @@ fn fonts_that_metafont_draws_are_found() {
 #[test]
 #[ignore = "needs HLX_TEX_DIR"]
 fn hyperref_accepts_the_options_of_dvi_programs() {
-    for option in ["ps2pdf", "dvipdfm", "dvips"] {
+    for option in ["ps2pdf", "dvipdfm", "dvips", "hypertex", "dvips=true"] {
         let source = format!(
             "\\documentclass{{article}}\n\\usepackage[{option},pdftitle={{A, B}}]{{hyperref}}\n\
              \\begin{{document}}\n\\url{{https://example.org}}\n\\end{{document}}\n"
@@ -702,6 +702,13 @@ fn hyperref_accepts_the_options_of_dvi_programs() {
         assert_eq!(title.as_deref(), Some("A, B"), "{option}");
         let mut items = output.pages[0].items.iter();
         assert!(items.any(|item| matches!(item.kind, SceneKind::LinkAnnotation(_))));
+    }
+    for package in ["", "\\usepackage{hyperref}"] {
+        let source = format!(
+            "\\documentclass[dvips]{{article}}\n{package}\n\\begin{{document}}\nText\n\\end{{document}}\n"
+        );
+        let output = Document::text(&source).converge();
+        assert_eq!(errors(&output), [""; 0], "{package}");
     }
 }
 
