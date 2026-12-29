@@ -14,6 +14,7 @@ mod image_codec;
 mod image_registry;
 mod page_tree;
 mod pdf_import;
+mod properties;
 mod session;
 mod subset;
 mod xref;

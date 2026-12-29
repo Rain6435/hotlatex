@@ -28,6 +28,7 @@ mod diff;
 mod error;
 mod geometry;
 mod hash;
+mod properties;
 mod resource;
 mod scene;
 
@@ -39,6 +40,9 @@ pub use crate::geometry::{Color, Point, Rect, Size, Transform2D, to_pdf_coords};
 pub use crate::hash::{
     COORD_QUANT_SCALE, PageHashes, UNIT_QUANT_SCALE, canonicalize_f64, compute_page_hash,
     compute_page_hashes,
+};
+pub use crate::properties::{
+    DocumentInfo, DocumentProperties, OutlineItem, PageLabel, PageLabelStyle,
 };
 pub use crate::resource::{
     FontDescriptor, FontId, FontResource, FontStyle, ImageDescriptor, ImageFormat, ImageId,
