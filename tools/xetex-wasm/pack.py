@@ -1,8 +1,9 @@
 """Packs a TeX Live installation into static files that the web app downloads piece by piece.
 
-Usage: pack.py OUTPUT_DIRECTORY [FONTS [PERL]]
+Usage: pack.py OUTPUT_DIRECTORY [FOLDER...]
 
-FONTS is the folder that make-fonts.py filled, and PERL the one that ../biber-wasm/pack-perl.py did.
+The folders are those that make-fonts.py, ../luatex-wasm/make-font-cache.py and
+../biber-wasm/pack-perl.py filled. All are optional.
 
 Small files that are used together, such as a LaTeX package, share one blob; font outlines get a
 blob each. Blobs are gzip files named after their contents, so they can be cached forever.
@@ -27,13 +28,15 @@ ROOTS = [
 
 # What the engines, BibTeX and MakeIndex read, by directory below a root.
 WANTED = re.compile(
-    r"^(tex/(latex|generic|xelatex|xetex|plain|amstex)|bibtex/(bib|bst|csf)|makeindex"
-    r"|fonts/(opentype|truetype|type1|tfm|vf|pk|enc|cmap|map|misc))/"
+    r"^(tex/(latex|generic|xelatex|xetex|plain|amstex|lualatex|luatex)|bibtex/(bib|bst|csf)|makeindex|metapost"
+    r"|fonts/(opentype|truetype|type1|tfm|vf|pk|enc|cmap|map|misc))/|^scripts/.*\.lua$"
 )
 UNWANTED = re.compile(
-    r"(^|/)(README|CHANGES|ls-R.*|[^/]*\.(md|log|dtx|ins|afm|pfm|lua))$"
-    r"|^tex/latex/tex-ini-files/|^fonts/map/(dvipdfm|dvipdfmx|dvips|glyphlist|vtex|dvipdfm-x)/"
+    r"(^|/)(README|CHANGES|ls-R.*|[^/]*\.(md|log|dtx|ins|afm|pfm))$"
+    r"|^tex/latex/tex-ini-files/(?!lualatexquotejobname)|^fonts/map/(dvipdfm|dvipdfmx|dvips|glyphlist|vtex|dvipdfm-x)/"
     r"|^tex/generic/context/|^fonts/.*\.pdf$"
+    # Programs that TeX doesn't load.
+    r"|^scripts/(context|l3build|make4ht|mflua|ptex2pdf|runtexshebang|tex4ebook|texdoc|texfindpkg|texlive)/"
     # Metrics that only the Japanese engines read.
     r"|^fonts/(vf|tfm)/(ptex-fonts|uptex-fonts|public/(japanese-otf[^/]*|jlreq|morisawa|pxufont|zhmetrics-uptex))/"
 )
@@ -96,6 +99,19 @@ def collect(roots):
     return files
 
 
+def cache_name(font):
+    """Returns the name without suffix under which luaotfload keeps what it read from a font."""
+    return re.sub(r"[^a-z0-9]+", "-", font.rsplit("/", 1)[-1].rsplit(".", 1)[0].lower())
+
+
+def collect_font_cache(folder):
+    """Returns what luaotfload has read from the fonts and compiled, as {path: source}."""
+    return {
+        source.relative_to(folder / "texmf").as_posix(): source
+        for source in (folder / "texmf/luatex-cache").rglob("*.luc")
+    }
+
+
 def collect_perl(folder):
     """Returns the Perl modules and scripts of Biber, as {path: source}."""
     return {
@@ -137,19 +153,31 @@ def group(files):
 
     units = {}
     perl = []
+    # Every use of a font in LuaTeX needs its file and what luaotfload read from it.
+    font_of = {
+        cache_name(path): path
+        for path in sorted(files)
+        if re.match(r"fonts/(opentype|truetype)/", path)
+    }
     for path in sorted(files):
         if path.startswith("perl/") and not re.match(r"perl/lib/(unicore|Unicode/Collate)/", path):
             # Biber loads most of these before it does anything.
             perl.append(path)
         elif re.match(r"fonts/(opentype|truetype|type1)/", path):
             units[path] = [path]
+        elif path.startswith("luatex-cache/"):
+            name = path.rsplit("/", 1)[1].removesuffix(".luc")
+            units.setdefault(font_of.get(name, path), []).append(path)
         else:
             depth = 4 if path.startswith("fonts/") else 3
             units.setdefault("/".join(path.split("/")[:depth]), []).append(path)
     if perl:
         yield perl
     for paths in units.values():
-        yield from split(paths, 4)
+        if any(path.startswith("luatex-cache/") for path in paths):
+            yield paths
+        else:
+            yield from split(paths, 4)
 
 
 def write_blob(output, files, paths):
@@ -220,20 +248,23 @@ def write_licenses(output, sources):
 def main():
     output = pathlib.Path(sys.argv[1])
     (output / "blobs").mkdir(parents=True, exist_ok=True)
-    fonts = [pathlib.Path(argument).resolve() / "texmf" for argument in sys.argv[2:3]]
-    files = collect(ROOTS + fonts)
+    folders = [pathlib.Path(argument).resolve() for argument in sys.argv[2:]]
+    files = collect(ROOTS + [folder / "texmf" for folder in folders])
+    for folder in folders:
+        files.update(collect_font_cache(folder))
 
     generated = output / "generated"
     generated.mkdir(exist_ok=True)
     (generated / "fonts.list").write_text(font_list(files), encoding="utf-8")
     files["fonts.list"] = generated / "fonts.list"
     files["web2c/texmf.cnf"] = pathlib.Path(__file__).with_name("texmf.cnf")
+    files["web2c/luatex/texmf.cnf"] = pathlib.Path(__file__).parents[1] / "luatex-wasm/texmf.cnf"
 
     sources = {str(source) for source in files.values()}
-    if len(sys.argv) > 3:
-        perl = pathlib.Path(sys.argv[3])
-        files.update(collect_perl(perl))
-        sources.update((perl / "origins.txt").read_text(encoding="utf-8").splitlines())
+    for perl in folders:
+        if (perl / "origins.txt").exists():
+            files.update(collect_perl(perl))
+            sources.update((perl / "origins.txt").read_text(encoding="utf-8").splitlines())
 
     write_licenses(output, sources)
     groups = list(group(files))
@@ -282,4 +313,5 @@ def main():
     print(f"{len(files)} files in {len(groups)} blobs, {size / 1e6:.0f} MB")
 
 
-main()
+if __name__ == "__main__":
+    main()

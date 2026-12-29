@@ -32,7 +32,8 @@ Without [Biber](../biber-wasm/README.md), which is optional, most documents with
 bibliography. Build it before you run `pack.py`, which takes its files as a third argument.
 
 Then build [pdfTeX](../pdftex-wasm/README.md) into the same folder. Without it, XeTeX also typesets the
-documents for pdfLaTeX, which then look a little different. Run `pack-source.sh` after that.
+documents for pdfLaTeX, which then look a little different. [LuaHBTeX](../luatex-wasm/README.md) is
+optional too, for LuaLaTeX documents. Run `pack-source.sh` after that.
 
 Run all of these after a change of the engine or of the packages. Formats only fit the engine that made them.
 
@@ -61,6 +62,7 @@ HLX_TEX_DIR=/tmp/xetex-wasm/site hlx compile --backend wasmtex main.tex
 | --- | --- | --- |
 | pdfTeX, BibTeX and MakeIndex | 0.6 MB with gzip | on the first visit |
 | XeTeX | 4.5 MB with gzip | for documents that need it, or without pdfTeX |
+| LuaHBTeX | see [its sizes](../luatex-wasm/README.md) | for documents that need it |
 | `index.json` | 0.5 MB with gzip | on the first visit |
 | One of the formats | 1 to 11 MB, 7 MB for pdfLaTeX | on the first visit |
 | Packages and fonts | 1,025 MB in 15,504 files | as documents need them, often 1 to 3 MB |
@@ -95,7 +97,7 @@ distributes it, under the licences of its parts:
 - XeTeX is under the X11 licence, but contains image code from dvipdfmx under the GNU GPL, version
   2 or later, and Kpathsea under the GNU LGPL. `xetex.wasm` as a whole therefore falls under the
   GPL, and its source has to be offered next to it: Ubuntu's source packages and this folder.
-  `./pack-source.sh $site` collects them in `source/`, with those of pdfTeX if it is there, and [`web/demo`](../../web/demo/README.md) shows how
+  `./pack-source.sh $site` collects them in `source/`, with those of the other engines if they are there, and [`web/demo`](../../web/demo/README.md) shows how
   a site can offer them.
 - MakeIndex has a licence of its own, which asks for its notice and its source next to the program.
   `pack-source.sh` puts both in `source/`.
