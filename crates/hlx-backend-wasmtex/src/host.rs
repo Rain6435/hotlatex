@@ -429,7 +429,10 @@ impl HostState {
         for (output, length) in self.outputs.iter_mut().zip(&saved.lengths) {
             output.truncate(*length);
         }
-        self.output_size = self.outputs.iter().map(Vec::len).sum();
+        self.requests
+            .retain(|name, _| saved.state.reads.contains_key(name));
+        let requests: usize = self.requests.values().map(String::len).sum();
+        self.output_size = self.outputs.iter().map(Vec::len).sum::<usize>() + requests;
         self.saved_lengths.clone_from(&saved.lengths);
         self.files = saved.state.clone();
     }

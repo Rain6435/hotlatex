@@ -1726,3 +1726,119 @@ fn externalized_pictures_stay_in_place() {
         assert_eq!(hashes(&output), hashes(&normal), "{setup}");
     }
 }
+
+/// A PDF that shows a filled square and has no text.
+const SQUARE: &str = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n\
+    2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n\
+    3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 30 30]/Contents 4 0 R/Resources<<>>>>endobj\n\
+    4 0 obj<</Length 12>>stream\n0 0 30 30 re f\nendstream endobj\n\
+    trailer<</Root 1 0 R>>\n";
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn finished_pictures_are_used_until_their_source_changes() {
+    let source = "\\documentclass{article}\n\
+        \\usepackage{tikz}\\usetikzlibrary{external}\\tikzexternalize\n\\begin{document}\n\
+        A \\tikz\\draw(0,0)circle(1); B\n\
+        \\begin{tikzpicture}\\node[draw]{Node};\\end{tikzpicture}\n\\end{document}\n";
+    let file = |name: &str, contents: &str| (name.to_owned(), contents.as_bytes().to_vec());
+    let checksum = "\\def \\tikzexternallastkey {238FBB6D2796A6FBDC27DE1A7DFBEC36}%\n";
+    for (checksums, is_new) in [(Some(checksum), true), (None, false)] {
+        let mut files = vec![
+            file("main.tex", source),
+            file("main-figure1.pdf", SQUARE),
+            file("main-figure1.dpth", "\\pgfexternal@restore{0.0pt}%\n"),
+        ];
+        files.extend(checksums.map(|text| file("main-figure1.md5", text)));
+        let mut document = Document::new(files, config());
+        let output = document.converge();
+        assert_eq!(messages(&output), "");
+        assert!(!words(&output).contains("Node"), "{}", words(&output));
+        document.replace("main.tex", "{Node}", "{Other}");
+        let output = document.converge();
+        assert_eq!(messages(&output), "");
+        assert_eq!(words(&output).contains("Other"), is_new);
+        document.replace("main.tex", "{Other}", "{Node}");
+        let output = document.converge();
+        assert!(!words(&output).contains("Node"), "{}", words(&output));
+    }
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn output_of_programs_is_empty_if_they_are_missing() {
+    for package in ["", "\\usepackage{fontspec}", "\\usepackage{luacode}"] {
+        let document = |empty: &str, system: &str| {
+            let source = format!(
+                "\\documentclass{{article}}\n{package}\n\\usepackage{{svg}}\n\
+                 \\begin{{document}}\nA{empty}B\n\n{system}\n\\end{{document}}\n"
+            );
+            Document::text(&source).converge()
+        };
+        let output = document(
+            "\\input{|\"inkscape -V\"}",
+            "\\newread\\pipe\\openin\\pipe=|\"uname\"\\read\\pipe to\\system\\closein\\pipe\\system",
+        );
+        assert_eq!(messages(&output), "", "{package}");
+        assert_eq!(
+            hashes(&output),
+            hashes(&document("\\par ", "Linux ")),
+            "{package}"
+        );
+    }
+}
+
+/// Shows `bla` as a lexer of the project reads it.
+const OWN_LEXER: &str = "\\immediate\\openout3=c.txt \\immediate\\write3{bla}\\immediate\\closeout3\n\
+    \\immediate\\write18{pygmentize -f latex -S default > style.tex}\n\
+    \\makeatletter\\input{style}\\makeatother\n\
+    \\immediate\\write18{pygmentize -x -f latex -l lexer.py -o c.tex c.txt}\n\
+    \\InputIfFileExists{c.tex}{}{}\n";
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn code_can_have_its_own_lexer_and_another_encoding() {
+    let mut source = b"\\documentclass{article}\n\\usepackage[latin1]{inputenc}\n\
+        \\usepackage[T1]{fontenc}\n\\usepackage[outputdir=build]{minted}\n\\begin{document}\n\
+        \\begin{minted}{python}\n# caf\xe9\n\\end{minted}\n"
+        .to_vec();
+    source.extend(OWN_LEXER.bytes());
+    source.extend(b"\\end{document}\n");
+    let lexer = "from pygments.lexer import RegexLexer\nfrom pygments.token import Comment\n\
+        class CustomLexer(RegexLexer):\n    tokens = {'root': [(r'.+|\\n', Comment)]}\n";
+    let mut document = Document::new(
+        vec![
+            ("main.tex".to_owned(), source),
+            ("lexer.py".to_owned(), lexer.as_bytes().to_vec()),
+        ],
+        config(),
+    );
+    let output = document.converge();
+    assert_eq!(messages(&output), "");
+    let words = words(&output);
+    assert!(words.contains("#caf\u{e9}bla"), "{words}");
+
+    document.replace("lexer.py", "tokens = {", "tokens = 1 / 0, {");
+    let output = messages(&document.converge());
+    assert!(output.contains("division by zero"), "{output}");
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn an_endless_lexer_does_not_spoil_other_code() {
+    let source = format!(
+        "\\documentclass{{article}}\n\\usepackage{{minted}}\n\\begin{{document}}\n{OWN_LEXER}\
+         \\mint{{python}}|def|\\mint{{python}}|return|\\mint{{ruby}}|begin|\n\\end{{document}}\n"
+    );
+    let lexer = "class CustomLexer:\n    def __init__(self, **options):\n        while 1: pass\n";
+    let mut document = Document::new(
+        vec![
+            ("main.tex".to_owned(), source.as_bytes().to_vec()),
+            ("lexer.py".to_owned(), lexer.as_bytes().to_vec()),
+        ],
+        config(),
+    );
+    let output = messages(&document.converge());
+    assert_eq!(output.matches("Pygments:").count(), 1, "{output}");
+    assert!(output.contains("does not come to an end"), "{output}");
+}

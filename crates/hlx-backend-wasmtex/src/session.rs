@@ -1033,6 +1033,12 @@ impl Session {
         const LIBRARY: &str = "/python.zip";
         let arguments = ["python", "-S", "-B", LIBRARY].map(str::to_owned).to_vec();
         let mut state = self.host_state(arguments, None);
+        // Lexers in the project are programs, which get to see nothing else of it.
+        state.project = Arc::new(Mutex::new(Project::new(
+            Vfs::new(),
+            String::new(),
+            Arc::default(),
+        )));
         state.environment = [
             "PYTHONHOME=/".to_owned(),
             format!("PYTHONPATH={LIBRARY}"),
@@ -1047,26 +1053,26 @@ impl Session {
         state.set_input(input.as_bytes());
         state.open_root();
         let (mut store, instance) = self.runtime.instantiate(&pygments.python, state)?;
-        store.data_mut().watchdog.expect_no_progress();
         let result = self.finish_program(&mut store, cancel, move |store| {
             let start = instance.get_typed_func::<(), ()>(&mut *store, "_start")?;
             start.call(store, ())
         });
-        // Listings without a result would be tried again and again.
         let reason = match result {
             Ok(None) => return Ok(None),
             Ok(Some(_)) => store.data().last_words(),
             Err(error) => error.to_string(),
         };
-        let results = jobs.keys().map(|path| {
+        let mut results = BTreeMap::new();
+        for path in jobs.keys() {
             let result = store.data().output(&format!("{WORK}/{path}"));
-            let result = match result {
-                [] => hlx_shell::failure(&reason),
-                result => result.to_vec(),
-            };
-            ((*path).to_owned(), result)
-        });
-        Ok(Some(results.collect()))
+            if result.is_empty() {
+                // This one is to blame, and would fail again. The next pass asks for the others.
+                results.insert((*path).to_owned(), hlx_shell::failure(&reason));
+                break;
+            }
+            results.insert((*path).to_owned(), result.to_vec());
+        }
+        Ok(Some(results))
     }
 
     /// Whether the project itself has a file, whatever TeX or another program wrote in its place.

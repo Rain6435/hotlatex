@@ -496,3 +496,26 @@ EMSCRIPTEN_KEEPALIVE int hlx_changed_pages(const uint32_t *ranges, int count, ui
 }
 
 #endif
+
+#ifndef HLX_PERL
+/* Runs a command to its end and gives its output as a file. The host carries out what it knows, and
+   the output of any other command is empty, as with a program that is not installed. */
+FILE *popen(const char *command, const char *mode) {
+    static int count;
+    char path[32];
+    if (*mode != 'r')
+        return fopen("/tmp/hlx-pipe-in", "w");
+    size_t size = strlen(command) + sizeof path + 4;
+    char *line = malloc(size);
+    if (!line)
+        return NULL;
+    snprintf(path, sizeof path, "/tmp/hlx-pipe-%d", ++count);
+    snprintf(line, size, "%s > %s", command, path);
+    int status = system(line);
+    free(line);
+    FILE *output = status < 0 ? NULL : fopen(path, "r");
+    return output ? output : fopen("/dev/null", "r");
+}
+
+int pclose(FILE *file) { return fclose(file); }
+#endif

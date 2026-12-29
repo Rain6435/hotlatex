@@ -74,6 +74,29 @@ fn moves_and_removes_files() {
 }
 
 #[test]
+fn understands_redirections_and_folders() {
+    let mut folder = Folder::with("a/b", "1");
+    assert_eq!(folder.run("cp a/b c 2>/dev/null"), Some(0));
+    assert_eq!(folder.run("cp a/b d/ >/dev/null 2>&1"), Some(0));
+    assert_eq!((folder.text("c"), folder.text("d/b")), ("1", "1"));
+    assert_eq!(folder.run("uname 1> e 2>f"), Some(0));
+    assert_eq!(
+        (folder.text("e"), folder.text("f")),
+        ("Linux\n", "(missing)")
+    );
+    assert_eq!(folder.run("kpsewhich a/b > e; rm c"), Some(0));
+    assert_eq!((folder.text("e"), folder.text("c")), ("a/b\n", "(missing)"));
+}
+
+#[test]
+fn escapes_without_an_end_take_linear_time() {
+    let mut folder = Folder::with("in", &"(".repeat(2_000_000));
+    let command = "pygmentize -l c -f latex -P 'escapeinside=()' -o out in";
+    assert_eq!(folder.run(command), Some(0));
+    assert!(folder.text("out").contains("((("));
+}
+
+#[test]
 fn refuses_everything_else() {
     let mut folder = Folder::with("a", "1");
     for command in [
@@ -116,8 +139,7 @@ fn shows_code_without_colours_until_pygments_has_run() {
     let (result, job) = input.as_object().unwrap().iter().next().unwrap();
     assert!(result.starts_with(RESULTS));
     assert_eq!(job["files"]["main.pyg"], "x = {'a_b'} # Ã©\\\n\n");
-    let arguments =
-        "-l python -f latex -P commandprefix=PYG -F tokenmerge -P stripnl=False main.pyg";
+    let arguments = "-l python -f latex -P commandprefix=PYG -F tokenmerge -P stripnl=False -o out.pyg main.pyg";
     let arguments: Vec<&str> = arguments.split(' ').collect();
     assert_eq!(job["arguments"], serde_json::json!(arguments));
 

@@ -96,15 +96,20 @@ fn listing_of(code: &str, options: &Options) -> String {
 
 fn escape_line(line: &str, options: &Options, text: &mut String) {
     let mut rest = line;
+    let mut can_escape = true;
     while let Some(c) = rest.chars().next() {
         rest = &rest[c.len_utf8()..];
         if let Some((open, close)) = options.escape
             && c == open
-            && let Some((code, behind)) = rest.split_once(close)
+            && can_escape
         {
-            text.push_str(code);
-            rest = behind;
-            continue;
+            if let Some((code, behind)) = rest.split_once(close) {
+                text.push_str(code);
+                rest = behind;
+                continue;
+            }
+            // There is none for later ones either.
+            can_escape = false;
         }
         let special = SPECIAL.iter().find(|(character, _)| *character == c);
         match special {

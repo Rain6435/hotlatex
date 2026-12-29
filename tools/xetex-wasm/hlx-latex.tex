@@ -2,10 +2,48 @@
 % other programs.
 \catcode`\@=11
 % TikZ lets another run of LaTeX make each picture. There can be none, and the picture looks the same
-% where it is.
+% where it is. A finished one that came with the project is used as long as it fits the source.
 \AddToHook{begindocument}{%
   \ifcsname tikzexternal@externalizefig@systemcall\endcsname
-    \def\tikzexternal@externalizefig@systemcall{\tikzexternal@normalpicture@nographics}%
+    \let\tikzexternal@externalizefig@systemcall\hlx@externalized
   \fi
 }
+\def\hlx@externalized{%
+  \gdef\pgf@filename{}%
+  \xdef\pgf@tempa{\noexpand\pgf@findfile\pgfsys@imagesuffixlist:+{\tikzexternal@curfilename}}%
+  \pgf@tempa
+  \ifx\pgf@filename\pgfutil@empty
+    \expandafter\tikzexternal@normalpicture@nographics
+  \else
+    \expandafter\tikzexternal@TEXDIALECT@collectpicture\expandafter\hlx@finishedpicture
+  \fi
+}
+\long\def\hlx@finishedpicture#1{%
+  \openin\r@pgf@reada=\tikzexternal@curfilename\tikzexternal@check@uptodate@ext\relax
+  \ifeof\r@pgf@reada
+    \closein\r@pgf@reada
+  \else
+    \closein\r@pgf@reada
+    \hlx@comparepicture{#1}%
+  \fi
+  \tikzexternal@checkforceremake
+  \iftikzexternal@file@isuptodate
+    \def\hlx@next{\tikzexternal@forcegraphics@@@}%
+  \else
+    \def\hlx@next{\hlx@typesetpicture{#1}}%
+  \fi
+  \hlx@next
+}
+% If the source has changed, TikZ would also write its new checksum, and take the old picture next time.
+\let\hlx@openout\openout
+\long\def\hlx@comparepicture#1{%
+  \def\openout##1\relax{\relax}%
+  \tikzexternal@check@uptodate@mode{#1}%
+  \let\openout\hlx@openout
+}
+\long\def\hlx@typesetpicture#1{%
+  \tikzexternal@normalpicture@nographics#1\tikzexternal@TEXDIALECT@endpicture
+}
+% There is no other folder for output.
+\AddToHook{package/minted/after}{\let\minted@outputdir\@empty}
 \catcode`\@=12

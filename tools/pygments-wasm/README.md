@@ -30,7 +30,8 @@ OUT=$site ./build.sh           # python.wasm, python.zip, licenses/python.txt, l
 - [`hlx-shell`](../../crates/hlx-shell/src/lib.rs) reads the commands of the document. Until Pygments has run,
   it returns the code without colours.
 
-Python sees only the code that it is given and its own archive.
+Python sees the code that it is given, the lexers of the project that the document names, and its own archive. No other file of
+the project is in reach. A lexer that does not come to an end is stopped after 20 million steps, about 10 s.
 
 ## Limits
 

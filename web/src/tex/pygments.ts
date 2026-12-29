@@ -99,16 +99,17 @@ export class Pygments {
       crash = String(reason);
     }
     const said = engine.terminal.trimEnd().split('\n').pop()!;
-    for (const name of jobs.keys()) {
+    // The order in which Pygments gets them.
+    for (const name of [...jobs.keys()].sort()) {
       const path = `${WORK}/${name}`;
       const result = engine.output(path);
-      // Listings without a result would be tried again and again.
-      const isMissing = result.length === 0;
-      this.#work.set(
-        path,
-        isMissing ? this.#helper.pygments_failure(crash || said) : result.slice(),
-      );
       this.#results.add(path);
+      if (result.length === 0) {
+        // This one is to blame, and would fail again. The next pass asks for the others.
+        this.#work.set(path, this.#helper.pygments_failure(crash || said));
+        break;
+      }
+      this.#work.set(path, result.slice());
     }
   }
 }

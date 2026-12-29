@@ -258,6 +258,11 @@ export class EngineHost {
     }
     this.files = state;
     this.files = this.saveFiles();
+    for (const result of this.requests.keys()) {
+      if (!state.reads.has(`${WORK}/${result}`)) {
+        this.requests.delete(result);
+      }
+    }
   }
 
   output(path: string): Uint8Array {

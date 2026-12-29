@@ -13,7 +13,7 @@ const FLAGS: &str = "gxvs";
 /// What a call asks for.
 #[derive(Debug, Default)]
 struct Call {
-    /// Its arguments without the output file.
+    /// All of them. The name of the output file decides about its encoding and format, too.
     arguments: Vec<String>,
     /// Pairs of an option and its value.
     options: Vec<(char, String)>,
@@ -51,7 +51,6 @@ impl Call {
             };
             if letter == 'o' {
                 call.output = Some(value.to_owned());
-                continue;
             }
             call.arguments
                 .extend([format!("-{letter}"), value.to_owned()]);
@@ -150,7 +149,11 @@ pub(crate) fn run<F: Files>(words: &[String], files: &mut F) -> Result<Option<Ou
         Some(contents) => finished(&contents),
         None => {
             files.request(&result, &job)?;
-            let is_latex = matches!(call.last('f'), Some("latex" | "tex"));
+            let is_latex = match (call.last('f'), &call.output) {
+                (Some(format), _) => matches!(format, "latex" | "tex"),
+                (None, Some(name)) => name.ends_with(".tex"),
+                (None, None) => false,
+            };
             let output = match (code, call.last('S')) {
                 _ if !is_latex => Vec::new(),
                 (_, Some(_)) => plain::style(&call.plain_options().prefix).into_bytes(),

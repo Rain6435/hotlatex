@@ -64,7 +64,7 @@ pub fn run<F: Files>(command: &str, files: &mut F) -> Result<Option<i32>, F::Err
         };
         status = result.status;
         // Other output would show on the terminal.
-        if let Some(target) = target {
+        if let Some(target) = target.filter(|target| target != "/dev/null") {
             files.write(&target, &result.output)?;
         }
     }
@@ -165,12 +165,28 @@ fn run_simple<F: Files>(words: &[String], files: &mut F) -> Result<Option<Outcom
             let Some(contents) = files.read(from)? else {
                 return Ok(Some(Outcome::new(1)));
             };
+            let to = if to.ends_with('/') {
+                &format!("{to}{}", from.rsplit('/').next().unwrap_or_default())
+            } else {
+                to
+            };
             files.write(to, &contents)?;
             if program == "mv" {
                 files.remove(from)?;
             }
             Outcome::new(0)
         }
+        "kpsewhich" => match arguments {
+            [name] if name == "-var-value=max_print_line" => Outcome {
+                status: 0,
+                output: b"79\n".to_vec(),
+            },
+            [name] if !name.starts_with('-') && files.read(name)?.is_some() => Outcome {
+                status: 0,
+                output: format!("{name}\n").into_bytes(),
+            },
+            _ => Outcome::new(1),
+        },
         "uname" => Outcome {
             status: 0,
             output: b"Linux\n".to_vec(),

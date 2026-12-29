@@ -36,10 +36,7 @@ pub(crate) fn parse(line: &str) -> Option<Vec<Simple>> {
                 continue;
             }
             Some('>') => {
-                chars.next();
-                while chars.next_if(|c| c.is_ascii_whitespace()).is_some() {}
-                target = Some(text(&mut chars)?).filter(|name| !name.is_empty());
-                target.as_ref()?;
+                target = Some(redirection(&mut chars)?);
                 continue;
             }
             Some(';') | None => chars.next(),
@@ -49,7 +46,15 @@ pub(crate) fn parse(line: &str) -> Option<Vec<Simple>> {
                 Some('&')
             }
             Some(_) => {
-                words.push(Word::Text(text(&mut chars)?));
+                let word = text(&mut chars)?;
+                match (word.as_str(), chars.peek()) {
+                    ("1", Some('>')) => target = Some(redirection(&mut chars)?),
+                    // Nobody sees the messages of errors.
+                    ("2", Some('>')) => {
+                        redirection(&mut chars)?;
+                    }
+                    _ => words.push(Word::Text(word)),
+                }
                 continue;
             }
         };
@@ -67,6 +72,17 @@ pub(crate) fn parse(line: &str) -> Option<Vec<Simple>> {
         }
         needs_success = separator == Some('&');
     }
+}
+
+/// Reads `> FILE` or `>&1`, and returns the file.
+fn redirection(chars: &mut Peekable<Chars<'_>>) -> Option<String> {
+    chars.next();
+    if chars.next_if_eq(&'&').is_some() {
+        chars.next_if_eq(&'1')?;
+        return Some(String::from("/dev/null"));
+    }
+    while chars.next_if(|c| c.is_ascii_whitespace()).is_some() {}
+    Some(text(chars)?).filter(|name| !name.is_empty())
 }
 
 /// Reads a word up to a space or an operator, and removes its quotes.

@@ -42,6 +42,16 @@ describe('Pygments', () => {
     expect(warnings).toEqual([expect.stringContaining('without Pygments')]);
   });
 
+  it('blames the first missing result, and asks again for the others', () => {
+    const { pygments, work } = open(IDLE);
+    const requests = new Map([...REQUESTS, ['.hlx-pygments/0', '{}']]);
+    const reads = pass(RESULT, '.hlx-pygments/0');
+    expect(pygments.update(reads, requests)).toHaveLength(1);
+    expect(work.has(`${WORK}/.hlx-pygments/0`)).toBe(true);
+    expect(work.has(`${WORK}/${RESULT}`)).toBe(false);
+    expect(pygments.update(reads, requests)).toHaveLength(2);
+  });
+
   it('does not repeat a run that gave nothing, and drops old results', () => {
     const { pygments, work } = open(IDLE);
     expect(pygments.update(pass(RESULT), REQUESTS)).toEqual(['problem 1']);

@@ -1,6 +1,8 @@
 //! Functions of WASI for programs that open files by folder, as Python does. The engines have simpler
 //! ones instead.
 
+use std::time::Instant;
+
 use wasmtime::{Caller, Linker};
 
 use crate::host::{self, HostState, WASI};
@@ -107,7 +109,12 @@ fn path_open(
         return Ok(EBADF);
     };
     let writes = flags & (CREATE | TRUNCATE) != 0;
-    let fd = caller.data_mut().open(&path, writes, mode & APPEND != 0)?;
+    let state = caller.data_mut();
+    if writes {
+        // The result of the next job.
+        state.watchdog.progress(Instant::now());
+    }
+    let fd = state.open(&path, writes, mode & APPEND != 0)?;
     if fd < 0 {
         return Ok(-fd);
     }

@@ -24,8 +24,14 @@ and in the web page. Both ended with an error until now.
 - A result belongs to the options and the code, and is a file of the project that the pass has looked for. The usual rules for
   changed files then decide what has to be typeset again.
 - Files that commands write are not kept for the next pass, which gives the commands again.
+- A command whose output TeX reads (`\input{|...}`, `\openin`, `io.popen`) goes the same way. `popen` of the engines writes the
+  output to a file first. The output of an unknown command is empty, as in TeX Live. `svg` and `hardwrap` rely on that.
 - Pictures that TikZ would let another run of LaTeX make are typeset in place. They look the same, edits to them show at once,
-  and `\ref` works in them.
+  and `\ref` works in them. Only pictures that are placed relative to the page (`remember picture, overlay`) can differ.
+- A finished picture that comes with the project is used if its `.md5` file fits the source. The data that it was made of may
+  be missing. Without an `.md5` file, nothing tells whether the source has changed, and the picture is used, too.
+- A lexer in the project (`pygmentize -x`) is a program. It runs in the sandbox, sees no other file of the project, and is
+  stopped after a fixed number of steps, which is the same on all hosts.
 
 ## Requirements
 
@@ -37,8 +43,7 @@ and in the web page. Both ended with an error until now.
 
 ## Out of scope
 
-`minted` 3 with its own program `latexminted`, other programs such as Inkscape and gnuplot, and commands whose output TeX
-reads directly (`\input{|...}`).
+`minted` 3 with its own program `latexminted`, and other programs such as Inkscape and gnuplot.
 
 ## Acceptance
 
