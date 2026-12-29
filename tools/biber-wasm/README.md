@@ -47,7 +47,10 @@ dates. All files are the same, byte for byte.
 
 ## Limits
 
-- Bibliographies on a server (`\addbibresource[location=remote]`) cannot be read.
+- Databases on a server (`\addbibresource[location=remote]`) cannot be read, and patterns
+  (`\addbibresource[glob]{*.bib}`) find no files.
+- The web app waits while Biber works, and gives up after two minutes. The command line does so after
+  five. Thousands of entries take about as long as with TeX Live.
 - Biber's own options and files other than `.bib` data need the command line of Biber.
   A `biber.conf` in the project works.
 

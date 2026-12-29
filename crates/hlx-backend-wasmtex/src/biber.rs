@@ -20,6 +20,11 @@ pub(crate) struct Loaded {
 
 /// Called by Biber when it has loaded its modules.
 pub(crate) fn keep(caller: &mut Caller<'_, HostState>) -> Result<()> {
+    // What the project has may not get into the runs of other projects.
+    let mut reads = caller.data().files.reads.values();
+    if reads.any(|record| record.contents.is_some()) {
+        return Ok(());
+    }
     let stack = caller
         .get_export("hlx_stack")
         .and_then(wasmtime::Extern::into_func)
@@ -62,6 +67,13 @@ pub(crate) fn resume(
 pub(crate) fn warnings(terminal: &str, has_output: bool) -> Vec<String> {
     let mut messages: Vec<String> = Vec::new();
     for line in terminal.lines() {
+        if let Some(glob) = line.strip_prefix("INFO - Globbed data source '")
+            && let Some(pattern) = glob.strip_suffix("' to ''")
+        {
+            messages.push(format!(
+                "Biber: cannot look for the databases `{pattern}'; name each one"
+            ));
+        }
         let message = line
             .strip_prefix("ERROR - ")
             .or(line.strip_prefix("WARN - "));
@@ -122,6 +134,15 @@ mod tests {
         assert_eq!(
             warnings("", false),
             ["Biber made no bibliography: it gave no reason"]
+        );
+    }
+
+    #[test]
+    fn patterns_are_reported() {
+        let terminal = "INFO - Globbed data source '*.bib' to ''\n";
+        assert_eq!(
+            warnings(terminal, false),
+            ["Biber: cannot look for the databases `*.bib'; name each one"]
         );
     }
 

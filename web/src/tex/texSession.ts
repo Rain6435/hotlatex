@@ -389,10 +389,11 @@ export class TexSession {
         this.#work.set(path, bytes.slice());
       }
     }
-    this.#runBibtex();
+    const biberWarnings = this.#biber.update(engine.files);
+    this.#runBibtex(engine.files.outputs.has(this.#outputPath('bcf')));
     let log = this.#log();
     const warnings = this.#indexes.sort(this.#jobName, log, engine.files);
-    warnings.push(...this.#biber.update(engine.files));
+    warnings.push(...biberWarnings);
     for (const warning of warnings) {
       log += `\nLaTeX Warning: ${warning}.\n\n`;
     }
@@ -416,7 +417,7 @@ export class TexSession {
     return 'done';
   }
 
-  #runBibtex(): void {
+  #runBibtex(hasBiber: boolean): void {
     const decoder = new TextDecoder('latin1');
     const read = (path: string): string => decoder.decode(this.#work.get(path));
     const commands: string[] = [];
@@ -432,6 +433,10 @@ export class TexSession {
     };
     visit(this.#outputPath('aux'));
     if (!commands.some((line) => line.startsWith('\\bibdata'))) {
+      if (this.#bibliographyInput && !hasBiber) {
+        this.#work.setOutput(this.#outputPath('bbl'), null);
+      }
+      this.#bibliographyInput = '';
       return;
     }
     const input = commands.join('\n');
@@ -452,13 +457,9 @@ export class TexSession {
       return;
     }
     const log = new TextDecoder().decode(engine.output(this.#outputPath('blg')));
-    if (this.#hasBibliography && lacksSources(log)) {
-      return;
-    }
     const bibliography = engine.output(this.#outputPath('bbl'));
-    if (bibliography.length > 0) {
-      this.#work.set(this.#outputPath('bbl'), bibliography.slice());
-    }
+    const isUsable = bibliography.length > 0 && !(this.#hasBibliography && lacksSources(log));
+    this.#work.setOutput(this.#outputPath('bbl'), isUsable ? bibliography.slice() : null);
   }
 
   // --- Checkpoints --------------------------------------------------------------------------------

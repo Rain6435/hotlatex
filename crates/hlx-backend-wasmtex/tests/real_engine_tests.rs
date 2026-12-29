@@ -480,6 +480,87 @@ fn biber_follows_citations_and_databases() {
 
 #[test]
 #[ignore = "needs HLX_TEX_DIR"]
+fn biber_leaves_out_a_broken_entry_only() {
+    let mut document = Document::text(&WITH_BIBER.replace("{one}", "{one,two}"));
+    let database = book("one", "Konrad Zuse") + &book("two", "Too, Many, Commas, In, It");
+    document.mount("refs.bib", &database);
+    let output = document.converge();
+    assert!(
+        messages(&output).contains("Biber: "),
+        "{}",
+        messages(&output)
+    );
+    let text = words(&output);
+    assert!(text.contains("KonradZuse"), "{text}");
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn a_document_can_change_between_biber_and_bibtex() {
+    let mut document = Document::text(WITH_BIBER);
+    document.mount("refs.bib", &book("one", "Konrad Zuse"));
+    document.mount(
+        "main.bbl",
+        "\\begin{thebibliography}{1}\n\\bibitem{one} Supplied.\n\\end{thebibliography}\n",
+    );
+    let first = hashes(&document.assert_like_new("with Biber"));
+
+    let to_bibtex = [
+        (
+            "\\usepackage{biblatex}\n\\addbibresource{refs.bib}",
+            "\\bibliographystyle{plain}",
+        ),
+        ("\\printbibliography", "\\bibliography{refs}"),
+    ];
+    for _ in 0..2 {
+        for (biber, bibtex) in to_bibtex {
+            document.replace("main.tex", biber, bibtex);
+        }
+        let text = words(&document.assert_like_new("with BibTeX"));
+        assert!(text.contains("KonradZuse"), "{text}");
+        document.replace("main.tex", "\\bibliography{refs}", "\\bibliography{none}");
+        let text = words(&document.assert_like_new("without a database"));
+        assert!(text.contains("Supplied"), "{text}");
+        document.replace("main.tex", "\\bibliography{none}", "\\bibliography{refs}");
+        for (biber, bibtex) in to_bibtex {
+            document.replace("main.tex", bibtex, biber);
+        }
+        assert_eq!(hashes(&document.converge()), first);
+    }
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn cancelling_biber_loses_nothing() {
+    let database: String = (0..300)
+        .map(|n| book(&format!("k{n}"), "Konrad Zuse"))
+        .collect();
+    let source = WITH_BIBER.replace("\\printb", "\\nocite{*}\\printb");
+    let mut document = Document::text(&source);
+    document.mount("refs.bib", &database);
+    // TeX needs much less than a second for its first pass, and Biber more than one.
+    for delay in [800, 1200, 1600] {
+        let cancel = CancelToken::new();
+        let remote = cancel.clone();
+        let timer = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(delay));
+            remote.cancel();
+            Instant::now()
+        });
+        let vfs = document.vfs.clone();
+        let result = document.backend.converge_background(&vfs, &cancel);
+        let waited = Instant::now().saturating_duration_since(timer.join().unwrap());
+        println!(
+            "cancelled after {delay} ms: {}, returned after {waited:?}",
+            result.is_err()
+        );
+        assert!(waited < Duration::from_millis(900));
+    }
+    document.assert_like_new("cancelled bibliography");
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
 fn a_supplied_bibliography_replaces_biber() {
     let database = book("one", "Konrad Zuse");
     let files = |list: &[(&str, &[u8])]| -> Files {

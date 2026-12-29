@@ -29,6 +29,7 @@ packages() {
 }
 list=$(packages "$HERE/build-engine.sh" "$WORK")
 engines="xetex.wasm, bibtex.wasm, makeindex.wasm"
+biber=
 if [ -e "$SITE/pdftex.wasm" ]; then
     engines+=", pdftex.wasm"
     # Both engines may come from the same packages.
@@ -38,7 +39,9 @@ fi
 if [ -e "$SITE/biber.wasm" ]; then
     engines+=", biber.wasm"
     list+=$'\n'$(packages "$HERE/../biber-wasm/build-engine.sh" "$BIBER_WORK")
-    cp /usr/share/common-licenses/Artistic "$SITE/source/Artistic.txt"
+    biber="
+biber.wasm is Perl with C code of its modules, under the GNU GPL or the Artistic
+License; see Artistic.txt and the file debian/copyright of each package."
 fi
 
 while read -r package version; do
@@ -59,6 +62,7 @@ while read -r package version; do
 done <<<"$list"
 
 cp /usr/share/common-licenses/GPL-2 "$SITE/source/GPL-2.txt"
+cp /usr/share/common-licenses/Artistic "$SITE/source/Artistic.txt"
 cp "$WORK/src/texlive-bin/texk/makeindexk/COPYING" "$SITE/source/MakeIndex-licence.txt"
 
 # The scripts and code of hotlatex that turn them into the engines.
@@ -74,9 +78,7 @@ These are XeTeX, BibTeX, MakeIndex, pdfTeX and Biber, compiled to WebAssembly wi
 $EMSCRIPTEN. They come from the Ubuntu source packages in this folder, with
 the changes that hotlatex-tex-wasm.tar.gz makes to them. XeTeX and pdfTeX are
 under the GNU General Public License, version 2 or later, or contain code that
-is; see GPL-2.txt. MakeIndex has a licence of its own; see MakeIndex-licence.txt.
-biber.wasm is Perl with C code of its modules, under the GNU GPL or the Artistic
-License; see Artistic.txt and the file debian/copyright of each package.
+is; see GPL-2.txt. MakeIndex has a licence of its own; see MakeIndex-licence.txt.$biber
 
 To build them, unpack hotlatex-tex-wasm.tar.gz, put the source packages in
 /tmp/xetex-wasm/src, /tmp/pdftex-wasm/src and /tmp/biber-wasm/src, and follow the

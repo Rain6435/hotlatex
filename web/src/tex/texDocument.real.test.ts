@@ -241,6 +241,31 @@ describe.skipIf(site === '')('TexDocument', { timeout: 120_000 }, () => {
     expect(withoutDates(second.receiver.pages)).toEqual(withoutDates(fresh.receiver.pages));
   });
 
+  it('goes from Biber to BibTeX and back', async () => {
+    const text = '@book{key, author={Knuth, Donald}, title={Title}, year=2020, isbn={9783161484100}}';
+    const bbl = '\\begin{thebibliography}{1}\\bibitem{key} Own.\\end{thebibliography}';
+    const files = [
+      { path: 'refs.bib', bytes: new TextEncoder().encode(text) },
+      { path: 'main.bbl', bytes: new TextEncoder().encode(bbl) },
+    ];
+    const setups = {
+      biber: ['\\usepackage{biblatex}\\addbibresource{refs.bib}', '\\printbibliography'],
+      bibtex: ['\\bibliographystyle{plain}', '\\bibliography{refs}'],
+      none: ['\\bibliographystyle{plain}', '\\bibliography{none}'],
+    };
+    const sourceOf = ([setup, list]: string[]) => latex(setup!, `One\\cite{key}.\n${list}`);
+    let source = sourceOf(setups.biber);
+    const { document, receiver } = await typeset(source, files);
+    for (const setup of [setups.bibtex, setups.none, setups.biber, setups.none]) {
+      const replacement = sourceOf(setup);
+      await document.edit([{ startByte: 0, endByte: source.length, replacement }], 0);
+      await finish(document);
+      source = replacement;
+      const fresh = await typeset(source, files);
+      expect(withoutDates(receiver.pages)).toEqual(withoutDates(fresh.receiver.pages));
+    }
+  });
+
   it('leaves documents for dvips to XeTeX until their setup changes', async () => {
     const source = latex('\\usepackage{epsfig}\n\\input{epsf}', 'Word\n\n\\epsffile{figure.eps}');
     const { document, receiver } = await typeset(source, [ASSET]);

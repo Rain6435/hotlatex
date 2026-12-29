@@ -15,6 +15,7 @@
 
 #define IMPORT(module, name) __attribute__((import_module(module), import_name(#name))) extern
 
+IMPORT("hlx", tick) void host_tick(void);
 IMPORT("hlx", safe_point) void host_safe_point(int events);
 IMPORT("wasi_snapshot_preview1", args_sizes_get) int host_args_sizes(size_t *count, size_t *size);
 IMPORT("wasi_snapshot_preview1", args_get) int host_args(char **list, char *buffer);
@@ -80,6 +81,17 @@ static void add_modules(pTHX) {
 
 static PerlInterpreter *my_perl;
 
+/* The loop in which Perl runs a program. The host gets a chance to end it now and then. */
+static int run_operations(pTHX) {
+    static unsigned count;
+    OP *op = PL_op;
+    while ((PL_op = op = op->op_ppaddr(aTHX)))
+        if ((++count & 0xfffff) == 0)
+            host_tick();
+    TAINT_NOT;
+    return 0;
+}
+
 /* Replaces @ARGV with the arguments of this run, which the host may have changed. */
 static void take_arguments(void) {
     size_t count = 0, size = 0;
@@ -123,6 +135,7 @@ int main(void) {
         return 2;
     perl_construct(my_perl);
     PL_perl_destruct_level = 0;
+    PL_runops = run_operations;
     PL_exit_flags |= PERL_EXIT_DESTRUCT_END;
     if (perl_parse(my_perl, add_modules, count, arguments, NULL) != 0)
         return perl_destruct(my_perl);

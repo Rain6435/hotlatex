@@ -54,7 +54,8 @@ BEGIN {
 
 # What Biber loads for a bibliography, now rather than when it is needed: the host keeps a copy of
 # the memory with all of it. The parts for each input and output format are missing, since they look
-# at the document's data model as soon as they are loaded.
+# at the document's data model as soon as they are loaded, and so is `Business::ISBN`, which looks for
+# a file in the project.
 use Biber;
 use Biber::Annotation;
 use Biber::Date::Format;
@@ -64,7 +65,6 @@ use Biber::Internals;
 use Biber::LaTeX::Recode;
 use Biber::Output::base;
 use Biber::UCollate;
-use Business::ISBN;
 use Business::ISMN;
 use Business::ISSN;
 use File::Slurper;

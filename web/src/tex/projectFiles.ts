@@ -15,6 +15,8 @@ const CONVERTED = '-eps-converted-to.pdf';
  */
 export class ProjectFiles extends Map<string, Uint8Array> {
   readonly #convert: (source: Uint8Array) => ConvertedFigure;
+  /** Files that the project came with. */
+  readonly #supplied: ReadonlyMap<string, Uint8Array>;
 
   /** `convert` should remember its results, as files are compared by their identity. */
   constructor(
@@ -24,6 +26,19 @@ export class ProjectFiles extends Map<string, Uint8Array> {
     super();
     this.#convert = convert;
     for (const [path, bytes] of files) {
+      this.set(path, bytes);
+    }
+    this.#supplied = new Map(this);
+  }
+
+  /** Puts a file that a program wrote in place of the project's own, which `null` brings back. */
+  setOutput(path: string, output: Uint8Array | null): void {
+    const bytes = output ?? this.#supplied.get(path);
+    const previous = super.get(path);
+    if (!bytes) {
+      this.delete(path);
+    } else if (!previous || !sameBytes(previous, bytes)) {
+      // An unchanged file keeps its identity, by which a pass is compared with the files it read.
       this.set(path, bytes);
     }
   }

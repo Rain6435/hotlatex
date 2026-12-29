@@ -209,7 +209,7 @@ impl Watchdog {
 
     /// Leaves only the limit for the whole run, for programs that do not report any progress.
     pub(crate) fn expect_no_progress(&mut self) {
-        self.stall = self.pass;
+        self.stall = Duration::MAX;
     }
 
     pub(crate) fn progress(&mut self, now: Instant) {

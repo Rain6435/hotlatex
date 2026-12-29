@@ -13,6 +13,7 @@
 #include <emscripten/stack.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -87,8 +88,13 @@ int __syscall_getcwd(char *buf, size_t size) {
 int __syscall_ioctl(int fd, int op, ...) { return -ENOTTY; }
 int __syscall_fcntl64(int fd, int cmd, ...) {
 #ifdef HLX_PERL
-    if (cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC)
-        return __syscall_dup(fd);
+    if (cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC) {
+        va_list arguments;
+        va_start(arguments, cmd);
+        int from = va_arg(arguments, int);
+        va_end(arguments);
+        return real_fd(fd) < 0 ? -EBADF : new_fd(real_fd(fd), from);
+    }
     if (cmd == F_GETFL)
         return real_fd(fd) < 0 ? -EBADF : O_RDWR;
 #endif

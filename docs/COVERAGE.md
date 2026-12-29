@@ -106,7 +106,7 @@ pdfTeX ([T29](tasks/T29-pdftex-in-the-web-page.md)), passes on the same 130. The
 | `glossaries` with the option `xindy`, or with `bib2gls` | the lists are missing, unless the project contains the finished files |
 | `splitidx` without its option `split`, `imakeidx` with `splitindex` | the same |
 | `imakeidx` with the option `xindy` | the index is sorted by MakeIndex instead |
-| `\addbibresource[location=remote]` | the bibliography is missing |
+| `\addbibresource[location=remote]`, `\addbibresource[glob]{*.bib}` | the bibliography is missing |
 
 The documents above were not run again since these warnings were added.
 

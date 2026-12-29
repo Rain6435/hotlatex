@@ -24,6 +24,21 @@ describe('Biber', () => {
     expect(biber.update(pass('main.bcf'))).toEqual(['Biber: Error: no connection']);
   });
 
+  it('is tried again after a failed download', () => {
+    let attempts = 0;
+    const { biber } = open([], () => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new Error('no connection');
+      }
+      return null;
+    });
+    biber.update(pass('main.bcf'));
+    expect(biber.update(pass('main.bcf'))[0]).toContain('without Biber');
+    biber.update(pass('main.bcf'));
+    expect(attempts).toBe(2);
+  });
+
   it('may be missing if the project has the finished bibliography', () => {
     expect(open([], () => null).biber.update(pass('main.bcf'))).toEqual([
       "`main.bbl' cannot be made, because the TeX files are without Biber",
@@ -54,6 +69,12 @@ describe('biberWarnings', () => {
       'Biber made no bibliography: Out of memory!',
     ]);
     expect(biberWarnings('', false)).toEqual(['Biber made no bibliography: it gave no reason']);
+  });
+
+  it('says that patterns do not work', () => {
+    expect(biberWarnings("INFO - Globbed data source '*.bib' to ''\n", false)).toEqual([
+      "Biber: cannot look for the databases `*.bib'; name each one",
+    ]);
   });
 
   it('cuts long lists', () => {
