@@ -6,7 +6,7 @@ export interface WasmEngineConfig {
   tileCacheBudgetMiB?: number;
 }
 
-/** `builtin` is this project's own fast typesetter, `xetex` a complete LaTeX. */
+/** `builtin` is this project's own fast typesetter, `xetex` a complete LaTeX with pdfTeX or XeTeX. */
 export type TypesettingEngine = 'builtin' | 'xetex';
 
 export interface WasmPageSize {
@@ -247,7 +247,7 @@ export type WorkerSuccessPayload =
   | { type: 'backwardSync'; ok: true; data: WasmSourceHit | null }
   | { type: 'exportPdf'; ok: true; data: ExportPdfResponseData };
 
-/** Sent without a request while XeTeX is being downloaded. */
+/** Sent without a request while TeX is being downloaded. */
 export interface DownloadProgress {
   id: 0;
   type: 'downloadProgress';

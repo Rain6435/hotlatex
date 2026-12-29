@@ -5,7 +5,7 @@ What works, measured, and what is known to fail. Update this file with every cha
 **There is no full scoreboard yet.** This is a first sample from 2026-12-27, compared with TeX Live 2023.
 A document passes if the page count is equal and 95% of its longer words are within a point of
 their place. Graphics, fonts and links are not compared. See [`tools/coverage`](../tools/coverage).
-"Web page" is XeTeX in the browser, in a build from before PR 61. "Command line" is the same engine with
+"Web page" in the first table is XeTeX in the browser, in a build from before PR 61. "Command line" is the same engine with
 `hlx compile --backend wasmtex`, measured on 2026-12-28 with the changes since. It writes no PDF for a
 document with an error, which counts as a failure.
 
@@ -52,7 +52,8 @@ the date of the references.
 Among 200 other arXiv papers, picked by chance, 141 compile with this TeX Live. Here pictures count too:
 88 passed with pdfTeX and 76 with XeTeX. With PostScript figures ([T27](tasks/T27-postscript-figures.md)),
 118 pass. With more of TeX Live, plain TeX and AMS-TeX ([T28](tasks/T28-more-tex-files.md)), 130 pass, no paper
-ends with an error any more, and all that passed before still do. The other 11:
+ends with an error any more, and all that passed before still do. The web page, measured in Chromium with
+pdfTeX ([T29](tasks/T29-pdftex-in-the-web-page.md)), passes on the same 130. The other 11:
 
 | Papers | Reason |
 | --- | --- |
@@ -119,7 +120,7 @@ The documents above were not run again since these warnings were added.
 - **LuaLaTeX only:** `luacode` and Arabic with `babel`. Arabic with `polyglossia` works.
 - **Not XeTeX:** pdfTeX primitives and letterspacing with `microtype`, which work with pdfTeX, and `\directlua`.
 - **Missing tools:** Biber, `minted`, TikZ externalization.
-- **Not LaTeX:** plain TeX and AMS-TeX documents work on the command line with pdfTeX, but not in the web page.
+- **Not LaTeX:** plain TeX and AMS-TeX documents need pdfTeX and its plain format.
 
 `svjour3` is not part of TeX Live, and the Devanagari font of the test comes from the system.
 

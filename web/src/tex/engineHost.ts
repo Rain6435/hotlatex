@@ -91,10 +91,11 @@ export class EngineHost {
     tree: TexTree,
     work: WorkFiles,
     hooks: EngineHooks = {},
+    variables: string[] = [],
   ) {
     this.#tree = tree;
     this.work = work;
-    const environment = ['TEXMFCNF=/texmf/web2c'];
+    const environment = ['TEXMFCNF=/texmf/web2c', ...variables];
     const imports: Record<string, Record<string, unknown>> = {
       hlx: {
         open: (path: number, write: number, append: number) =>
@@ -109,7 +110,7 @@ export class EngineHost {
           return this.files.outputs.delete(name) || this.work.delete(name) ? 0 : -ENOENT;
         },
         watched: (fd: number) =>
-          /^\/work\/.*\.(tex|ltx)$/.test(this.files.descriptors.get(fd)?.path ?? '') ? 1 : 0,
+          isSource(this.files.descriptors.get(fd)?.path ?? '') ? 1 : 0,
         position: (fd: number, position: number) => {
           const path = this.files.descriptors.get(fd)?.path;
           const record = path === undefined ? undefined : this.files.reads.get(path);
@@ -355,6 +356,11 @@ export class EngineHost {
     }
     return 0;
   }
+}
+
+/** Whether the project file `path` holds TeX source by its name. */
+export function isSource(path: string): boolean {
+  return path.startsWith(`${WORK}/`) && /\.(tex|ltx)$/.test(path);
 }
 
 /** Makes a path absolute and removes `.`, `..` and repeated slashes. */

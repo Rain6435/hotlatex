@@ -1,5 +1,7 @@
 import { lacksSources } from './bibliography.ts';
-import { EngineHost, WORK, type FileState, type WorkFiles } from './engineHost.ts';
+import { EngineHost, WORK, type FileState, type ReadRecord } from './engineHost.ts';
+import { originalOf, ProjectFiles, type ConvertedFigure } from './projectFiles.ts';
+import { usesPdftex, type TexFormat } from './texFormat.ts';
 import type { TexTree } from './texTree.ts';
 
 /** Bits of the `events` argument of the engine's safe points; see `host.c`. */
@@ -18,21 +20,40 @@ const MAX_PASSES = 5;
 /** Time after which a pass without any safe point is given up. */
 const STUCK_MS = 20_000;
 
-/**
- * LaTeX as XeLaTeX or, with 8-bit fonts, as pdfLaTeX has it. XeTeX is the engine of both, so the
- * second one only looks like pdfTeX.
- */
-export type TexFormat = 'pdflatex' | 'xelatex';
+/** Space for what pdfTeX says about a page, at first and at most. */
+const FIRST_INFO_SPACE = 64 * 1024;
+const MAX_INFO_SPACE = 16 * 1024 * 1024;
 
+/** Tells pdfTeX to write its file so that each page can be read at once. */
+const PAGES_VARIABLE = 'HLX_PAGES=1';
+/** Search path for each format of pdfTeX. Some files for plain TeX have namesakes for LaTeX. */
+const LATEX_INPUTS = 'TEXINPUTS=.;!!/texmf/tex/{latex,generic,plain,}//';
+const PLAIN_INPUTS = 'TEXINPUTS=.;!!/texmf/tex/{plain,amstex,generic,latex,}//';
+
+/** Programs for one format. */
 export interface TexModules {
-  xetex: WebAssembly.Module;
+  /** pdfTeX or XeTeX. */
+  tex: WebAssembly.Module;
   bibtex: WebAssembly.Module;
 }
 
 /** Page that TeX finished, as the bytes that it added to its output files. */
 export interface ShippedPage {
-  xdv: Uint8Array;
+  /** PDF of pdfTeX, or XDV of XeTeX. */
+  output: Uint8Array;
+  /** What `hlx_page_info` of pdfTeX says about the page; see `tools/pdftex-wasm`. */
+  info: string | null;
   synctex: Uint8Array;
+}
+
+/** What a pass leaves behind. */
+export interface FinishedPass {
+  log: string;
+  /** What pdfTeX wrote after the last page. */
+  end: Uint8Array | null;
+  /** Files of the project that TeX has read. */
+  reads: ReadonlyMap<string, ReadRecord>;
+  files: ProjectFiles;
 }
 
 export interface TexSink {
@@ -43,7 +64,7 @@ export interface TexSink {
   /** Receives the next page. */
   page(page: ShippedPage): void;
   /** Reports the end of a pass. */
-  finished(log: string): void;
+  finished(pass: FinishedPass): void;
 }
 
 export type StepResult =
@@ -61,7 +82,7 @@ interface Checkpoint {
   heapEnd: number;
   files: FileState;
   shipped: number;
-  xdvEnd: number;
+  outputEnd: number;
   synctexEnd: number;
 }
 
@@ -70,7 +91,7 @@ const PAUSE = Symbol('pause');
 const STUCK = Symbol('stuck');
 
 /**
- * Typesets one document with XeTeX and, after edits, repeats only what follows the edited line.
+ * Typesets one document with pdfTeX or XeTeX and, after edits, repeats only what follows the edited line.
  *
  * The engine runs in slices, so that its worker stays responsive. During a pass, copies of its
  * memory are taken; after an edit, the last copy from before the edited line is put back.
@@ -80,7 +101,7 @@ export class TexSession {
   readonly #tree: TexTree;
   readonly #format: TexFormat;
   readonly #sink: TexSink;
-  readonly #work: WorkFiles;
+  readonly #work: ProjectFiles;
   readonly #mainPath: string;
   #main: Uint8Array;
   #engine: EngineHost | null = null;
@@ -92,7 +113,7 @@ export class TexSession {
   #checkpoints: Checkpoint[] = [];
   #checkpointing = true;
   #shipped = 0;
-  #xdvEnd = 0;
+  #outputEnd = 0;
   #synctexEnd = 0;
   #passes = 0;
   #pageGoal = Infinity;
@@ -113,13 +134,17 @@ export class TexSession {
     sink: TexSink,
     mainPath: string,
     files: Map<string, Uint8Array>,
+    convertFigure: (source: Uint8Array) => ConvertedFigure,
   ) {
     this.#modules = modules;
     this.#tree = tree;
     this.#format = format;
     this.#sink = sink;
     this.#mainPath = `${WORK}/${mainPath}`;
-    this.#work = new Map([...files].map(([path, bytes]) => [`${WORK}/${path}`, bytes]));
+    this.#work = new ProjectFiles(
+      [...files].map(([path, bytes]) => [`${WORK}/${path}`, bytes]),
+      convertFigure,
+    );
     this.#main = this.#work.get(this.#mainPath) ?? new Uint8Array();
     this.#hasBibliography = this.#work.has(this.#outputPath('bbl'));
   }
@@ -138,6 +163,10 @@ export class TexSession {
       const end = state.reads.get(this.#mainPath)?.end ?? 0;
       return end < offset || (end === offset && (end === 0 || source[end - 1] === NEWLINE));
     });
+    if (this.#state === 'start') {
+      // Whoever waits for a page now waits for its new state.
+      this.#shipped = 0;
+    }
   }
 
   /** Works for about `milliseconds`, or until `pages` pages are complete. */
@@ -161,11 +190,17 @@ export class TexSession {
       }
       // The engine ran out of memory, crashed or is caught in a loop.
       const log = this.#log();
+      const reads = this.#engine?.files.reads ?? new Map<string, ReadRecord>();
       this.#discard();
       this.#state = 'idle';
       const message =
         reason === STUCK ? 'the document seems to contain an endless loop' : String(reason);
-      this.#sink.finished(`${log}\n! TeX stopped: ${message}.\n`);
+      this.#sink.finished({
+        log: `${log}\n! TeX stopped: ${message}.\n`,
+        end: null,
+        reads,
+        files: this.#work,
+      });
       return 'done';
     }
     if (status === undefined) {
@@ -179,15 +214,22 @@ export class TexSession {
     this.#state = 'resume';
     this.#passStart = this.#lastCheckpoint = performance.now();
     const name = this.#mainPath.slice(WORK.length + 1);
+    const isPlain = this.#format === 'pdftex-plain';
     this.#engine = new EngineHost(
-      this.#modules.xetex,
+      this.#modules.tex,
       [
-        '/texmf/bin/xetex',
+        ...(this.#isPdf
+          ? [
+              '/texmf/bin/pdftex',
+              `-progname=${isPlain ? 'pdftex' : 'pdflatex'}`,
+              // LaTeX only looks for converted figures if it could convert them itself. There is no
+              // command to run.
+              '-shell-restricted',
+            ]
+          : ['/texmf/bin/xetex', '-progname=xelatex', '-no-pdf']),
         `-fmt=${this.#format}`,
-        '-progname=xelatex',
         '-interaction=nonstopmode',
         '-synctex=-1',
-        '-no-pdf',
         `-jobname=${this.#jobName}`,
         name,
       ],
@@ -201,8 +243,9 @@ export class TexSession {
           }
         },
       },
+      this.#isPdf ? [PAGES_VARIABLE, isPlain ? PLAIN_INPUTS : LATEX_INPUTS] : [],
     );
-    this.#shipped = this.#xdvEnd = this.#synctexEnd = 0;
+    this.#shipped = this.#outputEnd = this.#synctexEnd = 0;
     this.#sink.rewind(0);
     return this.#engine.call('_start');
   }
@@ -213,7 +256,7 @@ export class TexSession {
     this.#stack ||= engine.call('hlx_stack')!;
     this.#passStart = now;
     if (events & EVENT_PAGE) {
-      this.#ship(this.#newXdvBytes());
+      this.#ship();
     }
     if (events !== 0 && this.#checkpointing && this.#wantsCheckpoint(events, now)) {
       this.#takeCheckpoint();
@@ -234,11 +277,21 @@ export class TexSession {
     return `${WORK}/${this.#jobName}.${extension}`;
   }
 
-  /** Returns the XDV output since the last page, including what TeX has not written yet. */
-  #newXdvBytes(): Uint8Array {
+  /** Whether the engine writes PDF, and not XDV. */
+  get #isPdf(): boolean {
+    return usesPdftex(this.#format);
+  }
+
+  /** Path of the file with the pages. */
+  get #pagesPath(): string {
+    return this.#outputPath(this.#isPdf ? 'pdf' : 'xdv');
+  }
+
+  /** Returns the output since the last page, including what TeX has not written yet. */
+  #newOutput(): Uint8Array {
     const engine = this.#engine!;
     engine.call('hlx_flush');
-    const written = engine.output(this.#outputPath('xdv'));
+    const written = engine.output(this.#pagesPath);
     const list = engine.call('hlx_heap_end')!;
     this.#reserve(list + 16);
     engine.call('hlx_pending_dvi', list);
@@ -248,9 +301,9 @@ export class TexSession {
       4,
     ) as unknown as [number, number, number, number];
     const length = written.length + firstLength + secondLength;
-    const bytes = new Uint8Array(length - this.#xdvEnd);
+    const bytes = new Uint8Array(length - this.#outputEnd);
     // Some of the pending bytes may belong to earlier pages.
-    let skipped = this.#xdvEnd;
+    let skipped = this.#outputEnd;
     let end = 0;
     for (const part of [
       written,
@@ -265,14 +318,38 @@ export class TexSession {
     return bytes;
   }
 
-  #ship(xdv: Uint8Array): void {
+  /** Returns what pdfTeX says about the page that it just finished. */
+  #pageInfo(): string {
+    const engine = this.#engine!;
+    // This space is free up to the copy of the memory.
+    const address = engine.call('hlx_heap_end')!;
+    for (let capacity = FIRST_INFO_SPACE; ; ) {
+      const end = address + capacity;
+      if (capacity > MAX_INFO_SPACE || (this.#copyAddress && end > this.#copyAddress)) {
+        throw new Error('the description of a page is too long');
+      }
+      if (!this.#reserve(end)) {
+        throw new Error('there is no memory left to describe a page');
+      }
+      const length = engine.call('hlx_page_info', address, capacity)!;
+      if (length < capacity) {
+        return new TextDecoder().decode(new Uint8Array(engine.memory.buffer, address, length));
+      }
+      capacity = length + 1;
+    }
+  }
+
+  #ship(): void {
+    const output = this.#newOutput();
+    const info = this.#isPdf ? this.#pageInfo() : null;
     // SyncTeX renames its file at the end of the document.
     const synctex = this.#engine!.output(this.#outputPath('synctex(busy)'));
     this.#sink.page({
-      xdv,
+      output,
+      info,
       synctex: synctex.slice(this.#synctexEnd),
     });
-    this.#xdvEnd += xdv.length;
+    this.#outputEnd += output.length;
     this.#synctexEnd = synctex.length;
     this.#shipped += 1;
   }
@@ -291,7 +368,7 @@ export class TexSession {
     const engine = this.#engine!;
     this.#passes += 1;
     for (const [path, { file }] of engine.files.outputs) {
-      if (/\.(log|xdv|synctex(\(busy\))?)$/.test(path)) {
+      if (/\.(log|xdv|synctex(\(busy\))?)$/.test(path) || path === this.#pagesPath) {
         continue;
       }
       const previous = this.#work.get(path);
@@ -302,7 +379,18 @@ export class TexSession {
       }
     }
     this.#runBibtex();
-    this.#sink.finished(this.#log());
+    let log = this.#log();
+    let end: Uint8Array | null = null;
+    if (this.#isPdf) {
+      end = engine.output(this.#pagesPath).slice(this.#outputEnd);
+      for (const path of engine.files.reads.keys()) {
+        for (const warning of this.#work.warnings(path)) {
+          const name = (originalOf(path) ?? path).slice(WORK.length + 1);
+          log += `\nLaTeX Warning: Figure \`${name}': ${warning}.\n\n`;
+        }
+      }
+    }
+    this.#sink.finished({ log, end, reads: engine.files.reads, files: this.#work });
     // Another pass is due if a file that this one read has changed, such as the `.aux` file.
     if (this.#passes < MAX_PASSES && !this.#isCurrent(engine.files)) {
       this.#rewind(() => true);
@@ -382,7 +470,8 @@ export class TexSession {
       return true;
     }
     if (this.#checkpoints.length === 0) {
-      return false;
+      // Plain TeX has no such line, so its first checkpoint is as early as possible.
+      return this.#format === 'pdftex-plain';
     }
     // More edits of the same line are likely.
     if (position <= this.#editOffset && this.#editOffset < next.end) {
@@ -433,7 +522,7 @@ export class TexSession {
       heapEnd,
       files: engine.saveFiles(),
       shipped: this.#shipped,
-      xdvEnd: this.#xdvEnd,
+      outputEnd: this.#outputEnd,
       synctexEnd: this.#synctexEnd,
     });
     this.#sink.checkpoint();
@@ -500,7 +589,7 @@ export class TexSession {
     );
     engine.restoreFiles(checkpoint.files);
     this.#shipped = checkpoint.shipped;
-    this.#xdvEnd = checkpoint.xdvEnd;
+    this.#outputEnd = checkpoint.outputEnd;
     this.#synctexEnd = checkpoint.synctexEnd;
     this.#lastCheckpoint = this.#passStart = performance.now();
     this.#state = 'resume';

@@ -80,8 +80,8 @@ middle of the document (test `measure`):
   with a warning.
 - Some viewers complain about missing fonts in pictures of `pgf` shadings. Those pictures contain no
   text, but their resources name fonts that pdfTeX writes later.
-- The web app still uses XeTeX for everything.
-- `pack-source.sh` does not collect the sources of `pdftex.wasm` (point 5), so do not host it yet.
+- The web app still uses XeTeX for everything, and `pack-source.sh` does not collect the sources of
+  `pdftex.wasm` (point 5). Both came with [T29](T29-pdftex-in-the-web-page.md).
 
 ## Out of scope
 

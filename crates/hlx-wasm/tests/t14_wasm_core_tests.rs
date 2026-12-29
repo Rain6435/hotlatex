@@ -620,3 +620,21 @@ fn test_tex_pages_need_an_engine_for_them() {
     let core = WasmCore::new(WasmEngineConfig::default()).unwrap();
     assert!(core.tex_page(&[], &[]).is_err());
 }
+
+#[test]
+fn test_figures_are_converted_for_pdftex() {
+    let files = Arc::new(EmptyBundleProvider);
+    let core = WasmCore::with_tex_engine(WasmEngineConfig::default(), files).unwrap();
+    let source = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 9 9\n0 0 5 5 rectfill\n";
+    let figure = core.convert_figure(source).unwrap();
+    assert!(figure.pdf.unwrap().starts_with(b"%PDF-"));
+    assert_eq!(figure.warnings, Vec::<String>::new());
+
+    let other = core.convert_figure(b"text").unwrap();
+    assert_eq!(other.pdf, None);
+    assert_eq!(other.warnings.len(), 1);
+
+    let core = WasmCore::new(WasmEngineConfig::default()).unwrap();
+    assert!(core.convert_figure(source).is_err());
+    assert!(core.tex_pdf_page(&[], "", &[]).is_err());
+}

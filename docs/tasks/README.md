@@ -101,6 +101,7 @@ The order and the owners are in the [plan](M7-plan.md). The choice of engine is 
 | **T26** | [T26-pdftex.md](T26-pdftex.md) | `tools/pdftex-wasm`, `hlx-backend-wasmtex`, `hlx-backend-tex` | T21, T25 |
 | **T27** | [T27-postscript-figures.md](T27-postscript-figures.md) | `hlx-ps` (new), `hlx-backend-tex`, `hlx-backend-wasmtex` | T25, T26 |
 | **T28** | [T28-more-tex-files.md](T28-more-tex-files.md) | `tools/xetex-wasm`, `tools/pdftex-wasm`, `hlx-backend-wasmtex`, `hlx-backend-tex` | T26, T27 |
+| **T29** | [T29-pdftex-in-the-web-page.md](T29-pdftex-in-the-web-page.md) | `web/`, `hlx-wasm`, `tools/xetex-wasm` | T26, T27, T28 |
 
 
 ## Agent Execution Protocol

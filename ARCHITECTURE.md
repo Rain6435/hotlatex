@@ -44,7 +44,7 @@ flowchart TD
     Engine --> Backend{"CompilerBackend Trait"}
     Backend --> RustBack["hlx-backend (Pure-Rust comemo)"]
     Backend --> TexBack["hlx-backend-tex (Checkpointed XeTeX)"]
-    Backend --> WasmBack["hlx-backend-wasmtex (XeTeX in Wasmtime)"]
+    Backend --> WasmBack["hlx-backend-wasmtex (pdfTeX and XeTeX in Wasmtime)"]
     WasmBack --> TexBack
     TexBack --> Ps["hlx-ps (PostScript Figures to PDF)"]
     RustBack --> Scene["hlx-scene (PageScene IR + Content Hashes + PageDiff)"]

@@ -1,0 +1,196 @@
+/**
+ * Tests with the real engines, for which `HLX_TEX_DIR` has to name the files made by
+ * `tools/xetex-wasm` and `tools/pdftex-wasm`.
+ */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
+import { describe, expect, it } from 'vitest';
+
+import type { VirtualAsset } from '../types/protocol.ts';
+import type { TexInstallation } from './loadTex.ts';
+import type { ConvertedFigure } from './projectFiles.ts';
+import { TexDocument } from './texDocument.ts';
+import { usesPdftex, type TexFormat } from './texFormat.ts';
+import { TexTree, TREE_ROOT } from './texTree.ts';
+
+const site = process.env.HLX_TEX_DIR ?? '';
+const read = (name: string): Uint8Array<ArrayBuffer> => new Uint8Array(readFileSync(join(site, name)));
+const compile = (name: string): WebAssembly.Module => new WebAssembly.Module(read(name));
+
+function install(missing: TexFormat[] = []): TexInstallation {
+  const tree = new TexTree(JSON.parse(new TextDecoder().decode(read('index.json'))), (blob) =>
+    read(`blobs/${blob}.gz`),
+  );
+  const bibtex = compile('bibtex.wasm');
+  const engines = { pdftex: compile('pdftex.wasm'), xetex: compile('xetex.wasm') };
+  const added = new Set<TexFormat>();
+  return {
+    tree,
+    load: async (format) => {
+      if (missing.includes(format)) {
+        return null;
+      }
+      if (!added.has(format)) {
+        added.add(format);
+        tree.add(`${TREE_ROOT}/web2c/${format}.fmt`, gunzipSync(read(`${format}.fmt.gz`)));
+      }
+      return { tex: usesPdftex(format) ? engines.pdftex : engines.xetex, bibtex };
+    },
+    prefetch: async () => undefined,
+  };
+}
+
+/** Keeps the pages, each as the bytes of all pages up to it. */
+class Receiver {
+  pages: string[] = [];
+  log = '';
+  end = 0;
+  checkpoints = 0;
+  figures = 0;
+
+  tex_page(xdv: Uint8Array): void {
+    this.pages.push(Buffer.from(xdv).toString('latin1'));
+  }
+
+  tex_pdf_page(pdf: Uint8Array, info: string): void {
+    expect(info).not.toBe('');
+    this.pages.push(Buffer.from(pdf).toString('latin1'));
+  }
+
+  tex_pdf_end(pdf: Uint8Array): void {
+    this.end = pdf.length;
+  }
+
+  tex_checkpoint(): void {
+    this.checkpoints += 1;
+  }
+
+  tex_rewind(count: number): void {
+    this.pages.length = count;
+  }
+
+  tex_finished(log: string): void {
+    this.log = log;
+  }
+
+  convert_figure(): ConvertedFigure {
+    this.figures += 1;
+    return { pdf: new TextEncoder().encode(FIGURE), warnings: ['a font is missing'] };
+  }
+}
+
+const FIGURE = [
+  '%PDF-1.4',
+  '1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj',
+  '2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj',
+  '3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]/Resources<<>>>>endobj',
+  'trailer<</Root 1 0 R/Size 4>>',
+  '%%EOF',
+].join('\n');
+
+const ASSET: VirtualAsset = {
+  path: 'figure.eps',
+  bytes: new TextEncoder().encode('%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 9 9\n'),
+};
+
+async function typeset(
+  source: string,
+  assets: VirtualAsset[] = [],
+  missing: TexFormat[] = [],
+): Promise<{ document: TexDocument; receiver: Receiver }> {
+  const receiver = new Receiver();
+  const document = new TexDocument(install(missing), receiver, 'main.tex', source, assets);
+  await document.open();
+  await finish(document);
+  return { document, receiver };
+}
+
+async function finish(document: TexDocument): Promise<void> {
+  while ((await document.proceed(() => false)) !== 'done');
+}
+
+const latex = (preamble: string, text: string): string =>
+  `\\documentclass{article}${preamble}\n\\begin{document}\n${text}\n\\end{document}\n`;
+
+describe.skipIf(site === '')('TexDocument', { timeout: 120_000 }, () => {
+  it.each([
+    ['pdftex-pdflatex', latex('', 'First\\newpage\nSecond\\newpage\nThird')],
+    ['pdftex-plain', 'First\\vfill\\eject\nSecond\\vfill\\eject\nThird\n\\bye\n'],
+    ['xelatex', latex('\\usepackage{fontspec}', 'First\\newpage\nSecond\\newpage\nThird')],
+  ])('continues with %s before an edit', async (format, source) => {
+    const { document, receiver } = await typeset(source);
+    expect(document.format).toBe(format);
+    expect(receiver.pages).toHaveLength(3);
+    expect(receiver.end > 0).toBe(format !== 'xelatex');
+
+    expect(receiver.checkpoints).toBeGreaterThan(0);
+    const startByte = source.indexOf('Third');
+    await document.edit([{ startByte, endByte: startByte + 5, replacement: 'Last' }], 2);
+    const fresh = await typeset(source.replace('Third', 'Last'));
+    expect(withoutDates(receiver.pages)).toEqual(withoutDates(fresh.receiver.pages));
+    await finish(document);
+    expect(withoutDates(receiver.pages)).toEqual(withoutDates(fresh.receiver.pages));
+  });
+
+  it('notices plain TeX behind a comment about LaTeX', async () => {
+    const source = '% no \\begin{document} here\nHello\n';
+    const receiver = new Receiver();
+    const document = new TexDocument(install(), receiver, 'main.tex', source, []);
+    expect(document.format).toBe('pdftex-pdflatex');
+    const startByte = source.length;
+    await document.edit([{ startByte, endByte: startByte, replacement: '\\bye\n' }], 0);
+    expect(document.format).toBe('pdftex-plain');
+    expect(receiver.pages).toHaveLength(1);
+  });
+
+  it('waits for the visible page after an edit of the preamble', async () => {
+    const source = latex('', 'Text');
+    const { document, receiver } = await typeset(source);
+    const before = receiver.pages[0];
+    const startByte = source.indexOf('{article}');
+    await document.edit([{ startByte, endByte: startByte, replacement: '[landscape,12pt]' }], 0);
+    expect(receiver.pages).toHaveLength(1);
+    expect(receiver.pages[0]).not.toBe(before);
+  });
+
+  it('gives pdfTeX PostScript figures as PDF, and reports what they lack', async () => {
+    const source = latex('\\usepackage{graphicx}', '\\includegraphics{figure}\\label{a}\\ref{a}');
+    const { document, receiver } = await typeset(source, [ASSET]);
+    expect(document.format).toBe('pdftex-pdflatex');
+    expect(receiver.pages[0]).toContain('/Subtype /Form');
+    expect(receiver.log).toContain("Figure `figure.eps': a font is missing.");
+    expect(receiver.figures).toBe(1);
+  });
+
+  it('leaves documents for dvips to XeTeX until their setup changes', async () => {
+    const source = latex('\\usepackage{epsfig}\n\\input{epsf}', 'Word\n\n\\epsffile{figure.eps}');
+    const { document, receiver } = await typeset(source, [ASSET]);
+    expect(document.format).toBe('pdflatex');
+    expect(receiver.pages).toHaveLength(1);
+    const startByte = source.indexOf('Word');
+    await document.edit([{ startByte, endByte: startByte, replacement: 'Text ' }], 0);
+    expect(document.format).toBe('pdflatex');
+    const endByte = source.indexOf('{article}');
+    await document.edit([{ startByte: endByte, endByte, replacement: '[12pt]' }], -1);
+    expect(document.format).toBe('pdftex-pdflatex');
+  });
+
+  it('goes over to XeLaTeX if a package needs it', async () => {
+    const style = { path: 'own.sty', bytes: new TextEncoder().encode('\\RequirePackage{fontspec}') };
+    const { document, receiver } = await typeset(latex('\\usepackage{own}', 'Text'), [style]);
+    expect(document.format).toBe('xelatex');
+    expect(receiver.log).toContain('Output written on');
+  });
+
+  it('works without pdfTeX', async () => {
+    const missing: TexFormat[] = ['pdftex-pdflatex', 'pdftex-plain'];
+    const { document, receiver } = await typeset(latex('', 'Text'), [], missing);
+    expect(document.format).toBe('pdflatex');
+    expect(receiver.pages).toHaveLength(1);
+  });
+});
+
+function withoutDates(pages: string[]): string[] {
+  return pages.map((page) => page.replace(/ \d{4}\.\d\d\.\d\d:\d{4}/, ''));
+}

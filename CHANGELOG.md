@@ -4,7 +4,8 @@
 
 ### Web editor
 
-- Typesets with full LaTeX in the page: XeTeX runs in the browser and downloads the packages and fonts that a document needs. This needs files that are built and hosted separately; see [`tools/xetex-wasm`](tools/xetex-wasm/README.md).
+- Typesets with full LaTeX in the page: pdfTeX or XeTeX runs in the browser and downloads the packages and fonts that a document needs. This needs files that are built and hosted separately; see [`tools/xetex-wasm`](tools/xetex-wasm/README.md).
+- Uses the same engines as the command line: real pdfTeX for pdfLaTeX documents, plain TeX and AMS-TeX, and XeTeX for the others. EPS and PostScript figures are drawn. A page without [pdfTeX's files](tools/pdftex-wasm/README.md) uses XeTeX for all LaTeX documents.
 - Can be put online as a public demo on a free host; see [`web/demo`](web/demo/README.md).
 - Shows one pane at a time on phones, with a switch between the source and the PDF.
 - Fits pages to the width of the viewer with the zoom level "Fit".
@@ -20,7 +21,7 @@
 
 ### Command line
 
-- Typesets with full LaTeX without an installed TeX: `--backend wasmtex` runs the same XeTeX as the web editor, inside a sandbox. `hlx watch` repeats only what follows an edit. The TeX files are built separately and named with `--tex-dir` or `HLX_TEX_DIR`; see [`tools/xetex-wasm`](tools/xetex-wasm/README.md).
+- Typesets with full LaTeX without an installed TeX: `--backend wasmtex` runs the same engines as the web editor, inside a sandbox. `hlx watch` repeats only what follows an edit. The TeX files are built separately and named with `--tex-dir` or `HLX_TEX_DIR`; see [`tools/xetex-wasm`](tools/xetex-wasm/README.md).
 - Stops a document that runs in an endless loop, or needs too much memory or disk space, with an error (`--backend wasmtex`).
 - Typesets pdfLaTeX documents with real pdfTeX with `--backend wasmtex`, if [its files](tools/pdftex-wasm/README.md) are in the TeX directory. `microtype` can then stretch fonts, and packages that ask for pdfTeX work. Documents for XeLaTeX still use XeTeX.
 - Typesets plain TeX and AMS-TeX documents with `--backend wasmtex`, if pdfTeX and its plain format are in the TeX directory.

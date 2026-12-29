@@ -3,13 +3,14 @@
 Puts the web editor online with full LaTeX, as static files on
 [Cloudflare Workers](https://developers.cloudflare.com/workers/static-assets/). The free plan is
 enough: it has [no limit or charge for requests to static files](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations),
-and takes 20,000 files of up to 25 MiB each. The demo has about 12,300 files and 800 MB in all; a
-first visit loads about 20 MB.
+and takes 20,000 files of up to 25 MiB each. The demo has about 15,600 files and 1.2 GB in all; a
+first visit loads about 15 MB.
 
 ## Build
 
-Build the TeX files as described in [tools/xetex-wasm](../../tools/xetex-wasm/README.md), including
-their source code, and put them at `web/public/tex`. Then, in `web/`:
+Build the TeX files as described in [tools/xetex-wasm](../../tools/xetex-wasm/README.md) and
+[tools/pdftex-wasm](../../tools/pdftex-wasm/README.md), including their source code, and put them at
+`web/public/tex`. Then, in `web/`:
 
 ```sh
 npm run build:demo
@@ -35,7 +36,7 @@ A domain of your own can be added in the Cloudflare dashboard, under the Worker'
 
 ## Licenses
 
-`xetex.wasm` contains code under the GNU GPL, so the site has to offer its source code. `build.sh`
-puts it on the site itself, with the license texts of everything else, and links it all from
+`pdftex.wasm` and `xetex.wasm` contain code under the GNU GPL, so the site has to offer its source code.
+`build.sh` puts it on the site itself, with the license texts of everything else, and links it all from
 `licenses.html`. Don't remove `tex/source` or that page, and pack the source again whenever the
 engines are rebuilt.

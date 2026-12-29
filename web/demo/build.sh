@@ -2,18 +2,25 @@
 # Builds the public demo in web/demo/dist: the editor, the TeX files, and the licences and source
 # code that have to come with them.
 #
-# Needs the TeX files from tools/xetex-wasm at web/public/tex, wasm-pack, cargo-about and npm.
+# Needs the TeX files from tools/xetex-wasm and tools/pdftex-wasm at web/public/tex, wasm-pack, cargo-about and npm.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 DIST=demo/dist
 TEX=public/tex
 
-for file in index.json xetex.wasm pdflatex.fmt.gz licenses/PACKAGES.txt source/README.txt; do
+for file in index.json pdftex.wasm pdftex-pdflatex.fmt.gz xetex.wasm pdflatex.fmt.gz licenses/PACKAGES.txt source/README.txt; do
     [ -e "$TEX/$file" ] || {
         echo "web/$TEX/$file is missing; see tools/xetex-wasm/README.md" >&2
         exit 1
     }
+done
+# Every engine needs its source code beside it.
+for engine in xetex bibtex pdftex; do
+    if [ -e "$TEX/$engine.wasm" ] && ! grep -qF "$engine.wasm" "$TEX/source/README.txt"; then
+        echo "the source code of $engine.wasm is missing; run tools/xetex-wasm/pack-source.sh again" >&2
+        exit 1
+    fi
 done
 
 npm ci

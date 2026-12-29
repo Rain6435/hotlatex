@@ -1352,6 +1352,7 @@ dependencies = [
  "hlx-backend-tex",
  "hlx-engine",
  "hlx-pdf-inc",
+ "hlx-ps",
  "hlx-render",
  "hlx-scene",
  "hlx-spatial",

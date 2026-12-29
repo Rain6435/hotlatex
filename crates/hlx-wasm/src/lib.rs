@@ -23,9 +23,9 @@ pub use crate::core::WasmCore;
 pub use crate::error::{WasmComplianceIssue, WasmError, WasmErrorDetails};
 use crate::tex_files::TexFiles;
 pub use crate::types::{
-    OpenRootResult, PatchResult, RenderedBitmap, WasmDiagnostic, WasmDirtyRect, WasmEngineConfig,
-    WasmExportMetadata, WasmMatchConfidence, WasmPageSize, WasmPdfDate, WasmPdfLocation, WasmRect,
-    WasmSeverity, WasmSourceHit, WasmSourceLocation, WasmTileKey,
+    ConvertedFigure, OpenRootResult, PatchResult, RenderedBitmap, WasmDiagnostic, WasmDirtyRect,
+    WasmEngineConfig, WasmExportMetadata, WasmMatchConfidence, WasmPageSize, WasmPdfDate,
+    WasmPdfLocation, WasmRect, WasmSeverity, WasmSourceHit, WasmSourceLocation, WasmTileKey,
 };
 
 /// WebAssembly handle exposing the full `hotlatex` incremental LaTeX-to-PDF pipeline to JS/TS.
@@ -68,6 +68,29 @@ impl WasmHotLatexEngine {
         self.inner
             .tex_page(xdv, synctex)
             .map_err(|e| e.to_js_value())
+    }
+
+    /// Adds the next page of pdfTeX, as the bytes it appended to its PDF and SyncTeX output, and what
+    /// its `hlx_page_info` says about the page.
+    pub fn tex_pdf_page(&self, pdf: &[u8], info: &str, synctex: &[u8]) -> Result<(), JsValue> {
+        self.inner
+            .tex_pdf_page(pdf, info, synctex)
+            .map_err(|e| e.to_js_value())
+    }
+
+    /// Adds what pdfTeX wrote to its PDF output after the last page.
+    pub fn tex_pdf_end(&self, pdf: &[u8]) -> Result<(), JsValue> {
+        self.inner.tex_pdf_end(pdf).map_err(|e| e.to_js_value())
+    }
+
+    /// Turns a PostScript figure into a PDF file for pdfTeX. Returns
+    /// `{ pdf: Uint8Array | null, warnings: string[] }`, without a file if it is not PostScript.
+    pub fn convert_figure(&self, source: &[u8]) -> Result<JsValue, JsValue> {
+        let figure = self
+            .inner
+            .convert_figure(source)
+            .map_err(|e| e.to_js_value())?;
+        js_convert::figure_to_js(figure).map_err(|e| e.to_js_value())
     }
 
     /// Notes that the TeX engine saved its state after the pages so far.

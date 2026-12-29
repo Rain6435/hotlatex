@@ -1,13 +1,15 @@
 import { TexTree, TREE_ROOT, type TreeIndex } from './texTree.ts';
-import { texFormatOf } from './texFormat.ts';
-import type { TexFormat, TexModules } from './texSession.ts';
+import { texFormatOf, usesPdftex, type TexFormat } from './texFormat.ts';
+import type { TexModules } from './texSession.ts';
 
-/** Engines and TeX tree, ready to typeset. */
+/** TeX tree, and the engines for it. */
 export interface TexInstallation {
-  modules: TexModules;
   tree: TexTree;
-  /** Downloads a format, unless that is done, and adds it to the tree. */
-  loadFormat(format: TexFormat): Promise<void>;
+  /**
+   * Downloads a format and its engine, unless that is done, and adds the format to the tree. Gives
+   * `null` if it is one of pdfTeX, which is optional, and the server does not have it.
+   */
+  load(format: TexFormat): Promise<TexModules | null>;
   /** Downloads the packages that `source` loads. Failures show when the engine needs them. */
   prefetch(source: string): Promise<void>;
 }
@@ -70,6 +72,10 @@ export async function loadTex(
         const message = `cannot download ${path} (${response.status})`;
         throw response.status >= 500 ? new Error(message) : new MissingFileError(message);
       }
+      // Servers of single-page apps answer with their HTML page for missing files.
+      if (response.headers.get('content-type')?.includes('html')) {
+        throw new MissingFileError(`${path} does not exist`);
+      }
       return read(response, onData);
     });
   const readAll = async (response: Response, onData: () => void): Promise<Uint8Array> => {
@@ -111,17 +117,10 @@ export async function loadTex(
       return module;
     });
 
-  const formats = new Map<TexFormat, Promise<Uint8Array>>();
-  const downloadFormat = (format: TexFormat): Promise<Uint8Array> => {
-    let loading = formats.get(format);
-    if (!loading) {
-      loading = download(`${format}.fmt.gz`).then(gunzip);
-      // The next document tries again after a failure.
-      loading.catch(() => formats.delete(format));
-      formats.set(format, loading);
-    }
-    return loading;
-  };
+  const downloadFormat = once((format: TexFormat) => download(`${format}.fmt.gz`).then(gunzip));
+  const compileEngine = once((name: 'pdftex' | 'xetex') => compile(`${name}.wasm`));
+  const engineOf = (format: TexFormat): Promise<WebAssembly.Module> =>
+    compileEngine(usesPdftex(format) ? 'pdftex' : 'xetex');
 
   const openTree = async (): Promise<TexTree> => {
     const index = new TextDecoder().decode(await download('index.json'));
@@ -134,23 +133,40 @@ export async function loadTex(
   const prefetch = (tree: TexTree, text: string): Promise<void> =>
     tree.prefetch(text, (blob) => download(`blobs/${blob}.gz`));
 
-  void downloadFormat(texFormatOf(source)).catch(() => undefined);
-  const [xetex, bibtex, tree] = await Promise.all([
-    compile('xetex.wasm'),
-    compile('bibtex.wasm'),
-    openTree(),
-  ]);
-  const added = new Set<TexFormat>();
+  const wanted = texFormatOf(source);
+  for (const loading of [downloadFormat(wanted), engineOf(wanted)]) {
+    loading.catch(() => undefined);
+  }
+  const [bibtex, tree] = await Promise.all([compile('bibtex.wasm'), openTree()]);
   return {
-    modules: { xetex, bibtex },
     tree,
-    async loadFormat(format) {
-      if (!added.has(format)) {
-        tree.add(`${TREE_ROOT}/web2c/${format}.fmt`, await downloadFormat(format));
-        added.add(format);
+    async load(format) {
+      try {
+        const [tex, contents] = await Promise.all([engineOf(format), downloadFormat(format)]);
+        tree.add(`${TREE_ROOT}/web2c/${format}.fmt`, contents);
+        return { tex, bibtex };
+      } catch (err) {
+        if (err instanceof MissingFileError && usesPdftex(format)) {
+          return null;
+        }
+        throw err;
       }
     },
     prefetch: (text) => prefetch(tree, text),
+  };
+}
+
+/** Keeps the results of `load`, but tries again after a failure. */
+function once<K, V>(load: (key: K) => Promise<V>): (key: K) => Promise<V> {
+  const known = new Map<K, Promise<V>>();
+  return (key) => {
+    let loading = known.get(key);
+    if (!loading) {
+      loading = load(key);
+      loading.catch(() => known.delete(key));
+      known.set(key, loading);
+    }
+    return loading;
   };
 }
 
