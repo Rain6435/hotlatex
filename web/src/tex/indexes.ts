@@ -1,5 +1,5 @@
 import { EngineHost, WORK, type FileState } from './engineHost.ts';
-import type { ProjectFiles } from './projectFiles.ts';
+import { sameBytes, type ProjectFiles } from './projectFiles.ts';
 import type { TexTree } from './texTree.ts';
 
 /** One call of MakeIndex. Paths are relative to the project directory. */
@@ -101,7 +101,7 @@ export class Indexes {
   #run(job: IndexJob, key: string): IndexRun {
     const makeindex = this.#makeindex;
     if (!makeindex) {
-      const warning = `\`${job.output}' is missing, because the TeX files are without MakeIndex`;
+      const warning = `\`${job.output}' cannot be made, because the TeX files are without MakeIndex`;
       return { key, files: new Map(), warnings: [warning] };
     }
     const start = (): { engine: EngineHost; status: number; transcript: string } => {
@@ -133,8 +133,13 @@ export class Indexes {
     }
     const { engine, status, transcript } = run;
     const sorted = engine.output(`${WORK}/${job.output}`);
+    const output = `${WORK}/${job.output}`;
+    const previous = this.#work.get(output);
     if (status === 0 && sorted.length > 0) {
-      this.#work.set(`${WORK}/${job.output}`, sorted.slice());
+      // An unchanged file keeps its identity, by which a pass is compared with the files it read.
+      if (!previous || !sameBytes(previous, sorted)) {
+        this.#work.set(output, sorted.slice());
+      }
     } else {
       this.#forget(job.output);
     }

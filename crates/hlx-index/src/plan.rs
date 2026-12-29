@@ -52,7 +52,7 @@ pub fn plan<E>(
             .any(|line| line.starts_with("\\indexentry["))
         {
             plan.warnings.push(format!(
-                "The indexes in `{}' are missing, because the program splitindex is not \
+                "The indexes in `{}' cannot be sorted, because the program splitindex is not \
                  supported; let the package write one file for each index",
                 job.input
             ));
@@ -86,10 +86,11 @@ fn glossaries<E>(
                 continue;
             };
             let mut values = rest.split(['{', '}']).step_by(2);
-            let first = values.next().unwrap_or_default();
+            // Names with spaces are in quotes.
+            let first = values.next().unwrap_or_default().replace('"', "");
             match command {
-                "\\@input" => waiting.push(first.to_owned()),
-                "\\@istfilename" => style = Some(first.to_owned()),
+                "\\@input" => waiting.push(first),
+                "\\@istfilename" => style = Some(first),
                 "\\@glsorder" => letter_order = first == "letter",
                 "\\glsxtr@resource" => needs_bib2gls = true,
                 "\\@newglossary" => {
@@ -106,7 +107,8 @@ fn glossaries<E>(
 
     if needs_bib2gls {
         plan.warnings.push(
-            "The glossaries are missing, because the program bib2gls is not supported".to_owned(),
+            "The glossaries cannot be made, because the program bib2gls is not supported"
+                .to_owned(),
         );
     }
     let Some(style) = style else {
@@ -119,7 +121,7 @@ fn glossaries<E>(
         if uses_xindy {
             if pass.written.contains(&input.as_str()) && !text(&input)?.trim().is_empty() {
                 plan.warnings.push(format!(
-                    "The glossary in `{input}' is missing, because the program xindy is not \
+                    "The glossary in `{input}' cannot be sorted, because the program xindy is not \
                      supported; load the package glossaries without the option xindy"
                 ));
             }
@@ -312,16 +314,30 @@ fn known_packages<E>(
                 continue;
             }
             let source = text(path)?;
-            for (at, command) in source.match_indices("\\newindex{") {
-                let rest = &source[at + command.len()..];
-                let mut values = rest.split(['{', '}']).step_by(2).skip(1);
-                if let (Some(input), Some(output)) = (values.next(), values.next()) {
-                    add(&format!("{}.{input}", pass.job_name), output, None);
-                }
+            for (input, output) in declared_indexes(&source) {
+                add(&format!("{}.{input}", pass.job_name), output, None);
             }
         }
     }
     Ok(())
+}
+
+/// Extensions in commands such as `\newindex[thesection]{aut}{adx}{and}{Authors}`.
+fn declared_indexes(source: &str) -> impl Iterator<Item = (&str, &str)> {
+    // `\renewindex` is matched here as well.
+    source
+        .match_indices("newindex")
+        .filter_map(|(at, command)| {
+            let rest = &source[at + command.len()..];
+            let rest = rest.strip_prefix('*').unwrap_or(rest).trim_start();
+            let rest = match rest.strip_prefix('[') {
+                Some(option) => option.split_once(']')?.1.trim_start(),
+                None => rest,
+            };
+            let mut values = rest.strip_prefix('{')?.split('}').skip(1);
+            let mut value = || values.next()?.trim_start().strip_prefix('{');
+            Some((value()?, value()?))
+        })
 }
 
 #[cfg(test)]
@@ -407,7 +423,7 @@ mod tests {
     fn glossaries_are_described_in_the_aux_file() {
         let aux = "\\relax\n\\providecommand\\@newglossary[4]{}\n\
                    \\@newglossary{main}{glg}{gls}{glo}\n\\@newglossary{acronym}{alg}{acr}{acn}\n\
-                   \\@istfilename{main.ist}\n\\@glsorder{letter}\n\\@input{part.aux}\n";
+                   \\@istfilename{\"main\".ist}\n\\@glsorder{letter}\n\\@input{part.aux}\n";
         let part = "\\@input{main.aux}\n\\@newglossary{odd}\n\\@newglossary{x}{xlg}{xls}{xlo}\n";
         let files = [
             ("main.aux", aux),
@@ -473,5 +489,16 @@ mod tests {
         let plan = plan_of("(/texmf/tex/latex/index/index.sty", &files);
         assert_eq!(calls(&plan), ["-t main.ilg -o main.and main.adx"]);
         assert!(plan_of("", &files).jobs.is_empty());
+
+        for (source, expected) in [
+            ("\\newindex[thesection]{a}{b}{c}{d}", Some(("b", "c"))),
+            ("\\renewindex* {a} {b}\n {c}{d}", Some(("b", "c"))),
+            ("\\newindex[x{a}{b}{c}", None),
+            ("\\newindexes{a}{b}{c}", None),
+            ("\\newindex{a}{b}c", None),
+            ("\\newindex", None),
+        ] {
+            assert_eq!(declared_indexes(source).next(), expected, "{source}");
+        }
     }
 }

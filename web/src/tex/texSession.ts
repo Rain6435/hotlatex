@@ -1,6 +1,6 @@
 import { lacksSources } from './bibliography.ts';
 import { EngineHost, WORK, type FileState, type ReadRecord } from './engineHost.ts';
-import { originalOf, ProjectFiles, type ConvertedFigure } from './projectFiles.ts';
+import { originalOf, ProjectFiles, sameBytes, type ConvertedFigure } from './projectFiles.ts';
 import { Indexes, type IndexPlanner } from './indexes.ts';
 import { usesPdftex, type TexFormat } from './texFormat.ts';
 import type { TexTree } from './texTree.ts';
@@ -634,8 +634,4 @@ const NEWLINE = 10;
 
 function alignPage(address: number): number {
   return Math.ceil(address / PAGE) * PAGE;
-}
-
-function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
-  return a.length === b.length && a.every((byte, i) => byte === b[i]);
 }

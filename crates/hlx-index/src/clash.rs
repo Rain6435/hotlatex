@@ -83,10 +83,18 @@ fn keep_one_format(glossary: &str) -> Option<String> {
             if entry.overrides(&kept[index]) {
                 kept[index] = entry;
             }
-        } else {
-            same_place.push(kept.len());
-            kept.push(entry);
+            continue;
         }
+        let is_known = same_place
+            .iter()
+            .any(|index| kept[*index].format == entry.format);
+        if !is_known {
+            same_place.push(kept.len());
+        } else if !entry.is_range() {
+            // MakeIndex would show it once.
+            continue;
+        }
+        kept.push(entry);
     }
     has_changed.then(|| {
         let lines = kept.iter().map(|entry| format!("{}\n", entry.line));
@@ -117,6 +125,19 @@ mod tests {
             let input = line("a", first, "1") + &line("a", second, "1");
             assert_eq!(keep_one_format(&input), Some(line("a", winner, "1")));
         }
+    }
+
+    #[test]
+    fn repeated_entries_count_once() {
+        let normal = line("a", NORMAL, "1");
+        let bold = line("a", BOLD, "1");
+        let input = normal.repeat(2) + &bold + &normal;
+        assert_eq!(keep_one_format(&input), Some(bold));
+        // Both ranges stay, since the second may end elsewhere.
+        let ranges = ["(", ")", "("].map(|end| line("b", &format!("{end}{NORMAL}"), "1"));
+        let input = normal.clone() + &line("a", BOLD, "1") + &ranges.concat();
+        let expected = line("a", BOLD, "1") + &ranges.concat();
+        assert_eq!(keep_one_format(&input), Some(expected));
     }
 
     #[test]

@@ -103,8 +103,8 @@ pdfTeX ([T29](tasks/T29-pdftex-in-the-web-page.md)), passes on the same 130. The
 | Bookmarks that open other files or run actions | shown, but do nothing |
 | `\attachfile` | missing |
 | `\special{ps:...}` | missing |
-| `glossaries` with the option `xindy`, or with `bib2gls` | the lists are missing |
-| `splitidx` without its option `split`, `imakeidx` with `splitindex` | the indexes are missing |
+| `glossaries` with the option `xindy`, or with `bib2gls` | the lists are missing, unless the project contains the finished files |
+| `splitidx` without its option `split`, `imakeidx` with `splitindex` | the same |
 | `imakeidx` with the option `xindy` | the index is sorted by MakeIndex instead |
 
 The documents above were not run again since these warnings were added.
@@ -124,7 +124,8 @@ The documents above were not run again since these warnings were added.
 - The live preview draws knockout groups as ordinary ones, and blend modes in a group that is not isolated do not mix with the page. `hayro` lacks both. The PDF file has them.
 - An opacity set for a form without a transparency group, in which another form has one, also goes to the items of the inner form (XeTeX only).
 - An index is sorted with the default style if its own is only named on the user's command line for
-  MakeIndex. `imakeidx`, `glossaries`, `nomencl` and `doc` name theirs in the document.
+  MakeIndex. `imakeidx`, `glossaries`, `nomencl` and `doc` name theirs in the document. A sorted `.ind` file that comes with a project is
+  replaced if the document writes index entries.
 - A named link without a target is written although it leads nowhere.
 - PDF/UA-2 asks for structure destinations; links and bookmarks lead to pages instead. Exports have not been checked with veraPDF.
 - Bookmarks and links keep the horizontal position of the view, while `xelatex` also sets it.

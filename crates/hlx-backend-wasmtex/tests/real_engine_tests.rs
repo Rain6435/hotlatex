@@ -349,6 +349,14 @@ fn indexes_follow_their_entries_and_styles() {
         let output = document.assert_like_new("changed style");
         check(&output, "appleon3zebraon1");
 
+        // As after a run of TeX Live in the same folder.
+        document.mount(
+            "people.ind",
+            "\\begin{theindex}\\item Foreign\\end{theindex}\n",
+        );
+        let output = document.assert_like_new("sorted file of the project");
+        check(&output, "Knuth,3Lamport,1");
+
         document.replace("main.tex", "\\index[people]{Lamport}", "");
         document.replace("main.tex", "\\index[people]{Knuth}", "");
         let output = document.assert_like_new("index without entries");

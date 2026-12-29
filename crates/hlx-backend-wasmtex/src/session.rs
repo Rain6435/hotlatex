@@ -61,6 +61,8 @@ struct IndexRun {
     job: Job,
     /// The files that it read.
     files: Vec<FileHash>,
+    /// The output, or `None` if there is none.
+    sorted: Option<Vec<u8>>,
     warnings: Vec<String>,
 }
 
@@ -690,19 +692,36 @@ impl Session {
 
         let mut known = std::mem::take(&mut self.indexes);
         for job in plan.jobs {
-            let run = match known.remove(&job.output) {
-                Some(run) if run.job == job && self.is_unchanged(&run.files)? => run,
-                _ => match self.sort_index(job, cancel) {
+            let output = job.output.clone();
+            let is_current = match known.get(&output) {
+                Some(run) => run.job == job && self.is_unchanged(&run.files)?,
+                None => false,
+            };
+            let old = known.remove(&output);
+            let run = match old {
+                Some(run) if is_current => run,
+                old => match self.sort_index(job, cancel) {
                     Ok(Some(run)) => run,
-                    Ok(None) => return Ok(false),
+                    Ok(None) => {
+                        // The next attempt decides about these.
+                        self.indexes.append(&mut known);
+                        self.indexes.extend(old.map(|run| (output, run)));
+                        return Ok(false);
+                    }
                     Err(error) => {
                         warnings.push(format!("MakeIndex stopped: {error}"));
+                        lock(&self.project).forget(&output);
                         continue;
                     }
                 },
             };
+            // Also after a run that is not repeated, as the project may have a new file of its own.
+            match &run.sorted {
+                Some(sorted) => lock(&self.project).write(&output, sorted),
+                None => lock(&self.project).forget(&output),
+            }
             warnings.extend(run.warnings.iter().cloned());
-            self.indexes.insert(run.job.output.clone(), run);
+            self.indexes.insert(output, run);
         }
         // Lists that the document no longer has.
         for output in known.keys() {
@@ -720,9 +739,10 @@ impl Session {
         let Some(module) = self.runtime.makeindex()? else {
             let output = &job.output;
             let warning =
-                format!("`{output}' is missing, because the TeX files are without MakeIndex");
+                format!("`{output}' cannot be made, because the TeX files are without MakeIndex");
             return Ok(Some(IndexRun {
                 files: Vec::new(),
+                sorted: None,
                 warnings: vec![warning],
                 job,
             }));
@@ -756,17 +776,13 @@ impl Session {
 
         let state = store.data();
         let sorted = state.output(&format!("{WORK}/{}", job.output));
-        let mut project = lock(&self.project);
-        if status == 0 && !sorted.is_empty() {
-            project.write(&job.output, sorted);
-        } else {
-            project.forget(&job.output);
-        }
+        let sorted = (status == 0 && !sorted.is_empty()).then(|| sorted.to_vec());
         let terminal = String::from_utf8_lossy(state.terminal());
         let warnings = hlx_index::warnings(&job, status, &terminal, &transcript(&store));
         Ok(Some(IndexRun {
             job,
             files,
+            sorted,
             warnings,
         }))
     }
