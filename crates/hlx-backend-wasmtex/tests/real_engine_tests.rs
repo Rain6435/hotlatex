@@ -12,7 +12,7 @@ use hlx_backend::{BackendError, CancelToken, CompileOutput, CompilerBackend, Sev
 use hlx_backend_wasmtex::{
     BundleSource, DirectoryBundle, ModuleCache, WasmTexBackend, WasmTexConfig, WasmTexError,
 };
-use hlx_scene::{SceneHash, SceneKind};
+use hlx_scene::{FontResource, SceneHash, SceneKind};
 use hlx_span::SpanId;
 use hlx_vfs::Vfs;
 
@@ -614,6 +614,95 @@ fn pages_of_pdftex_know_their_source() {
         assert_eq!((text, *span), (&same, characters[0].1));
     }
     assert!(pdftex.iter().any(|(text, _)| text == "Third"), "{pdftex:?}");
+}
+
+/// Names of the fonts on all pages.
+fn fonts(output: &CompileOutput) -> Vec<String> {
+    let fonts = output.resources.fonts();
+    let name = |font: &FontResource| font.postscript_name.clone();
+    fonts.map(name).collect()
+}
+
+/// The text of all pages without spaces, since kerns split words too.
+fn all_text(output: &CompileOutput) -> String {
+    texts(output).into_iter().map(|(text, _)| text).collect()
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn plain_tex_and_ams_tex_are_typeset() {
+    if !tex_dir().join("pdftex-plain.fmt.gz").exists() {
+        return;
+    }
+    let source = "\\magnification=\\magstep1\n\\beginsection Title\n\nHello $x$\n\\vfill\\eject\nSecond\n\\bye\n";
+    let mut document = Document::text(source);
+    let output = document.converge();
+    assert_eq!(errors(&output), [""; 0]);
+    assert_eq!(output.pages.len(), 2);
+    assert!(all_text(&output).contains("Hello"));
+
+    // An edit continues in the middle.
+    document.replace("main.tex", "Second", "Another");
+    let output = document.converge();
+    assert!(all_text(&output).contains("Another"));
+    // Words know their source, also on a magnified page.
+    let words = texts(&output);
+    let word = words.iter().find(|(text, _)| text.contains("nother"));
+    assert!(
+        word.is_some_and(|(_, span)| *span != SpanId::DETACHED),
+        "{words:?}"
+    );
+
+    let source = "\\input amstex\n\\documentstyle{amsppt}\n\\topmatter\\title Rings\\endtitle\\endtopmatter\n\
+                  \\document\nLet $\\Bbb R$ be\n\\enddocument\n";
+    let output = Document::text(source).converge();
+    assert_eq!(errors(&output), [""; 0]);
+    let text = all_text(&output);
+    assert!(text.contains("RINGS") && text.contains("Let"), "{text}");
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn fonts_that_metafont_draws_are_found() {
+    if !tex_dir().join("pdftex-plain.fmt.gz").exists() {
+        return;
+    }
+    let source = "\\documentclass{article}\n\\usepackage[T2A]{fontenc}\\usepackage{bbm}\n\
+                  \\begin{document}\nДа {\\Large $\\mathbbm{1}$}\n\\end{document}\n";
+    for xetex_only in [false, true] {
+        let mut config = config();
+        if xetex_only {
+            let bundle = OnlyXetex(DirectoryBundle::new(tex_dir()));
+            config = WasmTexConfig::with_bundle(Arc::new(bundle));
+            config.module_cache = self::config().module_cache;
+        }
+        let main = ("main.tex".to_owned(), source.as_bytes().to_vec());
+        let output = Document::new(vec![main], config).converge();
+        assert_eq!(messages(&output), "", "{xetex_only}");
+        let fonts = fonts(&output);
+        assert!(
+            fonts.iter().any(|name| name.starts_with("bbm")),
+            "{fonts:?}"
+        );
+        assert!(fonts.iter().any(|name| name == "sfrm1000"), "{fonts:?}");
+    }
+}
+
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn hyperref_accepts_the_options_of_dvi_programs() {
+    for option in ["ps2pdf", "dvipdfm", "dvips"] {
+        let source = format!(
+            "\\documentclass{{article}}\n\\usepackage[{option},pdftitle={{A, B}}]{{hyperref}}\n\
+             \\begin{{document}}\n\\url{{https://example.org}}\n\\end{{document}}\n"
+        );
+        let output = Document::text(&source).converge();
+        assert_eq!(errors(&output), [""; 0], "{option}");
+        let title = &output.properties.info.title;
+        assert_eq!(title.as_deref(), Some("A, B"), "{option}");
+        let mut items = output.pages[0].items.iter();
+        assert!(items.any(|item| matches!(item.kind, SceneKind::LinkAnnotation(_))));
+    }
 }
 
 #[test]

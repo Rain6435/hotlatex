@@ -115,6 +115,24 @@
 \do{tikz}\do{geometry}\do{microtype}\do{bookmark}\do{animate}\do{media9}\do{rotating}
 \do{hyperxmp}\do{transparent}\do{pdfpages}\do{pdflscape}\do{epstopdf-base}\do{epstopdf}\do{pdfcomment}
 \do{attachfile}\do{attachfile2}\do{embedfile}\do{ocgx2}\do{svg}\do{crop}\do{contour}\do{pict2e}
+% Documents for LaTeX with dvips or dvipdfm tell hyperref so, which it takes for a mistake here.
+\ExplSyntaxOn
+\AddToHook { package/hyperref/before }
+  {
+    \cs_gset_eq:NN \hlx_class_options: \@classoptionslist
+    \clist_map_inline:nn { dvipdfm, dvipdfmx, dvips, dvipsone, dviwindo, ps2pdf }
+      {
+        \clist_map_inline:nn { opt@hyperref.sty, @classoptionslist }
+          {
+            \cs_if_exist:cT {##1}
+              { \clist_if_in:cnT {##1} {#1} { \clist_gremove_all:cn {##1} {#1} } }
+          }
+      }
+  }
+\AddToHook { package/hyperref/after }
+  { \cs_gset_eq:NN \@classoptionslist \hlx_class_options: }
+\ExplSyntaxOff
+\catcode`\@=11
 % OpenType fonts need the other format. The page starts again with it when it finds this in the log.
 \AddToHook{package/fontspec/before}{%
   \immediate\write17{hlx: this document needs xelatex}\@@end

@@ -92,6 +92,8 @@ pub(crate) struct Pass {
     /// Name of the output files, as an absolute path without extension.
     output: String,
     format: PageFormat,
+    /// Whether the first checkpoint cannot wait for `\begin{document}`, which plain TeX lacks.
+    is_plain: bool,
     /// Position of the C stack at safe points.
     stack: Option<i32>,
     /// Where the engine's memory at the first checkpoint is kept.
@@ -114,6 +116,7 @@ impl Pass {
         stream: TexPageStream,
         job_name: &str,
         format: PageFormat,
+        is_plain: bool,
         last_edit: Option<Change>,
     ) -> Self {
         Self {
@@ -121,6 +124,7 @@ impl Pass {
             stream,
             output: format!("{WORK}/{job_name}"),
             format,
+            is_plain,
             stack: None,
             copy_address: None,
             checkpoints: Vec::new(),
@@ -341,7 +345,7 @@ fn wants_checkpoint(
         };
         let rest = source.get(position..).unwrap_or_default();
         // Everything that depends on the `.aux` file starts here.
-        if begins_document(rest) {
+        if begins_document(rest) || pass.is_plain && pass.checkpoints.is_empty() {
             return Ok(true);
         }
         let is_edited = pass.last_edit.as_ref().is_some_and(|edit| {

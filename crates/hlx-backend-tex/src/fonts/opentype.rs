@@ -1,4 +1,4 @@
-//! Builds OpenType files from Type 1 fonts and from members of font collections, because PDF
+//! Builds OpenType files from Type 1 fonts, fonts of pictures and members of font collections, because PDF
 //! embedding works on single OpenType fonts.
 
 use std::collections::BTreeMap;
@@ -8,7 +8,9 @@ use read_fonts::ps::agl;
 use read_fonts::ps::type1::Type1Font;
 use ttf_parser::RawFace;
 
-/// Type 1 font converted to OpenType.
+use super::pk::PkFont;
+
+/// Font converted to OpenType.
 #[derive(Debug)]
 pub(crate) struct ConvertedFont {
     pub(crate) bytes: Vec<u8>,
@@ -27,10 +29,7 @@ pub(crate) fn from_type1(data: &[u8], slant: f32, extend: f32) -> Option<Convert
         .ok()
         .filter(|upem| (16..=16384).contains(upem))?;
 
-    let mut names = Vec::new();
-    let mut advances = Vec::new();
-    let mut charstrings = Vec::new();
-    let mut bounds = Bounds::default();
+    let mut glyphs = Glyphs::default();
     for gid in 0..u32::from(glyph_count) {
         let gid = read_fonts::types::GlyphId::new(gid);
         let mut pen = CharstringPen::new(slant, extend);
@@ -42,18 +41,15 @@ pub(crate) fn from_type1(data: &[u8], slant: f32, extend: f32) -> Option<Convert
                 0.0
             }
         };
-        bounds.include(&pen.bounds);
-        advances.push(advance.round().clamp(0.0, f32::from(u16::MAX)) as u16);
-        charstrings.push(pen.finish(advance));
-        names.push(font.glyph_name(gid).unwrap_or(".notdef").to_owned());
+        glyphs.push(font.glyph_name(gid).unwrap_or(".notdef"), advance, pen);
     }
 
     let mut unicode = BTreeMap::new();
-    for (gid, name) in names.iter().enumerate().skip(1) {
+    for (gid, name) in glyphs.names.iter().enumerate().skip(1) {
         if let Some(ch) = agl::name_to_char(name) {
             // `A` wins over variants such as `A.alt`.
             let slot = unicode.entry(u32::from(ch)).or_insert(gid as u16);
-            if !name.contains('.') && names[usize::from(*slot)].contains('.') {
+            if !name.contains('.') && glyphs.names[usize::from(*slot)].contains('.') {
                 *slot = gid as u16;
             }
         }
@@ -81,7 +77,6 @@ pub(crate) fn from_type1(data: &[u8], slant: f32, extend: f32) -> Option<Convert
     if extend != 1.0 {
         ps_name.push_str("-Extended");
     }
-    let bbox = bounds.rounded();
     let italic_angle = font.italic_angle() as f32 - slant.atan().to_degrees();
     let name_table = name_table(&[
         (0, font.notice().unwrap_or_default()),
@@ -89,30 +84,100 @@ pub(crate) fn from_type1(data: &[u8], slant: f32, extend: f32) -> Option<Convert
         (4, font.full_name().unwrap_or(&ps_name)),
         (6, &ps_name),
     ]);
-    let tables = vec![
-        (*b"CFF ", cff_table(&ps_name, bbox, &names, &charstrings)),
-        (*b"cmap", cmap_table(&unicode)),
-        (*b"head", head_table(units_per_em, bbox)),
-        (*b"hhea", hhea_table(bbox, &advances)),
-        (
-            *b"hmtx",
-            advances
-                .iter()
-                .flat_map(|advance| [advance.to_be_bytes(), [0, 0]].concat())
-                .collect(),
-        ),
-        (
-            *b"maxp",
-            [&0x5000u32.to_be_bytes()[..], &glyph_count.to_be_bytes()].concat(),
-        ),
-        (*b"name", name_table),
-        (*b"post", post_table(italic_angle, font.is_fixed_pitch())),
-    ];
+    let post_table = post_table(italic_angle, font.is_fixed_pitch());
     Some(ConvertedFont {
-        bytes: build_sfnt(*b"OTTO", tables),
-        glyph_names: names,
+        bytes: glyphs.sfnt(&ps_name, units_per_em, &unicode, name_table, post_table),
+        glyph_names: glyphs.names,
         encoding,
     })
+}
+
+/// Converts a font of pictures (PK) to OpenType with CFF outlines along the edges of the dots.
+/// Its codes for letters and digits are taken for ASCII.
+pub(crate) fn from_pk(data: &[u8], name: &str) -> Option<ConvertedFont> {
+    const UNITS_PER_EM: u16 = 1000;
+    let font = PkFont::parse(data)?;
+    let scale = f32::from(UNITS_PER_EM) / font.dots_per_em;
+    let mut glyphs = Glyphs::default();
+    glyphs.push(".notdef", 0.0, CharstringPen::new(0.0, 1.0));
+    let mut encoding = vec![0; 256];
+    let mut unicode = BTreeMap::new();
+    for ((code, picture), gid) in font.characters.iter().zip(1u16..) {
+        let mut pen = CharstringPen::new(0.0, 1.0);
+        picture.draw(scale, &mut pen);
+        let glyph_name = if code.is_ascii_alphanumeric() {
+            unicode.insert(u32::from(*code), gid);
+            format!("uni{code:04X}")
+        } else {
+            format!("char{code}")
+        };
+        glyphs.push(&glyph_name, picture.advance * f32::from(UNITS_PER_EM), pen);
+        encoding[usize::from(*code)] = gid;
+    }
+    let name_table = name_table(&[(1, name), (4, name), (6, name)]);
+    Some(ConvertedFont {
+        bytes: glyphs.sfnt(
+            name,
+            UNITS_PER_EM,
+            &unicode,
+            name_table,
+            post_table(0.0, false),
+        ),
+        glyph_names: glyphs.names,
+        encoding,
+    })
+}
+
+/// Glyphs of a new font, in their order.
+#[derive(Default)]
+struct Glyphs {
+    names: Vec<String>,
+    advances: Vec<u16>,
+    charstrings: Vec<Vec<u8>>,
+    bounds: Bounds,
+}
+
+impl Glyphs {
+    fn push(&mut self, name: &str, advance: f32, pen: CharstringPen) {
+        self.bounds.include(&pen.bounds);
+        self.advances
+            .push(advance.round().clamp(0.0, f32::from(u16::MAX)) as u16);
+        self.charstrings.push(pen.finish(advance));
+        self.names.push(name.to_owned());
+    }
+
+    fn sfnt(
+        &self,
+        ps_name: &str,
+        units_per_em: u16,
+        unicode: &BTreeMap<u32, u16>,
+        name_table: Vec<u8>,
+        post_table: Vec<u8>,
+    ) -> Vec<u8> {
+        let bbox = self.bounds.rounded();
+        let glyph_count = self.names.len() as u16;
+        let cff = cff_table(ps_name, bbox, &self.names, &self.charstrings);
+        let tables = vec![
+            (*b"CFF ", cff),
+            (*b"cmap", cmap_table(unicode)),
+            (*b"head", head_table(units_per_em, bbox)),
+            (*b"hhea", hhea_table(bbox, &self.advances)),
+            (
+                *b"hmtx",
+                self.advances
+                    .iter()
+                    .flat_map(|advance| [advance.to_be_bytes(), [0, 0]].concat())
+                    .collect(),
+            ),
+            (
+                *b"maxp",
+                [&0x5000u32.to_be_bytes()[..], &glyph_count.to_be_bytes()].concat(),
+            ),
+            (*b"name", name_table),
+            (*b"post", post_table),
+        ];
+        build_sfnt(*b"OTTO", tables)
+    }
 }
 
 /// Copies one member of a font collection into a file of its own.
@@ -518,6 +583,7 @@ mod tests {
         assert!(from_type1(b"", 0.0, 1.0).is_none());
         assert!(from_type1(b"%!PS-AdobeFont-1.0: Broken", 0.0, 1.0).is_none());
         assert!(from_collection(b"ttcf", 0).is_none());
+        assert!(from_pk(&[247, 89, 0], "x").is_none());
     }
 
     #[derive(Default)]

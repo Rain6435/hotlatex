@@ -1,6 +1,6 @@
-//! Finds out which LaTeX format a document is written for.
+//! Finds out which TeX format a document is written for.
 
-/// LaTeX of one engine.
+/// Macros of TeX for one engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TexFormat {
     /// XeTeX with 8-bit fonts, for bundles without pdfTeX. It only looks like pdfLaTeX.
@@ -8,16 +8,19 @@ pub(crate) enum TexFormat {
     XeLatex,
     /// pdfLaTeX with its own engine.
     PdfTex,
+    /// Plain TeX with pdfTeX, on which AMS-TeX and others build.
+    Plain,
 }
 
 impl TexFormat {
-    pub(crate) const ALL: [Self; 3] = [Self::PdfLatex, Self::XeLatex, Self::PdfTex];
+    pub(crate) const ALL: [Self; 4] = [Self::PdfLatex, Self::XeLatex, Self::PdfTex, Self::Plain];
 
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::PdfLatex => "pdflatex",
             Self::XeLatex => "xelatex",
             Self::PdfTex => "pdftex-pdflatex",
+            Self::Plain => "pdftex-plain",
         }
     }
 
@@ -27,12 +30,16 @@ impl TexFormat {
             Self::PdfLatex => "/web2c/pdflatex.fmt",
             Self::XeLatex => "/web2c/xelatex.fmt",
             Self::PdfTex => "/web2c/pdftex-pdflatex.fmt",
+            Self::Plain => "/web2c/pdftex-plain.fmt",
         }
     }
 
     /// The format that `source` asks for.
     pub(crate) fn of(source: &[u8]) -> Self {
         let source = String::from_utf8_lossy(source);
+        if is_plain(&source) {
+            return Self::Plain;
+        }
         let preamble = source
             .split_once("\\begin{document}")
             .map_or(&*source, |(preamble, _)| preamble);
@@ -83,6 +90,45 @@ pub(crate) fn contained_files(source: &[u8]) -> Option<String> {
         rest = after;
     }
     (!files.is_empty()).then_some(files)
+}
+
+/// Whether the source is written for plain TeX or AMS-TeX. A file that shows neither is taken for LaTeX.
+fn is_plain(source: &str) -> bool {
+    // AMS-TeX uses the same command as LaTeX 2.09.
+    const LATEX: [&str; 6] = [
+        "\\documentclass",
+        "\\documentstyle",
+        "\\begin{",
+        "\\usepackage",
+        "\\RequirePackage",
+        "\\section",
+    ];
+    const PLAIN: [&str; 8] = [
+        "\\bye",
+        "\\end",
+        "\\magnification",
+        "\\hsize",
+        "\\vsize",
+        "\\headline",
+        "\\footline",
+        "\\beginsection",
+    ];
+    let is_command = |line: &str, command: &str| {
+        line.split(command).skip(1).any(|rest| {
+            command.ends_with('{') || !rest.starts_with(|next: char| next.is_ascii_alphabetic())
+        })
+    };
+    let mut found = false;
+    for line in source.lines().map(without_comment) {
+        if line.contains("\\input amstex") || line.contains("\\documentstyle{amsppt}") {
+            return true;
+        }
+        if LATEX.iter().any(|command| is_command(line, command)) {
+            return false;
+        }
+        found |= PLAIN.iter().any(|command| is_command(line, command));
+    }
+    found
 }
 
 /// Whether LaTeX source is written for XeLaTeX or LuaLaTeX. All else is taken for pdfLaTeX.
@@ -216,6 +262,28 @@ mod tests {
                 TexFormat::PdfLatex,
                 "{source}"
             );
+        }
+    }
+
+    #[test]
+    fn plain_tex_is_recognized() {
+        for source in [
+            "\\input amstex\n\\documentstyle{amsppt}\n\\begin{x}",
+            "Hello\n\\bye\n",
+            "\\magnification=\\magstep1\nText\n\\end",
+        ] {
+            let format = TexFormat::of(source.as_bytes());
+            assert_eq!(format, TexFormat::Plain, "{source}");
+        }
+        for source in [
+            "Hello",
+            "% \\bye\nHello",
+            "\\input preamble\n\\begin{document}\\bye\\end{document}",
+            "\\hsize=3in\\documentstyle[12pt]{article}",
+            "\\endinput",
+        ] {
+            let format = TexFormat::of(source.as_bytes());
+            assert_eq!(format, TexFormat::PdfLatex, "{source}");
         }
     }
 

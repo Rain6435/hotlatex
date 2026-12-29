@@ -43,23 +43,24 @@ export function start(
   );
 }
 
-function makeFormat(site: string): void {
+function makeFormat(site: string, name: string): void {
   const work: WorkFiles = new Map([
-    ['/work/pdflatex.ini', readFileSync(new URL('pdflatex.ini', import.meta.url))],
+    [`/work/${name}.ini`, readFileSync(new URL(`${name}.ini`, import.meta.url))],
     // Bytes above 127 go into the log and the `.aux` file as they are, as with TeX Live's format.
     ['/work/cp227.tcx', readFileSync(TRANSLATION)],
   ]);
-  const engine = start(openSite(site), ['-ini', '-etex', '-translate-file=cp227.tcx', 'pdflatex.ini'], work);
+  const options = ['-ini', '-etex', '-translate-file=cp227.tcx', `${name}.ini`];
+  const engine = start(openSite(site), options, work);
   const status = engine.call('_start');
-  const dumped = engine.output('/work/pdflatex.fmt');
+  const dumped = engine.output(`/work/${name}.fmt`);
   if (status !== 0 || dumped.length === 0) {
     console.error(engine.terminal.slice(-3000));
     process.exit(1);
   }
   // pdfTeX compresses formats lightly. It also reads plain ones, which start faster.
   const format = gunzipSync(dumped);
-  writeFileSync(join(site, 'pdftex-pdflatex.fmt.gz'), gzipSync(format, { level: 9 }));
-  console.log(`pdflatex.fmt: ${format.length} bytes`);
+  writeFileSync(join(site, `pdftex-${name}.fmt.gz`), gzipSync(format, { level: 9 }));
+  console.log(`${name}.fmt: ${format.length} bytes`);
 }
 
 /** Reads the files of a project; TeX's own output from earlier runs is left out. */
@@ -141,7 +142,8 @@ if (import.meta.main ?? process.argv[1] === import.meta.filename) {
     Date.now = () => now;
   }
   if (command === 'format' && site) {
-    makeFormat(site);
+    makeFormat(site, 'pdflatex');
+    makeFormat(site, 'plain');
   } else if (command === 'compile' && site && main && output) {
     compile(site, main, output);
   } else {

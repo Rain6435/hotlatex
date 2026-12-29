@@ -51,6 +51,7 @@ for header in "$N/w2c/c-auto.h:w2c" "$NATIVE/texk/kpathsea/c-auto.h:kpathsea"; d
 done
 cp "$NATIVE"/texk/kpathsea/{paths.h,kpathsea.h} "$GEN/kpathsea"
 cp "$W2C/lib/texmfmp.c" "$GEN/lib"
+cp "$W2C/pdftexdir/writet3.c" "$GEN"
 python3 -I "$HERE/hooks.py" "$GEN"
 
 # --- Compile -------------------------------------------------------------------------------------
@@ -92,9 +93,9 @@ kpathsea=$(sed -n '/^libkpathsea_la_SOURCES = /,/[^\\]$/p' "$TL/texk/kpathsea/Ma
 add kpathsea "-DHAVE_CONFIG_H -DMAKE_KPSE_DLL=0 -I$GEN -I$GEN/kpathsea -I$TL/texk -I$TL/texk/kpathsea" \
     $(printf "$TL/texk/kpathsea/%s " $kpathsea getopt.c getopt1.c xfseeko.c xftello.c)
 add web2c "$TEX_INC" "$W2C"/lib/{basechsuffix,chartostring,coredump,eofeoln,fprintreal,input2int,inputint,main,openclose,printversion,setupvar,uexit,usage,version,zround}.c
-add pdftex "$TEX_INC $XPDF_INC $SYNCTEX -DHLX_PDFTEX" "$GEN"/{pdftex0,pdftexini,pdftex-pool}.c \
+add pdftex "$TEX_INC $XPDF_INC $SYNCTEX -DHLX_PDFTEX" "$GEN"/{pdftex0,pdftexini,pdftex-pool,writet3}.c \
     "$W2C/pdftexdir/pdftexextra.c" "$W2C/synctexdir/synctex.c" "$W2C/libmd5/md5.c" \
-    "$W2C"/pdftexdir/{avl,avlstuff,epdf,mapfile,pkin,subfont,tounicode,utils,vfpacket,writeenc,writefont,writeimg,writejbig2,writejpg,writepng,writet1,writet3,writettf,writezip}.c \
+    "$W2C"/pdftexdir/{avl,avlstuff,epdf,mapfile,pkin,subfont,tounicode,utils,vfpacket,writeenc,writefont,writeimg,writejbig2,writejpg,writepng,writet1,writettf,writezip}.c \
     "$W2C/pdftexdir/pdftoepdf.cc" "$HERE/../xetex-wasm/src/host.c" "$HERE/src/pages.c"
 
 if [ -s "$JOB_LIST" ]; then

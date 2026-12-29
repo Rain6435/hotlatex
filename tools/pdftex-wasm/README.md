@@ -18,7 +18,7 @@ apt-get install dpkg-dev g++ bison libpng-dev zlib1g-dev texlive-latex-base
 site=/tmp/xetex-wasm/site
 OUT=$site ./build-engine.sh                  # pdftex.wasm and pdftex-exnref.wasm
 (cd ../../web && npm ci)                     # run.ts uses modules of the web app
-node run.ts format $site                     # pdftex-pdflatex.fmt.gz
+node run.ts format $site                     # pdftex-pdflatex.fmt.gz and pdftex-plain.fmt.gz
 node run.ts compile $site main.tex output/   # all passes, with BibTeX
 ```
 
@@ -29,7 +29,7 @@ Make the format again after each change of the engine or of TeX Live. With `SOUR
 `run.ts` sets a document at that time, which helps to compare its PDF with one from TeX Live.
 
 `hlx --tex-dir $site` uses pdfTeX once `pdftex-exnref.wasm` and `pdftex-pdflatex.fmt.gz` are in the
-directory, and XeTeX for documents that need it. Remove them to go back to XeTeX for all.
+directory, and XeTeX for documents that need it. Plain TeX and AMS-TeX need `pdftex-plain.fmt.gz`. Remove them to go back to XeTeX for all.
 
 ## How it works
 
@@ -41,15 +41,15 @@ directory, and XeTeX for documents that need it. Remove them to go back to XeTeX
   names of link targets, and the resources that `pgf` shares.
 - pdfTeX fills in the length of each PDF stream after it has written the stream, so its host has to
   support writes at an earlier position. This never happens across a safe point.
-- `texmf.cnf` differs from the one for XeTeX in the search path, and `pdflatex.ini` is that of TeX
-  Live.
+- `texmf.cnf` differs from the one for XeTeX in the search path, and `pdflatex.ini` and
+  `plain.ini` are those of TeX Live.
 
 ## Limits
 
-- The limits of the packed TeX Live apply: Biber, MakeIndex and shell escape are missing, and
-  so are some languages.
+- The limits of the packed TeX Live apply: Biber, MakeIndex and shell escape are missing.
 - pdfTeX reads no EPS figures itself. `hlx` converts them when LaTeX asks for the result.
-- Fonts without outlines need `mktexpk`, which is missing.
+- With `HLX_PAGES`, pdfTeX does not embed fonts that exist only as pictures, since `hlx` draws them.
+  `run.ts compile` ends with an error for most of them, because `make-fonts.py` makes only one size.
 
 ## Licence
 

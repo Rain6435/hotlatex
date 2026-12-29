@@ -3,10 +3,11 @@
 //! XDV names two kinds of fonts. *Native* fonts are OpenType files given by path, with text already
 //! turned into glyph IDs. *TeX* fonts (`cmmi10`, `ptmr8t`) are given by name: their metrics are in a
 //! `.tfm` file, and `pdftex.map` names the Type 1 file with the outlines, unless a virtual font
-//! (`.vf`) assembles the characters from other TeX fonts.
+//! (`.vf`) assembles the characters from other TeX fonts. Some fonts only exist as pictures (`.pk`).
 
 mod map;
 mod opentype;
+mod pk;
 mod tfm;
 
 use std::collections::{BTreeMap, HashMap};
@@ -26,6 +27,9 @@ use self::tfm::{Tfm, VirtualFont};
 
 /// Font map that `xdvipdfmx` and pdfTeX read.
 const FONT_MAP: &str = "pdftex.map";
+
+/// Dots per inch of the fonts of pictures that are used, at any size. It is the setting of TeX Live.
+const PICTURE_RESOLUTION: u32 = 600;
 
 /// Virtual fonts may use other virtual fonts; deeper nesting than this is a cycle.
 const MAX_VIRTUAL_DEPTH: usize = 8;
@@ -339,6 +343,13 @@ impl FontLoader {
         if let Some(shape) = self.load_outline_shape(&entry, files) {
             return (shape, None);
         }
+        let picture = MapEntry {
+            font_file: format!("{name}.{PICTURE_RESOLUTION}pk"),
+            ..entry
+        };
+        if let Some(shape) = self.load_outline_shape(&picture, files) {
+            return (shape, None);
+        }
         let font = self.substitute(name);
         self.remember(&font);
         let glyphs = encode_by_unicode(&font);
@@ -388,7 +399,11 @@ impl FontLoader {
                 let font = OutlineFont::new(bytes, &name).ok()?;
                 return Some((Arc::new(font), None));
             }
-            let mut converted = opentype::from_type1(&bytes, entry.slant, entry.extend)?;
+            let mut converted = if pk::is_pk(&bytes) {
+                opentype::from_pk(&bytes, &name)?
+            } else {
+                opentype::from_type1(&bytes, entry.slant, entry.extend)?
+            };
             let bytes = std::mem::take(&mut converted.bytes);
             let font = OutlineFont::new(bytes.into(), &name).ok()?;
             Some((Arc::new(font), Some(Arc::new(converted))))

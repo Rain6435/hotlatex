@@ -1,6 +1,8 @@
 """Packs a TeX Live installation into static files that the web app downloads piece by piece.
 
-Usage: pack.py OUTPUT_DIRECTORY
+Usage: pack.py OUTPUT_DIRECTORY [FONTS]
+
+FONTS is the folder that make-fonts.py filled.
 
 Small files that are used together, such as a LaTeX package, share one blob; font outlines get a
 blob each. Blobs are gzip files named after their contents, so they can be cached forever.
@@ -23,15 +25,17 @@ ROOTS = [
     pathlib.Path("/var/lib/texmf"),
 ]
 
-# What XeLaTeX and BibTeX read, by directory below a root.
+# What the engines and BibTeX read, by directory below a root.
 WANTED = re.compile(
-    r"^(tex/(latex|generic|xelatex|xetex|plain)|bibtex/(bib|bst|csf)"
-    r"|fonts/(opentype|truetype|type1|tfm|vf|enc|cmap|map|misc))/"
+    r"^(tex/(latex|generic|xelatex|xetex|plain|amstex)|bibtex/(bib|bst|csf)"
+    r"|fonts/(opentype|truetype|type1|tfm|vf|pk|enc|cmap|map|misc))/"
 )
 UNWANTED = re.compile(
     r"(^|/)(README|CHANGES|ls-R.*|[^/]*\.(md|log|dtx|ins|afm|pfm|lua))$"
     r"|^tex/latex/tex-ini-files/|^fonts/map/(dvipdfm|dvipdfmx|dvips|glyphlist|vtex|dvipdfm-x)/"
     r"|^tex/generic/context/|^fonts/.*\.pdf$"
+    # Metrics that only the Japanese engines read.
+    r"|^fonts/(vf|tfm)/(ptex-fonts|uptex-fonts|public/(japanese-otf[^/]*|jlreq|morisawa|pxufont|zhmetrics-uptex))/"
 )
 
 # `texlive-fonts-extra` is larger than everything else together, so only its common families and
@@ -77,11 +81,11 @@ def extra_font_directories():
     }
 
 
-def collect():
+def collect(roots):
     """Returns the files of the tree, as {path: source}."""
     skipped = extra_font_directories()
     files = {}
-    for root in ROOTS:
+    for root in roots:
         for source in root.rglob("*"):
             path = source.relative_to(root).as_posix()
             if not WANTED.match(path) or UNWANTED.search(path) or not source.is_file():
@@ -190,7 +194,8 @@ def write_licenses(output, files):
         rows.append(f"{package} {version}\n    licences: {source}.txt\n"
                     f"    source: https://launchpad.net/ubuntu/+source/{source}/{version}\n")
     (licenses / "PACKAGES.txt").write_text(
-        "The fonts, macros and styles in ../blobs come unchanged from these Ubuntu packages.\n\n"
+        "The fonts, macros and styles in ../blobs come unchanged from these Ubuntu packages.\n"
+        "Metafont made the pictures in fonts/pk and the metrics in fonts/tfm/public/cm-super from them.\n\n"
         + "\n".join(rows),
         encoding="utf-8",
     )
@@ -199,7 +204,8 @@ def write_licenses(output, files):
 def main():
     output = pathlib.Path(sys.argv[1])
     (output / "blobs").mkdir(parents=True, exist_ok=True)
-    files = collect()
+    fonts = [pathlib.Path(argument).resolve() / "texmf" for argument in sys.argv[2:3]]
+    files = collect(ROOTS + fonts)
 
     generated = output / "generated"
     generated.mkdir(exist_ok=True)

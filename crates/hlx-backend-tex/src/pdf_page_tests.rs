@@ -4,6 +4,7 @@ use hlx_scene::{Color, LinkTarget, SceneItem};
 
 use super::*;
 use crate::backend::TexBridgeConfig;
+use hlx_span::SpanId;
 
 /// A page as pdfTeX writes it: object 3 with the content 2, and `others`.
 fn page_file(content: &str, entries: &str, others: &str) -> Vec<u8> {
@@ -115,6 +116,47 @@ fn links_and_their_targets_are_read() {
     assert_eq!(name, "a)b");
     assert_eq!(rect(&page.items[0]), [10.0, 80.0, 30.0, 90.0]);
     assert_eq!(reader.pages.destinations().get("a)b"), Some(&(0, 40.0)));
+}
+
+#[test]
+fn magnified_pages_are_not_one_group() {
+    let mut reader = Reader::new();
+    let pdf = page_file(
+        "2 0 0 2 0 0 cm 10 20 30 5 re f q 0 1 -1 0 40 0 cm 0 0 5 5 re f Q",
+        "",
+        "",
+    );
+    let page = reader.page(&pdf, "P\t3\n");
+    assert_eq!(page.items.len(), 2);
+    assert_eq!(rect(&page.items[0]), [20.0, 50.0, 80.0, 60.0]);
+    assert_eq!(rect(&page.items[1]), [70.0, 90.0, 80.0, 100.0]);
+
+    let glyph = PositionedGlyph {
+        glyph_id: 1,
+        x_advance: 5.0,
+        x_offset: 0.0,
+        y_offset: 0.0,
+        unicode_cluster: "a".to_owned(),
+    };
+    let run = SceneKind::GlyphRun(GlyphRun {
+        font: hlx_scene::FontId(0),
+        font_size_pt: 10.0,
+        color: Color::BLACK,
+        origin: Point { x: 10.0, y: 20.0 },
+        glyphs: vec![glyph],
+    });
+    let area = Rect::new(10.0, 12.0, 5.0, 10.0).unwrap();
+    let item = SceneItem::new(hlx_scene::ItemId(1), area, SpanId::DETACHED, None, run).unwrap();
+    let bigger = magnify(
+        item,
+        Transform2D::new([2.0, 0.0, 0.0, 2.0, 0.0, -100.0]).unwrap(),
+    );
+    assert_eq!(rect(&bigger), [20.0, -76.0, 30.0, -56.0]);
+    let SceneKind::GlyphRun(run) = bigger.kind else {
+        panic!("{bigger:?}");
+    };
+    assert_eq!((run.font_size_pt, run.glyphs[0].x_advance), (20.0, 10.0));
+    assert_eq!((run.origin.x, run.origin.y), (20.0, -60.0));
 }
 
 #[test]

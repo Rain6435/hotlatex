@@ -84,3 +84,10 @@ edit(
     ),
     (r"\A", "#include <stdio.h>\nvoid hlx_line_read (FILE *file);\n"),
 )
+# The host draws fonts of pictures itself, from the one resolution that make-fonts.py makes. pdfTeX
+# would need a file for every size.
+edit(
+    "writet3.c",
+    (r"(#include <kpathsea/magstep.h>)", r"\1\nint hlx_for_pages (void);"),
+    (r"(\nstatic boolean writepk\(internalfontnumber f\)\n\{.*?    integer dpi;\n)", r"\1    if (hlx_for_pages ())\n        return false;\n"),
+)
