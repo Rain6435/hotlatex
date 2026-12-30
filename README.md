@@ -25,7 +25,7 @@ cargo build --release -p hlx-cli
 ./target/release/hlx watch paper.tex     # updates the PDF on every save
 ```
 
-`hlx --help` lists the other commands. To embed the engine in an app, start from [`examples/c_embed/main.c`](examples/c_embed/main.c) and [`include/hotlatex.h`](include/hotlatex.h).
+`hlx --help` lists the other commands. To use hotlatex in a web app, a native app, a script or a server, see [docs/INTEGRATING.md](docs/INTEGRATING.md).
 
 `hlx` typesets with real pdfLaTeX, XeLaTeX or LuaLaTeX, whichever the document needs. It downloads the engine, packages and fonts when a document first uses them, often about 25 MB, and keeps them, so later runs work offline. To use your own copy, build it with [`tools/xetex-wasm`](tools/xetex-wasm/README.md) and name its folder with `--tex-dir`, or its server with `HLX_TEX_URL`.
 
@@ -33,6 +33,7 @@ cargo build --release -p hlx-cli
 
 ## Documentation
 
+- **[docs/INTEGRATING.md](docs/INTEGRATING.md):** How to use hotlatex in your app or project.
 - **[CHANGELOG.md](CHANGELOG.md):** What each release adds, and the known limits of each backend.
 - **[ARCHITECTURE.md](ARCHITECTURE.md):** Full technical architecture, backend trade-off analysis, PDF standards & regulatory contracts, and system data flow.
 - **[docs/tasks/README.md](docs/tasks/README.md):** The 22 engineering specifications (`T01`–`T22`) that hotlatex was built from, mostly by coding agents.
