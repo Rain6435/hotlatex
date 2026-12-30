@@ -1,5 +1,6 @@
 import './styles.css';
 
+import { simulateReply } from './latex/simulatedAi.ts';
 import { getSampleTemplates, type SampleTemplate } from './templates/samples.ts';
 import { TEX_BASE_URL } from './tex/location.ts';
 import type { ExportPdfMode, TypesettingEngine } from './types/protocol.ts';
@@ -81,7 +82,13 @@ editorFileLabel.textContent = activeTemplate.rootPath;
 const editorHint = document.createElement('span');
 editorHint.className = 'pane-hint';
 editorHint.textContent = 'UTF-8 delta sync · Move the cursor to highlight a word in the PDF';
-editorSubheader.append(editorFileLabel, editorHint);
+const suggestButton = document.createElement('button');
+suggestButton.type = 'button';
+suggestButton.className = 'toggle-btn suggest-btn';
+suggestButton.textContent = 'Simulate AI edit';
+suggestButton.title =
+  'Streams a fixed reply, as a language model would, over the selection or at the cursor';
+editorSubheader.append(editorFileLabel, editorHint, suggestButton);
 
 const editorHost = document.createElement('div');
 editorHost.className = 'editor-host';
@@ -288,7 +295,7 @@ async function syncWorkerText(): Promise<void> {
   const gen = openGeneration;
   const fileId = activeFileId;
   const before = workerText;
-  const after = editor.getValue();
+  const after = editor.getCompileValue();
   const edit = computeMinimalUtf8Edit(before, after);
   if (edit === null) {
     return;
@@ -348,7 +355,7 @@ async function openDocument(reportsFailure: boolean): Promise<void> {
     showLoading('Loading LaTeX…');
   }
 
-  const source = editor.getValue();
+  const source = editor.getCompileValue();
   try {
     const res = await worker.openRoot(
       activeTemplate.rootPath,
@@ -515,6 +522,10 @@ const editor = new LatexEditor({
         // Ignore transient forward-sync lookup errors during rapid edits.
       });
   },
+});
+
+suggestButton.addEventListener('click', () => {
+  simulateReply(editor.suggestAtSelection());
 });
 
 const viewer = new PdfCanvasViewer({

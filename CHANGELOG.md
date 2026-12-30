@@ -17,6 +17,7 @@
 - Tries again when a download of the full LaTeX engine fails or stalls.
 - Keeps the finished bibliography (`.bbl`) of a project whose `.bib` file is missing, as in most papers from arXiv.
 - Opens your own `.tex` files and zipped projects, such as those from Overleaf.
+- Typesets a reply of a language model while it arrives: it replaces the selection, or goes in at the cursor, and can be accepted or rejected. Half-written LaTeX is completed for the preview only. "Simulate AI edit" shows it with a fixed reply; an app connects its own model to `LatexEditor.suggest`.
 
 - Shows edits sooner with full LaTeX: in a 130-page document, a change shows after about 60 ms instead of 190, because typing no longer waits for work on later pages.
 - Needs about 40% less memory with full LaTeX, and opens documents faster.

@@ -787,3 +787,52 @@ body,
     max-width: none;
   }
 }
+
+/* A reply of a language model that has not been accepted yet. */
+.suggest-btn {
+  height: 22px;
+  font-size: 11px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.cm-suggestion-old {
+  background: var(--error-soft);
+  text-decoration: line-through;
+}
+
+.cm-suggestion {
+  margin: 2px 12px;
+  border-left: 3px solid var(--success);
+  background: var(--success-soft);
+}
+
+.cm-suggestion-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  font-size: 11px;
+}
+
+.cm-suggestion-status {
+  flex: 1;
+  color: var(--text-secondary);
+}
+
+.cm-suggestion button {
+  padding: 1px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.cm-suggestion pre {
+  margin: 0;
+  padding: 2px 8px 6px;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
