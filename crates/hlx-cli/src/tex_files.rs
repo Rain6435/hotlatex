@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::Once;
+use std::sync::{Arc, Once};
 use std::time::Duration;
 
 use flate2::read::GzDecoder;
@@ -59,7 +59,9 @@ impl TexFiles {
     }
 
     fn new(url: &str, cache: PathBuf) -> Self {
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let tls = ureq::tls::TlsConfig::builder()
+            .unversioned_rustls_crypto_provider(provider)
             .root_certs(ureq::tls::RootCerts::PlatformVerifier)
             .build();
         let config = Agent::config_builder()
