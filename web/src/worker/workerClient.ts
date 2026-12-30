@@ -48,9 +48,11 @@ export class HlxWorkerClient {
   private readonly worker: Worker;
   private nextId = 1;
   private readonly pending = new Map<number, PendingEntry>();
+  private readonly onDownload: (bytes: number) => void;
 
   /** `onDownload` gets the bytes downloaded so far whenever TeX or its packages are loading. */
-  constructor(private readonly onDownload: (bytes: number) => void = () => {}) {
+  constructor(onDownload: (bytes: number) => void = () => {}) {
+    this.onDownload = onDownload;
     this.worker = new Worker(new URL('./hlx.worker.ts', import.meta.url), {
       type: 'module',
     });
