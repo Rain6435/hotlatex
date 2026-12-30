@@ -30,6 +30,15 @@ import { latexAutocomplete } from '../latex/autocomplete.ts';
 import { parseBibSources, type ReferenceTarget } from '../latex/references.ts';
 import type { Utf8EditDelta, WasmDiagnostic } from '../types/protocol.ts';
 import { lineColUtf16ToUtf8Col, utf16RangeToUtf8Range } from '../utils/utf8.ts';
+import {
+  compiledText,
+  endSuggestion,
+  mapLine,
+  startSuggestion,
+  suggestionField,
+  suggestions,
+  type SuggestionStream,
+} from './suggestion.ts';
 
 const externalReloadAnnotation = Annotation.define<boolean>();
 
@@ -299,6 +308,14 @@ export class LatexEditor {
         }
       }
 
+      // A suggestion changes what is typeset without changing the document.
+      if (
+        !update.docChanged &&
+        update.startState.field(suggestionField) !== update.state.field(suggestionField)
+      ) {
+        options.onEdit([], update.state.doc.toString());
+      }
+
       if (update.selectionSet && !isReload) {
         this.scheduleCursorSync(update.state);
       }
@@ -319,6 +336,7 @@ export class LatexEditor {
           highlightSelectionMatches({ minSelectionLength: 3 }),
           lintGutter(),
           latexLanguage,
+          suggestions,
           latexAutocomplete(() => this.citationSources),
           EditorView.lineWrapping,
           this.themeCompartment.of(isDark ? darkTheme : lightTheme),
@@ -341,11 +359,44 @@ export class LatexEditor {
     return this.view.state.doc.toString();
   }
 
+  /** The text to typeset: that of the editor, with a pending suggestion in its place. */
+  getCompileValue(): string {
+    return compiledText(this.view.state);
+  }
+
+  /**
+   * Starts a suggestion that replaces the selection, or inserts at the cursor. For an empty
+   * selection outside of the document body, it goes to the end of the body.
+   */
+  suggestAtSelection(): SuggestionStream {
+    const { from, to } = this.view.state.selection.main;
+    let at = { from, to };
+    if (from === to) {
+      const text = this.view.state.doc.toString();
+      const begin = text.indexOf('\\begin{document}');
+      const end = text.lastIndexOf('\\end{document}');
+      const line = this.view.state.doc.lineAt(from);
+      const inBody = begin < 0 || (from > begin && (end < 0 || from <= end));
+      const pos = inBody ? (from === line.from ? from : line.to) : end >= 0 ? end : text.length;
+      at = { from: pos, to: pos };
+    }
+    const stream = startSuggestion(this.view, at.from, at.to);
+    this.view.dispatch({ effects: EditorView.scrollIntoView(at.from, { y: 'center' }) });
+    return stream;
+  }
+
+  /** As `suggestAtSelection`, for a range of the document. */
+  suggest(from: number, to = from): SuggestionStream {
+    return startSuggestion(this.view, from, to);
+  }
+
   setDocument(text: string): void {
+    endSuggestion(this.view, false);
     this.view.dispatch({
       changes: { from: 0, to: this.view.state.doc.length, insert: text },
       selection: EditorSelection.cursor(0),
       annotations: externalReloadAnnotation.of(true),
+      filter: false,
     });
   }
 
@@ -374,7 +425,8 @@ export class LatexEditor {
       if (!d.location) {
         continue;
       }
-      const lineNum = Math.max(1, Math.min(doc.lines, d.location.line + 1));
+      const source = mapLine(this.view.state, d.location.line, true);
+      const lineNum = Math.max(1, Math.min(doc.lines, source + 1));
       const line = doc.line(lineNum);
       const from = Math.min(
         line.to,
@@ -396,6 +448,7 @@ export class LatexEditor {
     this.view.dispatch(setDiagnostics(this.view.state, cmDiagnostics));
   }
 
+  /** Positions given to `jumpTo` and `selectRange` are those of the typeset text. */
   jumpTo(line0: number, colUtf16: number): void {
     this.selectRange(line0, colUtf16, line0, colUtf16);
   }
@@ -415,8 +468,9 @@ export class LatexEditor {
       window.clearTimeout(this.cursorTimer);
       this.cursorTimer = null;
     }
-    const from = this.positionAt(startLine0, startColUtf16);
-    const to = Math.max(from, this.positionAt(endLine0, endColUtf16));
+    const source = (line: number): number => mapLine(this.view.state, line, true);
+    const from = this.positionAt(source(startLine0), startColUtf16);
+    const to = Math.max(from, this.positionAt(source(endLine0), endColUtf16));
 
     this.view.dispatch({
       selection: EditorSelection.range(from, to),
@@ -453,7 +507,7 @@ export class LatexEditor {
       const line = state.doc.lineAt(head);
       const colUtf16 = head - line.from;
       const colUtf8 = lineColUtf16ToUtf8Col(line.text, colUtf16);
-      this.onCursorMove(line.number - 1, colUtf8);
+      this.onCursorMove(mapLine(state, line.number - 1), colUtf8);
     }, 60);
   }
 }
