@@ -99,6 +99,11 @@ cbindgen = "0.29.4"
 # TeX engines in WebAssembly
 flate2 = "1.1.11"
 sha2 = "0.10.9"
+directories = "6.0.0"
+ureq = { version = "3", default-features = false, features = ["platform-verifier", "rustls-no-provider", "win-system-proxy"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+# Only for this feature, without which building on Windows needs the assembler NASM.
+aws-lc-rs = { version = "1.20", features = ["prebuilt-nasm"] }
 wasmtime = { version = "52.0.1", default-features = false, features = [
     "cache",
     "cranelift",

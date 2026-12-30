@@ -108,6 +108,7 @@ The order and the owners are in the [plan](M7-plan.md). The choice of engine is 
 | **T33** | [T33-luahbtex.md](T33-luahbtex.md) | `hlx-backend-wasmtex`, `hlx-backend-tex`, `hlx-pdf-inc`, `web/`, `tools/luatex-wasm` (new), `tools/xetex-wasm` | T26, T28, T29, T32 |
 | **T34** | [T34-latex-dvips.md](T34-latex-dvips.md) | `hlx-ps`, `hlx-backend-tex`, `hlx-backend-wasmtex`, `web/`, `tools/pdftex-wasm` | T26, T27, T29 |
 | **T35** | [T35-code-listings-and-externalized-pictures.md](T35-code-listings-and-externalized-pictures.md) | `hlx-shell` (new), `hlx-backend-wasmtex`, `hlx-wasm`, `web/`, `tools/pygments-wasm` (new), `tools/xetex-wasm` | T29, T32, T34 |
+| **T36** | [T36-full-latex-by-default.md](T36-full-latex-by-default.md) | `hlx-cli`, `tools/xetex-wasm` | T25, T26 |
 
 
 ## Agent Execution Protocol

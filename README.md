@@ -9,13 +9,13 @@ An embeddable **Rust** (with a stable **C ABI**) hot-reloading LaTeX-to-PDF engi
 - **Dual-Track Pluggable Compiler Backends (`hlx-backend`):**
   1. **Pure-Rust Incremental Frontend (`hlx-backend-rust`):** `tree-sitter-latex` + `comemo` constrained memoization for sub-20 ms cross-platform & WASM-ready hot-reloading.
   2. **Checkpointed TeX Bridge (`hlx-backend-tex`):** TeXpresso-style `fork()`/CoW snapshot orchestration + XDV-to-Scene translation, for documents that need real LaTeX packages, TikZ or journal templates. Runs on Linux and macOS, and needs a TeX installation with TeXpresso's `texpresso-xetex`.
-  3. **TeX in WebAssembly (`hlx-backend-wasmtex`):** the pdfTeX, LuaHBTeX and XeTeX of the web editor in a [Wasmtime](https://wasmtime.dev) sandbox, for full LaTeX without an installed TeX. Needs the files built by [`tools/xetex-wasm`](tools/xetex-wasm/README.md) and, to compile it, Rust 1.98. Tested on Linux only.
+  3. **TeX in WebAssembly (`hlx-backend-wasmtex`):** the pdfTeX, LuaHBTeX and XeTeX of the web editor in a [Wasmtime](https://wasmtime.dev) sandbox, for full LaTeX without an installed TeX. The default of `hlx`, which downloads the engines, packages and fonts that a document needs. Compiling it needs Rust 1.98. Tested on Linux only.
 - **Standards-Compliant Export (`hlx-pdf-inc`):** Compacted single-xref export supporting **ISO 32000-2 (PDF 2.0)**, **PDF/A-4 (ISO 19005-4)**, and **PDF/UA-2 (ISO 14289-2)** Tagged PDFs with proper font subsetting.
 - **Embeddable C SDK (`hlx-ffi`):** Opaque-handle C ABI with auto-generated `include/hotlatex.h` for embedding in C/C++, Swift, Electron/Node, Python, or custom native viewers.
 
 ## Quick Start
 
-You need [Rust](https://rustup.rs) and a C compiler. The built-in backend needs no TeX installation.
+You need [Rust](https://rustup.rs) 1.98 or newer and a C compiler, but no TeX installation.
 
 ```bash
 git clone https://github.com/Rain6435/hotlatex && cd hotlatex
@@ -27,7 +27,9 @@ cargo build --release -p hlx-cli
 
 `hlx --help` lists the other commands. To embed the engine in an app, start from [`examples/c_embed/main.c`](examples/c_embed/main.c) and [`include/hotlatex.h`](include/hotlatex.h).
 
-The built-in backend covers a part of LaTeX. [CHANGELOG.md](CHANGELOG.md) lists what it can't do yet; documents that need more run on the TeX backend.
+`hlx` typesets with real pdfLaTeX, XeLaTeX or LuaLaTeX, whichever the document needs. It downloads the engine, packages and fonts when a document first uses them, often about 25 MB, and keeps them, so later runs work offline. To use your own copy, build it with [`tools/xetex-wasm`](tools/xetex-wasm/README.md) and name its folder with `--tex-dir`, or its server with `HLX_TEX_URL`.
+
+`--backend rust` chooses the built-in backend instead, which needs no files but covers only a part of LaTeX. `hlx` also uses it, with a warning, while it can't download anything. [CHANGELOG.md](CHANGELOG.md) lists the known limits of each backend.
 
 ## Documentation
 

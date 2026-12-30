@@ -50,12 +50,20 @@ To host them elsewhere, set `VITE_TEX_URL` when the web app is built. That serve
 requests from other origins. Files in `blobs/` never change under the same name, so they can be
 cached forever. The folder `generated/` is not needed.
 
-The command line tool typesets with the same files, without an installed TeX. It reads them from
-the folder in `--tex-dir` or the environment variable `HLX_TEX_DIR`, and uses the engines that end
-in `-exnref.wasm`:
+The command line tool typesets with the same files, and uses the engines that end in
+`-exnref.wasm`. It downloads them from the public demo, or from the server in the environment
+variable `HLX_TEX_URL`, which only needs to serve this folder. It accepts only the files whose
+checksums are in [`tex-files.txt`](../../crates/hlx-cli/tex-files.txt), so write that file again and
+update the demo whenever the engines, the formats or the packages are built again:
 
 ```bash
-HLX_TEX_DIR=/tmp/xetex-wasm/site hlx compile --backend wasmtex main.tex
+(cd /tmp/xetex-wasm/site && sha256sum index.json *-exnref.wasm python.wasm python.zip *.fmt.gz) > crates/hlx-cli/tex-files.txt
+```
+
+It takes files from a folder as they are, if `--tex-dir` or `HLX_TEX_DIR` names one:
+
+```bash
+HLX_TEX_DIR=/tmp/xetex-wasm/site hlx compile main.tex
 ```
 
 | Part | Size | Downloaded |
@@ -65,7 +73,7 @@ HLX_TEX_DIR=/tmp/xetex-wasm/site hlx compile --backend wasmtex main.tex
 | LuaHBTeX | see [its sizes](../luatex-wasm/README.md) | for documents that need it |
 | `index.json` | 0.5 MB with gzip | on the first visit |
 | One of the formats | 1 to 11 MB, 7 MB for pdfLaTeX | on the first visit |
-| Packages and fonts | 1,025 MB in 15,504 files | as documents need them, often 1 to 3 MB |
+| Packages and fonts | 1.7 GB in 18,822 files | as documents need them, often 1 to 3 MB |
 
 ## How it works
 

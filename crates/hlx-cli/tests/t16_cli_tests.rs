@@ -143,7 +143,7 @@ fn hlx_compile_multipage_with_input_passes_qpdf() {
     fs::write(&chap_tex, chapter1_tex()).unwrap();
 
     let output = Command::new(HLX_BIN)
-        .args(["compile"])
+        .args(["compile", "--backend", "rust"])
         .arg(&main_tex)
         .args(["-o"])
         .arg(&out_pdf)
@@ -179,7 +179,7 @@ fn hlx_compile_default_output_and_diagnostics_exit_codes() {
     .unwrap();
 
     let ok_out = Command::new(HLX_BIN)
-        .args(["compile"])
+        .args(["compile", "--backend", "rust"])
         .arg(&ok_tex)
         .output()
         .expect("run hlx compile default output");
@@ -196,7 +196,7 @@ fn hlx_compile_default_output_and_diagnostics_exit_codes() {
     )
     .unwrap();
     let warn_out = Command::new(HLX_BIN)
-        .args(["compile"])
+        .args(["compile", "--backend", "rust"])
         .arg(&warn_tex)
         .output()
         .expect("run hlx compile on warn tex");
@@ -219,7 +219,7 @@ fn hlx_compile_default_output_and_diagnostics_exit_codes() {
     )
     .unwrap();
     let bad_out = Command::new(HLX_BIN)
-        .args(["compile"])
+        .args(["compile", "--backend", "rust"])
         .arg(&bad_tex)
         .output()
         .expect("run hlx compile on bad tex");
@@ -258,7 +258,7 @@ fn hlx_export_pdf_a4_ua2_compliant_and_missing_title_fails() {
     fs::write(&chap_tex, chapter1_tex()).unwrap();
 
     let ok_out = Command::new(HLX_BIN)
-        .args(["export"])
+        .args(["export", "--backend", "rust"])
         .arg(&main_tex)
         .args([
             "-o",
@@ -310,7 +310,7 @@ fn hlx_export_pdf_a4_ua2_compliant_and_missing_title_fails() {
 
     // Omitting --title must fail with exit code 1 and clear compliance message.
     let fail_out = Command::new(HLX_BIN)
-        .args(["export"])
+        .args(["export", "--backend", "rust"])
         .arg(&main_tex)
         .args([
             "-o",
@@ -347,7 +347,7 @@ fn hlx_bench_runs_and_prints_summary_table() {
     fs::write(&chap_tex, chapter1_tex()).unwrap();
 
     let output = Command::new(HLX_BIN)
-        .args(["bench"])
+        .args(["bench", "--backend", "rust"])
         .arg(&main_tex)
         .args(["--iterations", "5"])
         .output()
@@ -596,11 +596,10 @@ fn compile_encodings(name: &str, options: &[&str]) -> Vec<String> {
 
 #[test]
 fn the_built_in_backend_reads_other_encodings_and_says_so() {
-    for (report, name) in compile_encodings("encodings", &[]).iter().zip([
-        "windows-1252",
-        "ISO-8859-15",
-        "windows-1252",
-    ]) {
+    for (report, name) in compile_encodings("encodings", &["--backend", "rust"])
+        .iter()
+        .zip(["windows-1252", "ISO-8859-15", "windows-1252"])
+    {
         let main = format!("info[InvalidUtf8]: `main.tex` is not UTF-8 and was read as {name}");
         assert!(report.contains(&main), "{report}");
         let part = "`part.tex` is not UTF-8 and was read as ISO-8859-15";
@@ -660,4 +659,120 @@ fn full_latex_prints_the_date_of_the_computer() {
     assert!(now.contains(&before) || now.contains(&after), "{now}");
     let fixed = report(Some("1000000000"));
     assert!(fixed.contains("It is 2001-9-9."), "{fixed}");
+}
+
+/// A command that finds no TeX files of the computer that the tests run on.
+fn without_tex_files(cache: &Path, url: &str) -> Command {
+    let mut command = Command::new(HLX_BIN);
+    command
+        .env_remove("HLX_TEX_DIR")
+        .env("HLX_TEX_URL", url)
+        .env("HLX_TEX_CACHE", cache);
+    command
+}
+
+#[test]
+fn the_built_in_backend_stands_in_for_full_latex_and_says_so() {
+    let dir = TempDir::new("no_downloads");
+    let main = dir.path().join("main.tex");
+    let source = "\\documentclass{article}\n\\begin{document}\nWords\n\\end{document}";
+    fs::write(&main, source).unwrap();
+    // Port 9 of this computer has no server.
+    for (url, reason) in [
+        ("", "HLX_TEX_URL is empty"),
+        (
+            "http://127.0.0.1:9/tex",
+            "http://127.0.0.1:9/tex/index.json",
+        ),
+    ] {
+        let run = |options: &[&str]| {
+            let output = without_tex_files(dir.path(), url)
+                .arg("compile")
+                .arg(&main)
+                .args(options)
+                .output()
+                .unwrap();
+            let report = String::from_utf8_lossy(&output.stderr).into_owned();
+            assert!(report.contains(reason), "{report}");
+            (output.status.success(), report)
+        };
+        let (success, report) = run(&[]);
+        assert!(success, "{report}");
+        let warning = "The built-in engine is used instead";
+        assert!(report.contains(warning), "{report}");
+        // Someone who asks for full LaTeX does not want anything else.
+        let (success, report) = run(&["--backend", "wasmtex"]);
+        assert!(!success && !report.contains(warning), "{report}");
+    }
+}
+
+/// Serves the files of `root` until the test ends, and counts the requests.
+fn serve(root: std::path::PathBuf) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/tex", listener.local_addr().unwrap());
+    let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = std::sync::Arc::clone(&requests);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let (root, counter) = (root.clone(), std::sync::Arc::clone(&counter));
+            std::thread::spawn(move || {
+                let mut stream = stream.unwrap();
+                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                while let Some(Ok(request)) = lines.next() {
+                    while lines.next().is_some_and(|line| !line.unwrap().is_empty()) {}
+                    counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let name = request.split(' ').nth(1).unwrap();
+                    let file = fs::read(root.join(name.strip_prefix("/tex/").unwrap()));
+                    let status = if file.is_ok() {
+                        "200 OK"
+                    } else {
+                        "404 Not Found"
+                    };
+                    let body = file.unwrap_or_default();
+                    let length = body.len();
+                    write!(
+                        stream,
+                        "HTTP/1.1 {status}\r\nContent-Length: {length}\r\n\r\n"
+                    )
+                    .unwrap();
+                    stream.write_all(&body).unwrap();
+                }
+            });
+        }
+    });
+    (url, requests)
+}
+
+/// Also shows that `tex-files.txt` belongs to the files in `HLX_TEX_DIR`.
+#[test]
+#[ignore = "needs HLX_TEX_DIR"]
+fn full_latex_downloads_what_it_needs_once() {
+    let dir = TempDir::new("downloads");
+    let main = dir.path().join("main.tex");
+    let source = "\\documentclass{article}\\usepackage{titlesec}\\begin{document}x\\end{document}";
+    fs::write(&main, source).unwrap();
+    let (url, requests) = serve(std::env::var_os("HLX_TEX_DIR").unwrap().into());
+    let compile = || {
+        let output = without_tex_files(&dir.path().join("cache"), &url)
+            .arg("compile")
+            .arg(&main)
+            .output()
+            .unwrap();
+        let report = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(output.status.success(), "{report}");
+        let pdf = fs::read(main.with_extension("pdf")).unwrap();
+        let count = requests.swap(0, std::sync::atomic::Ordering::Relaxed);
+        (pdf, report, count)
+    };
+    let (first, report, count) = compile();
+    assert!(
+        report.starts_with("Downloading the LaTeX files"),
+        "{report}"
+    );
+    assert_eq!(report.lines().count(), 1, "{report}");
+    assert!(count > 5, "{count}");
+    let (second, report, count) = compile();
+    assert_eq!((report.as_str(), count), ("", 0));
+    assert_eq!(first, second);
 }

@@ -7,6 +7,7 @@ accepted = [
     "BSD-2-Clause",
     "BSD-3-Clause",
     "CC0-1.0",
+    "ISC",
     "Unicode-3.0",
     "Zlib",
 ]
@@ -19,3 +20,8 @@ ignore-dev-dependencies = true
 # unchanged; their source is on crates.io.
 [option-ext]
 accepted = ["MPL-2.0"]
+
+# The root certificates of Mozilla, which only builds for WebAssembly use. The license allows any use of the
+# list if its text comes with it.
+[webpki-root-certs]
+accepted = ["CDLA-Permissive-2.0"]

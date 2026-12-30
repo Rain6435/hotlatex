@@ -17,18 +17,24 @@ name = "hlx"
 path = "src/main.rs"
 
 [dependencies]
+aws-lc-rs.workspace = true
 blake3.workspace = true
 chrono.workspace = true
 clap.workspace = true
 ctrlc.workspace = true
+directories.workspace = true
 encoding_rs.workspace = true
+flate2.workspace = true
 hlx-backend.workspace = true
 hlx-backend-wasmtex.workspace = true
 hlx-engine.workspace = true
 hlx-pdf-inc.workspace = true
 hlx-span.workspace = true
 hlx-vfs.workspace = true
+rustls.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
+ureq.workspace = true
 
 [dev-dependencies]
 hlx-backend-tex.workspace = true
