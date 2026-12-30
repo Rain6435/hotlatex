@@ -154,11 +154,13 @@ export function startSuggestion(view: EditorView, from: number, to = from): Sugg
 }
 
 class SuggestionWidget extends WidgetType {
-  constructor(
-    private readonly text: string,
-    private readonly finished: boolean,
-  ) {
+  private readonly text: string;
+  private readonly finished: boolean;
+
+  constructor(text: string, finished: boolean) {
     super();
+    this.text = text;
+    this.finished = finished;
   }
 
   override eq(other: SuggestionWidget): boolean {
