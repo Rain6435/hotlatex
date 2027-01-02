@@ -204,6 +204,42 @@ pub(crate) fn is_harmless_preamble_command(name: &str) -> bool {
         )
 }
 
+/// Commands whose effect is not implemented by the built-in backend and should emit a warning.
+pub(crate) fn unsupported_layout_setting(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "pagestyle" | "thispagestyle" => {
+            "page styles are not supported; the built-in backend always uses its default page style"
+        }
+        "pagenumbering" => {
+            "page numbering styles are not supported; the built-in backend always uses arabic page numbers"
+        }
+        "setcounter" | "addtocounter" | "stepcounter" => {
+            "changing counters manually is ignored by the built-in backend"
+        }
+        _ => return None,
+    })
+}
+
+/// Returns `true` if `name` is a counter formatting macro (`\thesection`, `\thechapter`, ...)
+/// whose redefinition is ignored by the built-in backend.
+pub(crate) fn unsupported_counter_command(name: &str) -> bool {
+    matches!(
+        name,
+        "thepart"
+            | "thechapter"
+            | "thesection"
+            | "thesubsection"
+            | "thesubsubsection"
+            | "theparagraph"
+            | "thesubparagraph"
+            | "theequation"
+            | "thefigure"
+            | "thetable"
+            | "thepage"
+            | "thefootnote"
+    )
+}
+
 /// Name shown in place of a drawing or program listing that this backend cannot draw.
 pub(crate) fn undrawable_environment(name: &str) -> Option<&'static str> {
     Some(match name.trim_end_matches('*') {

@@ -26,6 +26,7 @@
 
 mod diff;
 mod error;
+mod form;
 mod geometry;
 mod hash;
 mod properties;
@@ -36,13 +37,18 @@ pub use crate::diff::{
     DocumentDiff, DocumentScene, MovedItem, PageModification, diff_documents, diff_page_lists,
 };
 pub use crate::error::SceneError;
+pub use crate::form::{
+    FF_COMBO, FF_EDIT, FF_MULTI_SELECT, FF_MULTILINE, FF_NO_EXPORT, FF_PASSWORD, FF_PUSHBUTTON,
+    FF_READ_ONLY, FF_REQUIRED, FormField, FormFieldAppearance, FormFieldFlags, FormFieldKind,
+};
 pub use crate::geometry::{Color, Point, Rect, Size, Transform2D, to_pdf_coords};
 pub use crate::hash::{
     COORD_QUANT_SCALE, PageHashes, UNIT_QUANT_SCALE, canonicalize_f64, compute_page_hash,
     compute_page_hashes,
 };
 pub use crate::properties::{
-    DocumentInfo, DocumentProperties, OutlineItem, PageLabel, PageLabelStyle,
+    AssociatedFileRelationship, AttachedFile, BookmarkAction, DocumentInfo, DocumentProperties,
+    OutlineItem, PageLabel, PageLabelStyle,
 };
 pub use crate::resource::{
     FontDescriptor, FontId, FontResource, FontStyle, ImageDescriptor, ImageFormat, ImageId,

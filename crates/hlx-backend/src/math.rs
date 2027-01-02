@@ -1618,8 +1618,19 @@ impl<'a> MathParser<'a> {
                     "textstyle" | "scriptstyle" | "scriptscriptstyle" => {
                         Some(MathNode::DisplayStyle(false))
                     }
-                    "label" | "tag" => {
+                    "label" => {
                         let _ = self.parse_raw_braced_text();
+                        Some(MathNode::Text(String::new()))
+                    }
+                    "tag" => {
+                        let _ = self.parse_raw_braced_text();
+                        self.diagnostics.push(MathDiagnostic {
+                            offset: start_pos,
+                            code: DiagnosticCode::Unsupported,
+                            message:
+                                "`\\tag` is not supported; the equation keeps its automatic number"
+                                    .to_owned(),
+                        });
                         Some(MathNode::Text(String::new()))
                     }
                     "notag" | "nonumber" => Some(MathNode::Text(String::new())),
@@ -1889,6 +1900,35 @@ impl<'a> MathParser<'a> {
         if let Some(kind) = MatrixKind::from_env_name(env_name) {
             MathNode::Matrix { kind, rows }
         } else {
+            if !matches!(
+                env_name,
+                "aligned"
+                    | "gathered"
+                    | "split"
+                    | "equation"
+                    | "equation*"
+                    | "align"
+                    | "align*"
+                    | "gather"
+                    | "gather*"
+                    | "eqnarray"
+                    | "eqnarray*"
+                    | "flalign"
+                    | "flalign*"
+                    | "alignat"
+                    | "alignat*"
+                    | "multline"
+                    | "multline*"
+                    | "subarray"
+            ) {
+                self.diagnostics.push(MathDiagnostic {
+                    offset: begin_offset,
+                    code: DiagnosticCode::Unsupported,
+                    message: format!(
+                        "math environment `{env_name}` is not supported; its rows are laid out without special delimiters"
+                    ),
+                });
+            }
             MathNode::AlignRows(rows)
         }
     }

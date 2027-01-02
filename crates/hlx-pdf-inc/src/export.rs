@@ -195,6 +195,100 @@ impl PdfDate {
         }
         out
     }
+
+    /// Parses a PDF date string (ISO 32000-2 §7.9.4), e.g., `"D:20260115123000Z"` or
+    /// `"D:20260115123000-08'00'"`. Returns `None` if malformed or out of range.
+    #[must_use]
+    pub fn parse_pdf_string(input: &str) -> Option<Self> {
+        let s = input.trim();
+        let s = s.strip_prefix("D:").unwrap_or(s);
+        let bytes = s.as_bytes();
+        if bytes.len() < 4 {
+            return None;
+        }
+        let year = parse_digits(bytes, 0, 4)? as u16;
+        let mut pos = 4;
+        let month = if bytes.len() >= pos + 2 && bytes[pos].is_ascii_digit() {
+            let v = parse_digits(bytes, pos, 2)? as u8;
+            pos += 2;
+            v
+        } else {
+            1
+        };
+        let day = if bytes.len() >= pos + 2 && bytes[pos].is_ascii_digit() {
+            let v = parse_digits(bytes, pos, 2)? as u8;
+            pos += 2;
+            v
+        } else {
+            1
+        };
+        let hour = if bytes.len() >= pos + 2 && bytes[pos].is_ascii_digit() {
+            let v = parse_digits(bytes, pos, 2)? as u8;
+            pos += 2;
+            v
+        } else {
+            0
+        };
+        let minute = if bytes.len() >= pos + 2 && bytes[pos].is_ascii_digit() {
+            let v = parse_digits(bytes, pos, 2)? as u8;
+            pos += 2;
+            v
+        } else {
+            0
+        };
+        let second = if bytes.len() >= pos + 2 && bytes[pos].is_ascii_digit() {
+            let v = parse_digits(bytes, pos, 2)? as u8;
+            pos += 2;
+            v
+        } else {
+            0
+        };
+        let utc_offset_minutes = match bytes.get(pos) {
+            None | Some(b'Z') => {
+                if pos + usize::from(bytes.get(pos) == Some(&b'Z')) != bytes.len() {
+                    return None;
+                }
+                0
+            }
+            Some(sign @ (b'+' | b'-')) => {
+                let mult: i16 = if *sign == b'-' { -1 } else { 1 };
+                pos += 1;
+                let off_h = parse_digits(bytes, pos, 2)? as i16;
+                pos += 2;
+                if bytes.get(pos) == Some(&b'\'') {
+                    pos += 1;
+                }
+                let off_m = if bytes.len() >= pos + 2 && bytes[pos].is_ascii_digit() {
+                    let v = parse_digits(bytes, pos, 2)? as i16;
+                    pos += 2;
+                    v
+                } else {
+                    0
+                };
+                if bytes.get(pos) == Some(&b'\'') {
+                    pos += 1;
+                }
+                if pos != bytes.len() || off_h > 23 || off_m > 59 {
+                    return None;
+                }
+                mult * (off_h * 60 + off_m)
+            }
+            Some(_) => return None,
+        };
+        Self::new(year, month, day, hour, minute, second, utc_offset_minutes).ok()
+    }
+}
+
+fn parse_digits(bytes: &[u8], start: usize, len: usize) -> Option<u32> {
+    let slice = bytes.get(start..start.checked_add(len)?)?;
+    let mut val = 0u32;
+    for &b in slice {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        val = val.checked_mul(10)?.checked_add(u32::from(b - b'0'))?;
+    }
+    Some(val)
 }
 
 /// Document-level metadata embedded in ISO 16684 XMP metadata and Catalog entries.
@@ -327,12 +421,26 @@ impl ExportConfig {
         {
             meta.creator.clone_from(creator);
         }
+        if meta.creation_date.is_none() {
+            meta.creation_date = info
+                .creation_date
+                .as_deref()
+                .and_then(PdfDate::parse_pdf_string);
+        }
+        if meta.mod_date.is_none() {
+            meta.mod_date = info.mod_date.as_deref().and_then(PdfDate::parse_pdf_string);
+        }
         config
     }
 }
 
 /// Builds a deterministic, uncompressed, clear-text ISO 16684 XMP RDF/XML packet.
-pub(crate) fn build_xmp_metadata(config: &ExportConfig, doc_fingerprint: &[u8; 32]) -> Vec<u8> {
+pub(crate) fn build_xmp_metadata(
+    config: &ExportConfig,
+    doc_info: &DocumentInfo,
+    has_attachments: bool,
+    doc_fingerprint: &[u8; 32],
+) -> Vec<u8> {
     let meta = &config.metadata;
     let profile = config.profile;
 
@@ -404,7 +512,15 @@ pub(crate) fn build_xmp_metadata(config: &ExportConfig, doc_fingerprint: &[u8; 3
     push_xml_escaped(&mut xml, meta.creator_text());
     xml.push_str("</xmp:CreatorTool>\n");
 
-    xml.push_str("      <pdf:Producer>hotlatex</pdf:Producer>\n");
+    let producer = doc_info
+        .producer
+        .as_deref()
+        .map(clean_text)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "hotlatex".to_string());
+    xml.push_str("      <pdf:Producer>");
+    push_xml_escaped(&mut xml, &producer);
+    xml.push_str("</pdf:Producer>\n");
 
     if let Some(date) = meta.creation_date {
         let iso = date.to_iso8601();
@@ -437,6 +553,9 @@ pub(crate) fn build_xmp_metadata(config: &ExportConfig, doc_fingerprint: &[u8; 3
     if profile.is_pdf_a4() {
         xml.push_str("      <pdfaid:part>4</pdfaid:part>\n");
         xml.push_str("      <pdfaid:rev>2020</pdfaid:rev>\n");
+        if has_attachments {
+            xml.push_str("      <pdfaid:conformance>F</pdfaid:conformance>\n");
+        }
     }
     if profile.is_pdf_ua2() {
         xml.push_str("      <pdfuaid:part>2</pdfuaid:part>\n");
@@ -510,5 +629,159 @@ mod tests {
         assert!(PdfDate::new(2000, 2, 29, 0, 0, 0, 0).is_ok());
         assert!(PdfDate::new(2026, 4, 30, 0, 0, 0, 0).is_ok());
         assert!(PdfDate::new(2026, 12, 31, 0, 0, 0, 0).is_ok());
+    }
+
+    #[test]
+    fn parses_pdf_date_strings_deterministically() {
+        assert_eq!(
+            PdfDate::parse_pdf_string("D:20260115123045Z"),
+            PdfDate::utc(2026, 1, 15, 12, 30, 45).ok()
+        );
+        assert_eq!(
+            PdfDate::parse_pdf_string("D:20261225143000-08'00'"),
+            PdfDate::new(2026, 12, 25, 14, 30, 0, -480).ok()
+        );
+        assert_eq!(
+            PdfDate::parse_pdf_string("D:20260304091500+05'30'"),
+            PdfDate::new(2026, 3, 4, 9, 15, 0, 330).ok()
+        );
+        assert_eq!(
+            PdfDate::parse_pdf_string("D:202607"),
+            PdfDate::utc(2026, 7, 1, 0, 0, 0).ok()
+        );
+        assert_eq!(PdfDate::parse_pdf_string("not-a-date"), None);
+        assert_eq!(PdfDate::parse_pdf_string("D:20260230000000Z"), None);
+        assert_eq!(PdfDate::parse_pdf_string("D:20260101000000+25'00'"), None);
+    }
+
+    #[test]
+    fn xmp_mirrors_doc_info_and_pdfa4f_conformance() {
+        let doc_info = DocumentInfo {
+            producer: Some("CustomTeX/2.0".to_string()),
+            creation_date: Some("D:20260102030405Z".to_string()),
+            mod_date: Some("D:20260203040506+02'00'".to_string()),
+            ..DocumentInfo::default()
+        };
+        let cfg = ExportConfig {
+            profile: ExportProfile::PdfA4,
+            metadata: DocumentMetadata {
+                title: Some("Report".to_string()),
+                ..DocumentMetadata::default()
+            },
+            doc_seed: [7u8; 16],
+        }
+        .with_document_info(&doc_info);
+
+        let xmp_plain =
+            String::from_utf8(build_xmp_metadata(&cfg, &doc_info, false, &[1u8; 32])).unwrap();
+        assert!(xmp_plain.contains("<pdf:Producer>CustomTeX/2.0</pdf:Producer>"));
+        assert!(xmp_plain.contains("<xmp:CreateDate>2026-01-02T03:04:05Z</xmp:CreateDate>"));
+        assert!(xmp_plain.contains("<xmp:ModifyDate>2026-02-03T04:05:06+02:00</xmp:ModifyDate>"));
+        assert!(xmp_plain.contains("<pdfaid:part>4</pdfaid:part>"));
+        assert!(xmp_plain.contains("<pdfaid:rev>2020</pdfaid:rev>"));
+        assert!(!xmp_plain.contains("pdfaid:conformance"));
+
+        let xmp_af =
+            String::from_utf8(build_xmp_metadata(&cfg, &doc_info, true, &[1u8; 32])).unwrap();
+        assert!(xmp_af.contains("<pdfaid:conformance>F</pdfaid:conformance>"));
+    }
+
+    #[test]
+    fn ua2_and_a4f_exports_emit_struct_dests_and_pass_qpdf() {
+        use crate::compactor::compact_export;
+        use hlx_scene::{
+            AssociatedFileRelationship, AttachedFile, DocumentScene, FileId, ItemId, LinkTarget,
+            OutlineItem, PageScene, Rect, ResourceRegistry, SceneItem, SceneKind, Size, SpanId,
+        };
+        use std::collections::BTreeMap;
+        use std::process::Command;
+
+        let qpdf_check = |pdf: &[u8]| -> String {
+            let path =
+                std::env::temp_dir().join(format!("hlx-export-ua2-a4f-{}.pdf", std::process::id()));
+            std::fs::write(&path, pdf).expect("write temp pdf");
+            let check_out = Command::new("qpdf")
+                .arg("--check")
+                .arg(&path)
+                .output()
+                .expect("qpdf must be installed");
+            let qdf_out = Command::new("qpdf")
+                .args(["--qdf", "--object-streams=disable"])
+                .arg(&path)
+                .arg("-")
+                .output()
+                .expect("qpdf must be installed");
+            let _ = std::fs::remove_file(&path);
+            assert!(
+                check_out.status.success(),
+                "qpdf --check failed: {}",
+                String::from_utf8_lossy(&check_out.stderr)
+            );
+            assert!(
+                qdf_out.status.success(),
+                "qpdf --qdf failed: {}",
+                String::from_utf8_lossy(&qdf_out.stderr)
+            );
+            String::from_utf8_lossy(&qdf_out.stdout).into_owned()
+        };
+
+        let resources = ResourceRegistry::new();
+        let size = Size::new(200.0, 300.0).unwrap();
+        let rect = Rect::new(10.0, 10.0, 50.0, 20.0).unwrap();
+        let link = SceneItem::new(
+            ItemId::from_raw(1),
+            rect,
+            SpanId::new(FileId::from_raw(1), 1).unwrap(),
+            None,
+            SceneKind::LinkAnnotation(hlx_scene::LinkAnnotation {
+                rect,
+                target: LinkTarget::InternalPage {
+                    page: 0,
+                    y_pt: 20.0,
+                },
+                border: None,
+            }),
+        )
+        .unwrap();
+        let page = PageScene::new(0, size, vec![link], &resources).unwrap();
+        let mut doc = DocumentScene::new(vec![page], resources).unwrap();
+        doc.properties.info.title = Some("Accessible Spec".to_string());
+        doc.properties.info.producer = Some("DocProducer/1.0".to_string());
+        doc.properties.info.creation_date = Some("D:20260110080000Z".to_string());
+        doc.properties.outline.push(OutlineItem {
+            title: "Section 1".to_string(),
+            target: Some(LinkTarget::InternalPage {
+                page: 0,
+                y_pt: 20.0,
+            }),
+            ..OutlineItem::default()
+        });
+        doc.properties.attachments.push(AttachedFile {
+            name: "data.txt".to_string(),
+            description: Some("Source data".to_string()),
+            mime_type: Some("text/plain".to_string()),
+            bytes: b"sample".to_vec(),
+            pdfa_relationship: AssociatedFileRelationship::Data,
+        });
+
+        let cfg = ExportConfig {
+            profile: ExportProfile::PdfA4AndUA2,
+            ..ExportConfig::default()
+        };
+        let pdf = compact_export(
+            &doc,
+            &doc.resources,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &cfg,
+        )
+        .unwrap();
+        let qdf = qpdf_check(&pdf);
+        assert!(qdf.contains("<pdf:Producer>DocProducer/1.0</pdf:Producer>"));
+        assert!(qdf.contains("<xmp:CreateDate>2026-01-10T08:00:00Z</xmp:CreateDate>"));
+        assert!(qdf.contains("<pdfaid:conformance>F</pdfaid:conformance>"));
+        assert!(qdf.contains("<pdfuaid:part>2</pdfuaid:part>"));
+        assert!(qdf.contains("/S /GoTo"));
+        assert!(qdf.contains("/SD ["));
     }
 }

@@ -10,9 +10,12 @@ import io
 import json
 import sys
 
+import pygments
 import pygments.cmdline
+import pygments.formatters
 import pygments.lexers
 import pygments.plugin
+import pygments.util
 
 
 class Terminal:
@@ -59,7 +62,86 @@ def limit_steps():
     sys.monitoring.set_events(sys.monitoring.DEBUGGER_ID, events.JUMP | events.PY_START)
 
 
+def parse_minted_data(text):
+    """Parses JSON data from a `latexminted` job payload."""
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def lexer_error(lexer_name):
+    return (
+        f"no lexer for alias '{lexer_name}' found; "
+        "external Python lexer packages are not installed in the sandbox"
+    )
+
+
+def highlight_latexminted_item(item, files):
+    """Handles a single `highlight` or `styledef` request and returns (output_path, text)."""
+    command = item.get("command")
+    output = item.get("output")
+    if not output:
+        raise ValueError("missing output path in latexminted request")
+    prefix = item.get("commandprefix", "PYG")
+    style = item.get("style", "default")
+    formatter = pygments.formatters.LatexFormatter(style=style, commandprefix=prefix)
+    if command == "styledef":
+        return output, formatter.get_style_defs()
+    if command == "highlight":
+        lexer_name = item.get("lexer", "text")
+        try:
+            lexer = pygments.lexers.get_lexer_by_name(lexer_name)
+        except pygments.util.ClassNotFound:
+            raise pygments.util.ClassNotFound(lexer_error(lexer_name)) from None
+        filename = item.get("filename")
+        if filename is not None:
+            if filename not in files:
+                raise FileNotFoundError(2, "No such file", filename)
+            code = files[filename].decode("utf-8", "replace")
+        else:
+            code = item.get("code", "")
+        return output, pygments.highlight(code, lexer, formatter)
+    raise ValueError(f"unsupported latexminted command: {command}")
+
+
+def run_latexminted(job):
+    """Handles a `latexminted` batch, highlight, or styledef job inside the sandbox."""
+    files = {name: text.encode("latin-1") for name, text in job.get("files", {}).items()}
+    data = parse_minted_data(job.get("data", ""))
+    if data is None:
+        return b"1\nError: invalid or unsupported latexminted data payload"
+    command = job.get("command")
+    results = {}
+    try:
+        if command == "batch":
+            items = data.get("requests", [])
+            if not isinstance(items, list):
+                return b"1\nError: latexminted batch 'requests' must be a list"
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                if item.get("command") in ("highlight", "styledef"):
+                    path, text = highlight_latexminted_item(item, files)
+                    results[path] = text
+        elif command in ("highlight", "styledef"):
+            item = dict(data)
+            item.setdefault("command", command)
+            path, text = highlight_latexminted_item(item, files)
+            results[path] = text
+        else:
+            return f"1\nError: unsupported latexminted command: {command}".encode("utf-8")
+    except pygments.util.ClassNotFound as reason:
+        return f"1\nError: {reason}".encode("utf-8")
+    except (Exception, Endless) as reason:
+        return f"1\n{type(reason).__name__}: {reason}".encode("utf-8")
+    return b"0\n" + json.dumps(results).encode("utf-8")
+
+
 def run(job):
+    if job.get("kind") == "latexminted":
+        return run_latexminted(job)
     files = {name: text.encode("latin-1") for name, text in job["files"].items()}
     output = None
 
@@ -83,9 +165,11 @@ def run(job):
     terminal, errors = Terminal(), Terminal()
     streams = sys.stdout, sys.stderr
     sys.stdout, sys.stderr = terminal, errors
+    limited = False
     try:
         if "-x" in job["arguments"]:
             limit_steps()
+            limited = True
         status = pygments.cmdline.main(["pygmentize", *job["arguments"]])
     except SystemExit as reason:
         status = reason.code
@@ -93,7 +177,8 @@ def run(job):
         status = 1
         errors.write(f"{type(reason).__name__}: {reason}")
     finally:
-        sys.monitoring.free_tool_id(sys.monitoring.DEBUGGER_ID)
+        if limited:
+            sys.monitoring.free_tool_id(sys.monitoring.DEBUGGER_ID)
         sys.stdout, sys.stderr = streams
     if status:
         return b"1\n" + errors.buffer.getvalue().strip()

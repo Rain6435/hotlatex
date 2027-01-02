@@ -315,6 +315,13 @@ const KNOWN_COMMANDS: &[&str] = &[
     "verb",
 ];
 
+/// Returns `true` if `name` (with or without leading `\`) is a known built-in LaTeX command.
+pub(crate) fn is_known_command(name: &str) -> bool {
+    let stripped = name.strip_prefix('\\').unwrap_or(name);
+    let stripped = stripped.strip_suffix('*').unwrap_or(stripped);
+    KNOWN_COMMANDS.contains(&stripped)
+}
+
 /// Returns a spelling suggestion (e.g., `"did you mean \\textbf?"`) if `name` is within
 /// Levenshtein edit distance `<= 2` of a known supported LaTeX command.
 ///

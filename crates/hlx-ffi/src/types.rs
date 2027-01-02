@@ -2,9 +2,10 @@ use std::ffi::{CString, c_char};
 use std::fmt;
 use std::ptr;
 
+use hlx_backend_wasmtex::ENGINE_DATE;
 use hlx_engine::{
-    BackendKind, DEFAULT_DIRTY_RECT_PADDING_PT, DEFAULT_MAX_DEAD_BYTE_RATIO, DEFAULT_MAX_REVISIONS,
-    Diagnostic, HotLatexEngine, PdfVersion, Rect, RevisionPatch, Severity, TexWorkerConfig,
+    DEFAULT_DIRTY_RECT_PADDING_PT, DEFAULT_MAX_DEAD_BYTE_RATIO, DEFAULT_MAX_REVISIONS, Diagnostic,
+    HotLatexEngine, PdfVersion, Rect, RevisionPatch, Severity,
 };
 use hlx_pdf_inc::ExportProfile;
 use hlx_render::{
@@ -41,17 +42,13 @@ pub enum HlxBackendKind {
     HLX_BACKEND_RUST_INCREMENTAL = 0,
     /// Checkpointed XeTeX/Tectonic worker backend (Unix only).
     HLX_BACKEND_CHECKPOINTED_TEX = 1,
-}
-
-impl From<HlxBackendKind> for BackendKind {
-    fn from(value: HlxBackendKind) -> Self {
-        match value {
-            HlxBackendKind::HLX_BACKEND_RUST_INCREMENTAL => Self::RustIncremental,
-            HlxBackendKind::HLX_BACKEND_CHECKPOINTED_TEX => {
-                Self::CheckpointedTex(TexWorkerConfig::default())
-            }
-        }
-    }
+    /// Full LaTeX in WebAssembly (pdfTeX, XeTeX, and LuaHBTeX) run via Wasmtime.
+    ///
+    /// When passed to `hlx_engine_new`, downloads bundle files on demand using `HLX_TEX_URL`
+    /// (or the default URL) and caches them in `HLX_TEX_CACHE` (or the user cache directory).
+    /// For explicit folder, URL, cache, date, or module-cache settings, use
+    /// `hlx_engine_new_wasmtex`.
+    HLX_BACKEND_WASM_TEX = 2,
 }
 
 /// Target PDF compliance profile for compacted export.
@@ -268,6 +265,46 @@ impl Default for HlxEngineConfig {
             render_cache_budget_bytes: DEFAULT_CACHE_BUDGET_BYTES,
             has_doc_seed: false,
             doc_seed: [0u8; 16],
+        }
+    }
+}
+
+/// Configuration passed to `hlx_engine_new_wasmtex` for full LaTeX in WebAssembly
+/// (pdfTeX, XeTeX, and LuaHBTeX run via Wasmtime).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct HlxWasmTexConfig {
+    /// Optional null-terminated UTF-8 path to a local folder containing the TeX engines,
+    /// formats, and packages. When `NULL`, files are downloaded on demand using `url`
+    /// (or `HLX_TEX_URL` / the built-in default URL) and cached in `cache_dir` (or
+    /// `HLX_TEX_CACHE` / the user cache directory).
+    pub tex_dir: *const c_char,
+    /// Optional null-terminated UTF-8 base URL for downloading TeX bundle files when
+    /// `tex_dir` is `NULL`.
+    pub url: *const c_char,
+    /// Optional null-terminated UTF-8 directory for caching downloaded TeX bundle files
+    /// when `tex_dir` is `NULL`.
+    pub cache_dir: *const c_char,
+    /// When `true`, `date` is passed to TeX as seconds since 1970-01-01T00:00:00Z.
+    /// When `false`, the deterministic default `ENGINE_DATE` (2024-01-01 12:00:00 UTC)
+    /// is used.
+    pub has_date: bool,
+    /// TeX clock override in seconds since 1970-01-01T00:00:00Z (ignored when `has_date`
+    /// is `false`).
+    pub date: u64,
+    /// When `true`, caches compiled Wasmtime engine modules in the user cache directory.
+    pub use_module_cache: bool,
+}
+
+impl Default for HlxWasmTexConfig {
+    fn default() -> Self {
+        Self {
+            tex_dir: ptr::null(),
+            url: ptr::null(),
+            cache_dir: ptr::null(),
+            has_date: false,
+            date: ENGINE_DATE,
+            use_module_cache: true,
         }
     }
 }

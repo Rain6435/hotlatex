@@ -1,0 +1,41 @@
+[package]
+name = "hlx-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Standalone workspace so fuzz targets do not pull into the root workspace builds
+# or require nightly toolchains during normal `cargo test` / `cargo clippy`.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+hlx-ps = { path = "../crates/hlx-ps" }
+hlx-backend = { path = "../crates/hlx-backend", default-features = false }
+hlx-backend-tex = { path = "../crates/hlx-backend-tex" }
+hlx-pdf-inc = { path = "../crates/hlx-pdf-inc" }
+hlx-scene = { path = "../crates/hlx-scene" }
+
+[[bin]]
+name = "ps_interpreter"
+path = "fuzz_targets/ps_interpreter.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "xdv_reader"
+path = "fuzz_targets/xdv_reader.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "image_readers"
+path = "fuzz_targets/image_readers.rs"
+test = false
+doc = false
+bench = false

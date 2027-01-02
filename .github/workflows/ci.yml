@@ -120,3 +120,107 @@ jobs:
           grep -aq "/ParentTree" /tmp/export_qdf.pdf
       - name: Compile Criterion benchmarks
         run: cargo bench --no-run
+
+  real_engines:
+    name: Real-engine tests (WASM TeX & web)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      HLX_TEX_URL: https://hotlatex-demo.brosimo.workers.dev/tex
+      HLX_TEX_DIR: ${{ runner.temp }}/hlx-tex-files
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        run: (rustup install || true) && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: real-engines
+      - name: Cache TeX engine files and blobs
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.HLX_TEX_DIR }}
+          key: tex-files-${{ hashFiles('crates/hlx-cli/tex-files.txt') }}
+          restore-keys: |
+            tex-files-
+      - name: Download missing TeX files
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${HLX_TEX_DIR}/blobs"
+
+          download_if_missing() {
+            local name="$1"
+            local dest="${HLX_TEX_DIR}/${name}"
+            if [[ ! -s "${dest}" ]]; then
+              local tmp="${dest}.tmp"
+              curl -fsSL --retry 3 --retry-delay 2 "${HLX_TEX_URL}/${name}" -o "${tmp}"
+              mv "${tmp}" "${dest}"
+            fi
+          }
+
+          # Files pinned for hlx-backend-wasmtex and hlx-cli (includes *-exnref.wasm, formats, index.json)
+          while read -r _hash name; do
+            [[ -z "${name:-}" ]] && continue
+            download_if_missing "${name}"
+          done < crates/hlx-cli/tex-files.txt
+
+          # Non-exnref WASM modules used by web/src/tex/texDocument.real.test.ts
+          for name in xetex.wasm pdftex.wasm luahbtex.wasm bibtex.wasm makeindex.wasm biber.wasm; do
+            download_if_missing "${name}"
+          done
+
+          # Fetch any missing content-addressed blobs listed in index.json
+          python3 - "${HLX_TEX_DIR}" "${HLX_TEX_URL}" <<'EOF'
+          import concurrent.futures
+          import json
+          import os
+          import sys
+          import urllib.request
+
+          tex_dir, base_url = sys.argv[1], sys.argv[2].rstrip("/")
+          with open(os.path.join(tex_dir, "index.json"), "r", encoding="utf-8") as fh:
+              index = json.load(fh)
+
+          blobs = index.get("blobs", [])
+          missing = [
+              b for b in blobs
+              if not os.path.isfile(os.path.join(tex_dir, "blobs", f"{b}.gz"))
+              or os.path.getsize(os.path.join(tex_dir, "blobs", f"{b}.gz")) == 0
+          ]
+          print(f"index.json lists {len(blobs)} blobs; downloading {len(missing)} missing blobs")
+
+          def fetch(blob: str) -> None:
+              dest = os.path.join(tex_dir, "blobs", f"{blob}.gz")
+              tmp = f"{dest}.tmp"
+              url = f"{base_url}/blobs/{blob}.gz"
+              for attempt in range(3):
+                  try:
+                      urllib.request.urlretrieve(url, tmp)
+                      os.replace(tmp, dest)
+                      return
+                  except Exception:
+                      if attempt == 2:
+                          raise
+
+          with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+              list(pool.map(fetch, missing))
+          EOF
+      - name: Run hlx-backend-wasmtex real-engine tests
+        run: cargo test --release -p hlx-backend-wasmtex --test real_engine_tests -- --ignored --nocapture
+      - name: Run hlx-cli real-engine tests
+        # Parity tests requiring HLX_XETEX_BIN (native TeXpresso worker binary) remain skipped until that binary is built in CI.
+        run: cargo test --release -p hlx-cli --test t16_cli_tests -- --ignored --skip hlx_compile_with_the_tex_backend_embeds_the_real_fonts --nocapture
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install wasm-pack
+        uses: taiki-e/install-action@wasm-pack
+      - name: Build hlx-wasm and run web tests with real engines
+        run: |
+          npm --prefix web ci
+          npm --prefix web run build:wasm
+          npm --prefix web test
+

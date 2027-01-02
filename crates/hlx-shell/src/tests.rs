@@ -242,3 +242,184 @@ fn shifts_code_to_the_left() {
     assert_eq!(folder.run(&autogobble(0, 0)), Some(0));
     assert_eq!(folder.text("b.pyg"), "(missing)");
 }
+
+#[test]
+fn recognizes_latexminted_and_version() {
+    let mut folder = Folder::default();
+    assert_eq!(folder.run("command -v latexminted"), Some(0));
+    assert_eq!(folder.run("which latexminted"), Some(0));
+    assert_eq!(folder.run("latexminted --version > ver.txt"), Some(0));
+    assert!(folder.text("ver.txt").starts_with("latexminted "));
+    assert_eq!(folder.run("latexminted -V > ver2.txt"), Some(0));
+    assert_eq!(folder.text("ver.txt"), folder.text("ver2.txt"));
+}
+
+#[test]
+fn answers_latexminted_config_and_clean() {
+    let hash = "FAD58DE7366495DB4650CFEFAC2FCD61";
+    let data = r#"{ "command": "config", "jobname": "main", "timestamp": "20241102175424", "cachedir": "_minted", }"#;
+    let mut folder = Folder::with(&format!("_{hash}.data.minted"), data);
+    assert_eq!(
+        folder.run(&format!(
+            "latexminted config --timestamp 20241102175424 {hash}"
+        )),
+        Some(0)
+    );
+    let config = folder.text(&format!("_{hash}.config.minted"));
+    assert!(
+        config.contains("\\xdef\\minted@executable@version{\\detokenize{"),
+        "{config}"
+    );
+    assert!(
+        config.contains("\\xdef\\minted@config@timestamp{\\detokenize{20241102175424}}"),
+        "{config}"
+    );
+    assert!(
+        config.contains("\\xdef\\minted@config@cachepath{\\detokenize{_minted}}"),
+        "{config}"
+    );
+
+    assert_eq!(
+        folder.run(&format!(
+            "latexminted cleanconfig --timestamp 20241102175424 {hash}"
+        )),
+        Some(0)
+    );
+    assert_eq!(folder.text(&format!("_{hash}.config.minted")), "(missing)");
+    assert_eq!(folder.text(&format!("_{hash}.data.minted")), "(missing)");
+
+    folder
+        .files
+        .insert(format!("_{hash}.data.minted"), b"{}".to_vec());
+    assert_eq!(
+        folder.run(&format!("latexminted cleantemp {hash}")),
+        Some(0)
+    );
+    assert_eq!(folder.text(&format!("_{hash}.data.minted")), "(missing)");
+
+    folder
+        .files
+        .insert(format!("_{hash}.data.minted"), b"{}".to_vec());
+    folder
+        .files
+        .insert(format!("_{hash}.config.minted"), b"".to_vec());
+    assert_eq!(folder.run(&format!("latexminted clean {hash}")), Some(0));
+    assert_eq!(folder.text(&format!("_{hash}.data.minted")), "(missing)");
+    assert_eq!(folder.text(&format!("_{hash}.config.minted")), "(missing)");
+}
+
+#[test]
+fn dispatches_latexminted_highlight_styledef_and_batch() {
+    let hash = "098F6BCD4621D373CADE4E832627B4F6";
+    let mut folder = Folder::default();
+    assert_eq!(
+        folder.run(&format!("latexminted highlight {hash}")),
+        Some(1)
+    );
+
+    // Highlight with fallback then cached Pygments result.
+    let data = serde_json::json!({
+        "command": "highlight",
+        "lexer": "python",
+        "filename": "code.py",
+        "output": "out.highlight.minted",
+        "commandprefix": "PYG",
+    })
+    .to_string();
+    folder
+        .files
+        .insert(format!("_{hash}.data.minted"), data.into_bytes());
+    folder.files.insert("code.py".into(), b"x = 1\n".to_vec());
+    assert_eq!(
+        folder.run(&format!(
+            "latexminted highlight --timestamp=123 --debug {hash}"
+        )),
+        Some(0)
+    );
+    assert!(
+        folder
+            .text("out.highlight.minted")
+            .contains("\\begin{Verbatim}")
+    );
+    assert_eq!(folder.jobs.len(), 1);
+    let (result_key, job_json) = folder.jobs.iter().next().unwrap();
+    let job: serde_json::Value = serde_json::from_str(job_json).unwrap();
+    assert_eq!(job["kind"], "latexminted");
+    assert_eq!(job["command"], "highlight");
+    assert_eq!(job["files"]["code.py"], "x = 1\n");
+
+    let cached = b"0\n{\"out.highlight.minted\":\"coloured\"}".to_vec();
+    folder.files.insert(result_key.clone(), cached);
+    folder.jobs.clear();
+    assert_eq!(
+        folder.run(&format!(
+            "latexminted highlight --timestamp=123 --debug {hash}"
+        )),
+        Some(0)
+    );
+    assert_eq!(folder.text("out.highlight.minted"), "coloured");
+    assert!(folder.jobs.is_empty());
+
+    // Styledef fallback.
+    let style_data = serde_json::json!({
+        "command": "styledef",
+        "style": "default",
+        "output": "default.style.minted",
+        "commandprefix": "PYG",
+    })
+    .to_string();
+    folder
+        .files
+        .insert(format!("_{hash}.data.minted"), style_data.into_bytes());
+    assert_eq!(folder.run(&format!("latexminted styledef {hash}")), Some(0));
+    assert!(
+        folder
+            .text("default.style.minted")
+            .contains("\\def\\PYG#1#2{#2}")
+    );
+
+    // Batch job with failure result.
+    let batch_data = serde_json::json!({
+        "command": "batch",
+        "requests": [],
+    })
+    .to_string();
+    folder
+        .files
+        .insert(format!("_{hash}.data.minted"), batch_data.into_bytes());
+    assert_eq!(
+        folder.run(&format!("latexminted batch --minted-version=3.8.0 {hash}")),
+        Some(0)
+    );
+    let batch_key = folder
+        .jobs
+        .keys()
+        .find(|k| {
+            serde_json::from_str::<serde_json::Value>(&folder.jobs[*k]).unwrap()["command"]
+                == "batch"
+        })
+        .unwrap()
+        .clone();
+    folder.files.insert(batch_key, failure("missing lexer"));
+    assert_eq!(
+        folder.run(&format!("latexminted batch --minted-version=3.8.0 {hash}")),
+        Some(1)
+    );
+}
+
+#[test]
+fn refuses_invalid_latexminted_calls() {
+    let mut folder = Folder::default();
+    for command in [
+        "latexminted",
+        "latexminted unknown ABC",
+        "latexminted config",
+        "latexminted config ../evil",
+        "latexminted config a/b",
+        "latexminted config --unknown ABC",
+        "latexminted config --timestamp",
+        "latexminted config A B",
+    ] {
+        assert_eq!(folder.run(command), None, "{command}");
+    }
+}

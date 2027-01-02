@@ -2,6 +2,7 @@ use hlx_span::SpanId;
 use serde::{Deserialize, Serialize};
 
 use crate::error::SceneError;
+use crate::form::FormField;
 use crate::geometry::{Color, Point, Rect, Size, Transform2D};
 use crate::hash::compute_page_hashes;
 use crate::resource::{FontId, ImageId, ResourceRegistry};
@@ -916,6 +917,9 @@ pub struct PageScene {
     pub pdf_hash: SceneHash,
     /// Ordered scene items in deterministic back-to-front paint order.
     pub items: Vec<SceneItem>,
+    /// Interactive PDF AcroForm widget fields attached to this page.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub form_fields: Vec<FormField>,
 }
 
 impl PageScene {
@@ -933,6 +937,7 @@ impl PageScene {
             visual_hash: SceneHash([0u8; 32]),
             pdf_hash: SceneHash([0u8; 32]),
             items,
+            form_fields: Vec::new(),
         };
         let hashes = compute_page_hashes(&page, resources)?;
         page.visual_hash = hashes.visual_hash;
@@ -940,11 +945,25 @@ impl PageScene {
         Ok(page)
     }
 
-    /// Validates page dimensions, item geometry, nesting depth, and resource references.
+    /// Attaches interactive AcroForm fields to this page and recomputes its canonical hashes.
+    pub fn with_form_fields(
+        mut self,
+        form_fields: Vec<FormField>,
+        resources: &ResourceRegistry,
+    ) -> Result<Self, SceneError> {
+        self.form_fields = form_fields;
+        self.recompute_hashes(resources)?;
+        Ok(self)
+    }
+
+    /// Validates page dimensions, item geometry, nesting depth, resource references, and form fields.
     pub fn validate(&self, resources: &ResourceRegistry) -> Result<(), SceneError> {
         self.size.validate()?;
         for item in &self.items {
             item.validate_with_depth(Some(resources), 0)?;
+        }
+        for field in &self.form_fields {
+            field.validate()?;
         }
         Ok(())
     }

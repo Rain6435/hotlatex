@@ -12,7 +12,7 @@ mod project_files;
 mod tex_files;
 mod watch;
 
-pub use crate::cli::{BackendArg, BackendArgs, Cli, Command, ProfileArg};
+pub use crate::cli::{BackendArg, BackendArgs, CacheCommand, Cli, Command, ProfileArg};
 pub use crate::diff::compute_minimal_utf8_edit;
 pub use crate::error::CliError;
 pub use crate::watch::{PdfDiskWriter, format_watch_telemetry};
@@ -48,6 +48,10 @@ pub fn run(cli: Cli) -> Result<(), CliError> {
             iterations,
             backend,
         } => commands::run_bench(&input, iterations, &backend),
+        Command::Fetch { input, backend } => commands::run_fetch(input.as_deref(), &backend),
+        Command::Cache {
+            command: CacheCommand::Clear,
+        } => commands::run_cache_clear(),
     }
 }
 

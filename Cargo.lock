@@ -1357,10 +1357,14 @@ dependencies = [
 name = "hlx-ffi"
 version = "0.2.0"
 dependencies = [
+ "aws-lc-rs",
  "cbindgen",
  "criterion",
+ "directories",
+ "flate2",
  "hayro-syntax",
  "hlx-backend",
+ "hlx-backend-wasmtex",
  "hlx-engine",
  "hlx-pdf-inc",
  "hlx-render",
@@ -1368,12 +1372,18 @@ dependencies = [
  "hlx-span",
  "hlx-spatial",
  "hlx-vfs",
+ "rustls",
+ "sha2",
  "thiserror",
+ "ureq",
 ]
 
 [[package]]
 name = "hlx-index"
 version = "0.2.0"
+dependencies = [
+ "thiserror",
+]
 
 [[package]]
 name = "hlx-pdf-inc"

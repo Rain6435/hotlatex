@@ -47,6 +47,10 @@ const WORD_GAP: f64 = 0.14;
 /// Identity matrix in PDF operand order.
 const IDENTITY: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
+/// Clockwise 90° rotation in PDF user space (y up) so vertical writing mode (WMode 1,
+/// e.g. `luatexja` `\tate`) advances glyphs downward along `-y` with each glyph turned.
+const VERTICAL_MATRIX: [f64; 6] = [0.0, -1.0, 1.0, 0.0, 0.0, 0.0];
+
 /// What the engine says about a page that is not in the PDF file yet.
 #[derive(Debug, Default)]
 struct PageInfo {
@@ -695,8 +699,21 @@ impl PdfPageTranslator {
             return Ok(());
         }
         let font_id = to.resources.register_font(face.descriptor.clone())?;
-        // Expanded fonts have a wider matrix, which runs of glyphs do not know.
-        let [a, b, c, d, x, y] = text.line;
+        let is_vertical = matches!(
+            font.source,
+            FontSource::Wide {
+                is_vertical: true,
+                ..
+            }
+        );
+        // Expanded fonts have a wider matrix, and vertical fonts rotate glyphs 90° clockwise,
+        // neither of which runs of glyphs represent directly.
+        let effective_line = if is_vertical {
+            vertical_matrix(text.line)
+        } else {
+            text.line
+        };
+        let [a, b, c, d, x, y] = effective_line;
         let is_upright = [a, b, c, d] == [1.0, 0.0, 0.0, 1.0];
         let base = if is_upright {
             let origin = self.gfx.user_origin();
@@ -709,17 +726,6 @@ impl PdfPageTranslator {
             self.run_numbers("cm", &[a, b, c, d, x, y], to)?;
             self.gfx.user_origin()
         };
-
-        if matches!(
-            font.source,
-            FontSource::Wide {
-                is_vertical: true,
-                ..
-            }
-        ) {
-            self.gfx
-                .warn_once("drew vertical text of a font horizontally".to_owned());
-        }
         let is_wide = matches!(font.source, FontSource::Wide { .. });
 
         let is_hidden = text.is_hidden;
@@ -1247,6 +1253,25 @@ fn translated([a, b, c, d, e, f]: [f64; 6], x: f64, y: f64) -> [f64; 6] {
     [a, b, c, d, a * x + c * y + e, b * x + d * y + f]
 }
 
+/// Composes `local` followed by `outer` in PDF row-vector matrix convention (`p * local * outer`).
+fn concat_matrix(local: [f64; 6], outer: [f64; 6]) -> [f64; 6] {
+    let [la, lb, lc, ld, le, lf] = local;
+    let [oa, ob, oc, od, oe, of] = outer;
+    [
+        canon(la * oa + lb * oc),
+        canon(la * ob + lb * od),
+        canon(lc * oa + ld * oc),
+        canon(lc * ob + ld * od),
+        canon(le * oa + lf * oc + oe),
+        canon(le * ob + lf * od + of),
+    ]
+}
+
+/// Rotates a PDF text matrix 90° clockwise for vertical writing mode (WMode 1).
+fn vertical_matrix(line: [f64; 6]) -> [f64; 6] {
+    concat_matrix(VERTICAL_MATRIX, line)
+}
+
 fn transformed_box(matrix: [f64; 6], area: FormBox) -> FormBox {
     let corners = [
         (area.left, area.bottom),
@@ -1544,3 +1569,88 @@ fn to_operands(tokens: &[Token<'_>]) -> Vec<Operand> {
 #[cfg(test)]
 #[path = "pdf_page_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod vertical_tests {
+    use super::*;
+
+    fn page_pdf(content: &str) -> Vec<u8> {
+        let stream = format!(
+            "2 0 obj\n<</Length {}>>\nstream\n{content}\nendstream\nendobj\n",
+            content.len()
+        );
+        format!(
+            "%PDF-1.5\n1 0 obj\n<</Type/Page/MediaBox[0 0 200 200]/Contents 2 0 R/Resources<<>>>>\nendobj\n{stream}"
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn vertical_matrix_rotates_identity_and_translation_clockwise() {
+        assert_eq!(vertical_matrix(IDENTITY), [0.0, -1.0, 1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(
+            vertical_matrix([1.0, 0.0, 0.0, 1.0, 42.0, 120.0]),
+            [0.0, -1.0, 1.0, 0.0, 42.0, 120.0]
+        );
+    }
+
+    #[test]
+    fn vertical_matrix_composes_with_scaled_and_rotated_lines_without_negative_zero() {
+        let scaled = [2.0, 0.0, 0.0, 1.5, 10.0, 20.0];
+        let result = vertical_matrix(scaled);
+        assert_eq!(result, [0.0, -1.5, 2.0, 0.0, 10.0, 20.0]);
+        for entry in result {
+            assert!(!(entry == 0.0 && entry.is_sign_negative()));
+        }
+
+        // Rotating 90° counterclockwise then applying vertical clockwise 90° cancels out.
+        let ccw = [0.0, 1.0, -1.0, 0.0, 5.0, 6.0];
+        assert_eq!(vertical_matrix(ccw), [1.0, 0.0, 0.0, 1.0, 5.0, 6.0]);
+    }
+
+    #[test]
+    fn vertical_wide_font_is_rotated_without_horizontal_warning() {
+        let mut reader = PdfPageTranslator::new();
+        let mut vfs = Vfs::new();
+        let font = include_bytes!("../../hlx-backend/assets/DejaVuSerif.ttf");
+        vfs.mount_file("f.ttf", font.to_vec()).unwrap();
+        let config = crate::backend::TexBridgeConfig {
+            allow_system_tex_search: false,
+            ..crate::backend::TexBridgeConfig::default()
+        };
+        let mut resolver = TexAssetResolver::from_config(&config);
+        let mut resources = ResourceRegistry::new();
+        let info = "P\t1\nW\t1\tf.ttf\t0\t1000\t1\nG\t1\t36\t7220\t0041\n";
+        let pdf = page_pdf("BT /F1 10 Tf 1 0 0 1 20 150 Tm <0024>Tj ET");
+
+        let page = reader
+            .push_page(
+                &pdf,
+                info,
+                &mut Surroundings {
+                    vfs: &vfs,
+                    resolver: &mut resolver,
+                    resources: &mut resources,
+                },
+            )
+            .unwrap();
+
+        assert!(
+            reader.warnings().iter().all(|w| !w
+                .message
+                .contains("drew vertical text of a font horizontally")),
+            "unexpected vertical warning: {:?}",
+            reader.warnings()
+        );
+        let group = page
+            .items
+            .iter()
+            .find_map(|item| match &item.kind {
+                SceneKind::Group(group) => Some(group),
+                _ => None,
+            })
+            .expect("vertical text should be wrapped in a rotated group");
+        let [a, b, c, d, ..] = group.transform.as_array();
+        assert_eq!([a, b, c, d], [0.0, 1.0, -1.0, 0.0]);
+    }
+}

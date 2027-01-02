@@ -5,7 +5,9 @@ use std::rc::Rc;
 use crate::budget::{Charge, work};
 use crate::color::{hsb_to_rgb, rgb_to_hsb};
 use crate::font::{Mode, Spacing};
-use crate::graphics::{Clip, Color, GState, Paint, Segment, Space, bounds, flatten, reverse};
+use crate::graphics::{
+    Clip, Color, GState, Paint, Segment, Space, bounds, flatten, reverse, stroke_path,
+};
 use crate::interpreter::{Frame, Interpreter};
 use crate::matrix::Matrix;
 use crate::object::{
@@ -1107,7 +1109,24 @@ pub(crate) static OPERATORS: &[(&str, Operator)] = &[
         Ok(())
     }),
     ("strokepath", |ps| {
-        ps.state.is_outline = true;
+        ps.check_room(ps.state.path.len().saturating_mul(16) * size_of::<Segment>())?;
+        let outline = stroke_path(&ps.state);
+        ps.reserve(outline.len())?;
+        let mut last_move = None;
+        for seg in &outline {
+            if let Segment::Move(p) = *seg {
+                last_move = Some(p);
+            }
+        }
+        ps.state.current = outline.last().and_then(|seg| match *seg {
+            Segment::Move(p) | Segment::Line(p) | Segment::Curve(_, _, p) => Some(p),
+            Segment::Close => last_move,
+        });
+        if let Some(p) = last_move {
+            ps.state.start = p;
+        }
+        ps.state.path = outline;
+        ps.state.is_outline = false;
         Ok(())
     }),
     ("clippath", |ps| {
@@ -1855,11 +1874,15 @@ fn filter(ps: &mut Interpreter<'_>) -> Res {
         }
     }
     let source = ps.pop()?;
-    let is_procedure = source.is_procedure();
-    let source = ps.read_all(&source)?;
-    if is_procedure && ps.current_file().available()? == 0 {
-        ps.warn("a filter on a procedure takes the rest of the figure".to_owned());
-    }
+    let source = if source.is_procedure() {
+        let (file, saw_eod) = ps.read_procedure_for_filter(&source, &filter)?;
+        if !saw_eod && ps.current_file().available()? == 0 {
+            ps.warn("a filter on a procedure takes the rest of the figure".to_owned());
+        }
+        file
+    } else {
+        ps.read_all(&source)?
+    };
     let file = File::filtered(&source, filter)?;
     ps.push(Object::new(Value::File(file)))
 }

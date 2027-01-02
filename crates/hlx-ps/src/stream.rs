@@ -680,6 +680,128 @@ fn decode(filter: &Filter, source: &[u8], most: usize) -> Res<(Vec<u8>, usize)> 
     })
 }
 
+/// Returns whether `source` already contains the end-of-data marker for `filter`.
+pub(crate) fn has_eod(filter: &Filter, source: &[u8]) -> bool {
+    match filter {
+        Filter::AsciiHex => source.contains(&b'>'),
+        Filter::Ascii85 => source.windows(2).any(|w| w == b"~>"),
+        Filter::RunLength => {
+            let mut at = 0usize;
+            while let Some(&length) = source.get(at) {
+                at += 1;
+                let length = usize::from(length);
+                if length == 128 {
+                    return true;
+                } else if length < 128 {
+                    at = at.saturating_add(length + 1);
+                } else {
+                    at = at.saturating_add(1);
+                }
+            }
+            false
+        }
+        Filter::SubFile { count, mark } => {
+            if mark.is_empty() {
+                return *count > 0 && source.len() >= *count;
+            }
+            let mut at = 0usize;
+            let mut left = *count;
+            while at < source.len() {
+                if !source[at..].starts_with(mark) {
+                    at += 1;
+                } else if left == 0 {
+                    return true;
+                } else {
+                    at += mark.len();
+                    left -= 1;
+                    if left == 0 {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+        Filter::Jpeg => {
+            let mut at = 0usize;
+            while at + 1 < source.len() {
+                if source[at] != 0xff {
+                    at += 1;
+                    continue;
+                }
+                match source[at + 1] {
+                    0xd9 => return true,
+                    0x00 | 0x01 | 0xd0..=0xd8 => at += 2,
+                    0xff => at += 1,
+                    _ => {
+                        let Some(bytes) = source.get(at + 2..at + 4) else {
+                            return false;
+                        };
+                        let length = usize::from(u16::from_be_bytes([bytes[0], bytes[1]]));
+                        at += 2 + length;
+                    }
+                }
+            }
+            false
+        }
+        Filter::Flate(_) => {
+            use miniz_oxide::inflate::TINFLStatus;
+            use miniz_oxide::inflate::core::{DecompressorOxide, decompress, inflate_flags};
+            let flags = inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER;
+            let mut state = Box::<DecompressorOxide>::default();
+            let mut scratch = vec![0u8; 4096];
+            let mut read = 0usize;
+            loop {
+                let (status, used, _) =
+                    decompress(&mut state, &source[read..], &mut scratch, 0, flags);
+                read += used;
+                match status {
+                    TINFLStatus::Done => return true,
+                    TINFLStatus::HasMoreOutput if used > 0 || read < source.len() => {}
+                    _ => return false,
+                }
+            }
+        }
+        Filter::Lzw { early, .. } => {
+            const CLEAR: usize = 256;
+            const END: usize = 257;
+            let mut table_len = 0usize;
+            let mut has_prev = false;
+            let (mut bits, mut buffer, mut held) = (9usize, 0u32, 0usize);
+            for &byte in source {
+                buffer = buffer << 8 | u32::from(byte);
+                held += 8;
+                if held < bits {
+                    continue;
+                }
+                held -= bits;
+                let code = (buffer >> held) as usize & ((1 << bits) - 1);
+                if code == END {
+                    return true;
+                }
+                if code == CLEAR {
+                    table_len = 0;
+                    has_prev = false;
+                    bits = 9;
+                    continue;
+                }
+                if has_prev && table_len < 4096 - 258 {
+                    table_len += 1;
+                }
+                has_prev = true;
+                let next = table_len + 258 + usize::from(*early);
+                bits = match next + 1 {
+                    0..=512 => 9,
+                    513..=1024 => 10,
+                    1025..=2048 => 11,
+                    _ => 12,
+                };
+            }
+            false
+        }
+        Filter::Fax(_) | Filter::Unknown => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

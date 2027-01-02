@@ -28,6 +28,7 @@ include = [
     "HlxSourceHit",
     "HlxPdfDate",
     "HlxEngineConfig",
+    "HlxWasmTexConfig",
     "HlxExportConfig",
     "HlxDiagnosticView",
 ]

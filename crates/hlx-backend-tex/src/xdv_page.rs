@@ -174,4 +174,46 @@ mod tests {
             assert_eq!(parts.specials, whole.specials);
         }
     }
+
+    #[test]
+    fn native_font_fake_style_flags_are_skipped() {
+        for version in [5u8, 7u8] {
+            let mut bytes = Vec::new();
+            // bop(1): opcode 139 + 44 bytes
+            bytes.push(139);
+            bytes.extend(1i32.to_be_bytes());
+            bytes.extend([0u8; 40]);
+
+            // define_native_font(252) with color + extend + slant + embolden
+            let flags = XDV_FLAG_COLORED | XDV_FLAG_EXTEND | XDV_FLAG_SLANT | XDV_FLAG_EMBOLDEN;
+            bytes.push(252);
+            bytes.extend(1i32.to_be_bytes()); // font_num
+            bytes.extend((10 * 65536i32).to_be_bytes()); // size
+            bytes.extend(flags.to_be_bytes());
+            if version >= 6 {
+                bytes.push(4);
+                bytes.extend(b"Font");
+                bytes.extend((2u32 << 16).to_be_bytes()); // variable font instance index
+            } else {
+                for name in [b"PS".as_slice(), b"Fam", b"Sty"] {
+                    bytes.push(name.len() as u8);
+                    bytes.extend(name);
+                }
+            }
+            bytes.extend([0x11, 0x22, 0x33, 0xFF]); // color RGBA
+            bytes.extend((98304i32).to_be_bytes()); // extend 1.5
+            bytes.extend((19661i32).to_be_bytes()); // slant 0.3
+            bytes.extend((196608i32).to_be_bytes()); // embolden 3.0
+
+            // Following special must be found cleanly with no misalignment.
+            bytes.push(239);
+            bytes.push(5);
+            bytes.extend(b"after");
+            bytes.push(140); // eop
+
+            let mut ahead = SpecialsAhead::default();
+            assert!(ahead.read(&bytes, version));
+            assert_eq!(ahead.specials, [b"after".as_slice()]);
+        }
+    }
 }

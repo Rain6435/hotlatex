@@ -7,13 +7,28 @@
 
 #![forbid(unsafe_code)]
 
+pub mod bib2gls;
 mod clash;
+mod collate;
 mod plan;
+pub mod splitindex;
 mod transcript;
+pub mod xindy;
 
+pub use bib2gls::{
+    AuxGlossaryData, Bib2GlsError, Bib2GlsOutput, BibEntry, GlsRecord, ResourceSpec, SelectionMode,
+    SortMode, parse_aux, parse_bib, run_bib2gls,
+};
 pub use clash::without_clashes;
+pub use collate::CollationLocale;
 pub use plan::{Pass, plan};
+pub use splitindex::{
+    SplitIndexError, SplitIndexOptions, SplitIndexOutput, format_theindex, split_idx,
+};
 pub use transcript::warnings;
+pub use xindy::{
+    LetterGroup, XdyStyle, XindyError, XindyMode, XindyOptions, XindyOutput, parse_xdy, run_xindy,
+};
 
 /// One call of MakeIndex.
 #[derive(Debug, Clone, PartialEq, Eq)]

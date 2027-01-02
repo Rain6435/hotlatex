@@ -148,6 +148,7 @@ impl DocumentRecord {
             show_outline: self.show_outline,
             page_labels: self.page_labels.clone().unwrap_or_default(),
             destinations: destinations.clone(),
+            attachments: Vec::new(),
         };
         if properties == **last {
             Arc::clone(last)
@@ -185,6 +186,7 @@ fn parse_bookmark(args: &str, page_index: u32, page_height: f64) -> Option<(i32,
         bold: style & 2 != 0,
         italic: style & 1 != 0,
         target: bookmark_target(rest, &entries, page_index, page_height),
+        action: None,
     };
     Some((level as i32, item))
 }

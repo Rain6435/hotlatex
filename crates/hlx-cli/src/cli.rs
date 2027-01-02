@@ -166,6 +166,28 @@ pub enum Command {
         #[command(flatten)]
         backend: BackendArgs,
     },
+    /// Download TeX files ahead of time (for a single document, or the whole set when omitted).
+    Fetch {
+        /// Optional path to a root `.tex` file whose needed TeX files should be downloaded.
+        input: Option<PathBuf>,
+        /// Compiler backend options (used when fetching files for a document).
+        #[command(flatten)]
+        backend: BackendArgs,
+    },
+    /// Manage the local TeX file download cache.
+    Cache {
+        /// Cache subcommand to execute.
+        #[command(subcommand)]
+        command: CacheCommand,
+    },
+}
+
+/// Subcommands under `hlx cache`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
+pub enum CacheCommand {
+    /// Remove all downloaded TeX files from the cache directory.
+    #[command(alias = "clean")]
+    Clear,
 }
 
 fn parse_positive_usize(raw: &str) -> Result<usize, String> {
@@ -255,4 +277,36 @@ fn local_time() -> u64 {
 
 pub(crate) fn default_output_path(input: &Path) -> PathBuf {
     input.with_extension("pdf")
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::*;
+
+    #[test]
+    fn parses_fetch_all_and_fetch_document() {
+        let cli = Cli::try_parse_from(["hlx", "fetch"]).unwrap();
+        assert!(matches!(cli.command, Command::Fetch { input: None, .. }));
+
+        let cli = Cli::try_parse_from(["hlx", "fetch", "paper.tex"]).unwrap();
+        match cli.command {
+            Command::Fetch { input, .. } => assert_eq!(input, Some(PathBuf::from("paper.tex"))),
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_cache_clear_and_clean_alias() {
+        for sub in ["clear", "clean"] {
+            let cli = Cli::try_parse_from(["hlx", "cache", sub]).unwrap();
+            assert!(matches!(
+                cli.command,
+                Command::Cache {
+                    command: CacheCommand::Clear
+                }
+            ));
+        }
+    }
 }

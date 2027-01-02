@@ -8,6 +8,10 @@ use miniz_oxide::deflate::compress_to_vec_zlib;
 use pdf_writer::types::{AnnotationType, CidFontType, FontFlags, SystemInfo};
 use pdf_writer::{Chunk, Filter, Finish, Name, Null, Rect as PdfRect, Ref, Settings, Str};
 
+use crate::acroform::{
+    CollectedFormField, WidgetRefs, collect_form_fields, write_catalog_acroform, write_helv_font,
+    write_widget_and_appearances,
+};
 use crate::allocator::ObjIdAllocator;
 use crate::content::{
     AlphaStateKey, CollectedLink, LoweredPageContent, ResourceRefs, UsedResources, all_ext_gstates,
@@ -88,6 +92,8 @@ struct PageEmitMeta {
     images: BTreeSet<ImageId>,
     used: UsedResources,
     annot_refs: Vec<Ref>,
+    widget_refs: Vec<Ref>,
+    widget_object_ids: Vec<i32>,
     layer_refs: Vec<Ref>,
 }
 
@@ -96,6 +102,7 @@ impl PageEmitMeta {
     fn extra_objects(&self) -> impl Iterator<Item = i32> + '_ {
         let refs = self.annot_refs.iter().chain(&self.layer_refs);
         refs.map(|id| id.get())
+            .chain(self.widget_object_ids.iter().copied())
     }
 }
 
@@ -166,6 +173,8 @@ pub struct IncrementalPdfSession {
     image_problems: BTreeMap<ContentHash, ImageProblem>,
     ext_gstates: BTreeMap<AlphaStateKey, Ref>,
     page_meta: BTreeMap<Ref, PageEmitMeta>,
+    form_helv_font_ref: Option<Ref>,
+    written_acroform_fields: Vec<Ref>,
     property_refs: PropertyRefs,
     written_properties: WrittenProperties,
     prev_xref_offset: Option<u64>,
@@ -194,6 +203,8 @@ impl IncrementalPdfSession {
             image_problems: BTreeMap::new(),
             ext_gstates: BTreeMap::new(),
             page_meta: BTreeMap::new(),
+            form_helv_font_ref: None,
+            written_acroform_fields: Vec::new(),
             property_refs: PropertyRefs::default(),
             written_properties: WrittenProperties::default(),
             prev_xref_offset: None,
@@ -394,6 +405,33 @@ impl IncrementalPdfSession {
             page_annot_refs.push(refs);
         }
 
+        // Collect AcroForm fields and allocate widget + appearance stream refs.
+        let mut collected_forms: Vec<Vec<CollectedFormField>> = Vec::with_capacity(doc.pages.len());
+        let mut has_any_forms = false;
+        for page in &doc.pages {
+            let fields = collect_form_fields(&page.form_fields, page.size.height)?;
+            if !fields.is_empty() {
+                has_any_forms = true;
+            }
+            collected_forms.push(fields);
+        }
+        let form_helv_font_ref = if has_any_forms {
+            Some(alloc.alloc()?)
+        } else {
+            None
+        };
+        let mut page_widget_refs: Vec<Vec<WidgetRefs>> = Vec::with_capacity(collected_forms.len());
+        let mut all_acroform_fields: Vec<Ref> = Vec::new();
+        for fields in &collected_forms {
+            let mut wrefs = Vec::with_capacity(fields.len());
+            for cf in fields {
+                let wr = WidgetRefs::alloc_for(&cf.field, &mut alloc)?;
+                all_acroform_fields.push(wr.annot_ref);
+                wrefs.push(wr);
+            }
+            page_widget_refs.push(wrefs);
+        }
+
         let mut property_refs = PropertyRefs::default();
         let properties = PropertyObjects::build(
             doc,
@@ -413,7 +451,18 @@ impl IncrementalPdfSession {
         let mut writer = RevisionWriter::new(chunk_base);
 
         // Emit Catalog.
-        writer.write_catalog(catalog_ref, page_tree.root_ref(), properties.catalog);
+        let acroform = form_helv_font_ref
+            .filter(|_| !all_acroform_fields.is_empty())
+            .map(|font_ref| (all_acroform_fields.as_slice(), font_ref));
+        writer.write_catalog(
+            catalog_ref,
+            page_tree.root_ref(),
+            properties.catalog,
+            acroform,
+        );
+        if let Some(helv_ref) = form_helv_font_ref {
+            writer.write_helv_font(helv_ref);
+        }
         for (id, object) in &properties.objects {
             writer.write_object(*id, object);
         }
@@ -479,6 +528,16 @@ impl IncrementalPdfSession {
             for (&annot_ref, link) in annot_refs.iter().zip(lowered.links.iter()) {
                 writer.write_link_annot(annot_ref, *page_ref, link, &page_tree, doc)?;
             }
+            let wrefs = &page_widget_refs[idx];
+            let mut widget_refs = Vec::with_capacity(wrefs.len());
+            let mut widget_object_ids = Vec::new();
+            if let Some(helv_ref) = form_helv_font_ref {
+                for (wr, cf) in wrefs.iter().zip(collected_forms[idx].iter()) {
+                    writer.write_widget_annot(wr, *page_ref, helv_ref, cf);
+                    widget_refs.push(wr.annot_ref);
+                    widget_object_ids.extend(wr.all_object_ids());
+                }
+            }
             font_registry.record_page_usage(*page_ref, &doc.pages[idx])?;
             image_registry.record_page_usage(*page_ref, &doc.pages[idx])?;
             page_meta.insert(
@@ -488,6 +547,8 @@ impl IncrementalPdfSession {
                     images: all_images(lowered),
                     used: lowered.used.clone(),
                     annot_refs: annot_refs.clone(),
+                    widget_refs,
+                    widget_object_ids,
                     layer_refs,
                 },
             );
@@ -544,6 +605,8 @@ impl IncrementalPdfSession {
         self.image_problems = image_problems;
         self.ext_gstates = ext_gstates;
         self.page_meta = page_meta;
+        self.form_helv_font_ref = form_helv_font_ref;
+        self.written_acroform_fields = all_acroform_fields;
         self.property_refs = property_refs;
         self.written_properties = WrittenProperties::of(&properties);
         self.prev_xref_offset = Some(xref_res.xref_abs_offset);
@@ -885,6 +948,44 @@ impl IncrementalPdfSession {
             new_annot_refs_by_idx.insert(idx, refs);
         }
 
+        // Collect AcroForm fields for dirty pages and allocate widget + appearance refs.
+        let mut collected_forms_by_idx: BTreeMap<u32, Vec<CollectedFormField>> = BTreeMap::new();
+        let mut has_new_forms = false;
+        for &idx in &dirty_page_indices {
+            let page = &doc.pages[idx as usize];
+            let fields = collect_form_fields(&page.form_fields, page.size.height)?;
+            if !fields.is_empty() {
+                has_new_forms = true;
+            }
+            collected_forms_by_idx.insert(idx, fields);
+        }
+        let mut form_helv_font_ref = self.form_helv_font_ref;
+        let mut emit_helv_font = false;
+        if has_new_forms && form_helv_font_ref.is_none() {
+            form_helv_font_ref = Some(alloc.alloc()?);
+            emit_helv_font = true;
+        }
+        let mut new_widget_refs_by_idx: BTreeMap<u32, Vec<WidgetRefs>> = BTreeMap::new();
+        for (&idx, fields) in &collected_forms_by_idx {
+            let mut wrefs = Vec::with_capacity(fields.len());
+            for cf in fields {
+                wrefs.push(WidgetRefs::alloc_for(&cf.field, &mut alloc)?);
+            }
+            new_widget_refs_by_idx.insert(idx, wrefs);
+        }
+
+        // Compute the full ordered list of live AcroForm widget refs across all pages.
+        let mut all_acroform_fields: Vec<Ref> = Vec::new();
+        for leaf in tree.leaves() {
+            if let Some(wrefs) = new_widget_refs_by_idx.get(&leaf.page_index) {
+                for wr in wrefs {
+                    all_acroform_fields.push(wr.annot_ref);
+                }
+            } else if let Some(meta) = page_meta.get(&leaf.obj_ref) {
+                all_acroform_fields.extend(meta.widget_refs.iter().copied());
+            }
+        }
+
         // Page references are final, so bookmarks and destinations can be written.
         let mut property_refs = self.property_refs.clone();
         let properties = PropertyObjects::build(doc, &tree, &info, &mut property_refs, &mut alloc)?;
@@ -905,8 +1006,17 @@ impl IncrementalPdfSession {
         let mut writer = RevisionWriter::new(base_byte_offset);
 
         // Rewrite /Catalog only if something that it refers to is new or gone.
-        if tree.root_changed() || properties.catalog != self.written_properties.catalog {
-            writer.write_catalog(catalog_ref, tree.root_ref(), properties.catalog);
+        if tree.root_changed()
+            || properties.catalog != self.written_properties.catalog
+            || all_acroform_fields != self.written_acroform_fields
+        {
+            let acroform = form_helv_font_ref
+                .filter(|_| !all_acroform_fields.is_empty())
+                .map(|font_ref| (all_acroform_fields.as_slice(), font_ref));
+            writer.write_catalog(catalog_ref, tree.root_ref(), properties.catalog, acroform);
+        }
+        if emit_helv_font && let Some(helv_ref) = form_helv_font_ref {
+            writer.write_helv_font(helv_ref);
         }
         for (id, object) in &properties.objects {
             if known_objects.get(&id.get()) != written_properties.objects.get(&id.get()) {
@@ -999,6 +1109,20 @@ impl IncrementalPdfSession {
                 writer.write_link_annot(annot_ref, page_ref, link, &tree, doc)?;
             }
 
+            let mut widget_refs = Vec::new();
+            let mut widget_object_ids = Vec::new();
+            if let (Some(helv_ref), Some(wrefs), Some(fields)) = (
+                form_helv_font_ref,
+                new_widget_refs_by_idx.get(&idx),
+                collected_forms_by_idx.get(&idx),
+            ) {
+                for (wr, cf) in wrefs.iter().zip(fields.iter()) {
+                    writer.write_widget_annot(wr, page_ref, helv_ref, cf);
+                    widget_refs.push(wr.annot_ref);
+                    widget_object_ids.extend(wr.all_object_ids());
+                }
+            }
+
             font_registry.record_page_usage(page_ref, &doc.pages[idx as usize])?;
             image_registry.record_page_usage(page_ref, &doc.pages[idx as usize])?;
             page_meta.insert(
@@ -1008,6 +1132,8 @@ impl IncrementalPdfSession {
                     images: all_images(lowered),
                     used: lowered.used.clone(),
                     annot_refs: annot_refs.to_vec(),
+                    widget_refs,
+                    widget_object_ids,
                     layer_refs,
                 },
             );
@@ -1081,6 +1207,8 @@ impl IncrementalPdfSession {
         self.image_problems = image_problems;
         self.ext_gstates = ext_gstates;
         self.page_meta = page_meta;
+        self.form_helv_font_ref = form_helv_font_ref;
+        self.written_acroform_fields = all_acroform_fields;
         self.property_refs = property_refs;
         self.written_properties = written_properties;
         self.prev_xref_offset = Some(xref_res.xref_abs_offset);
@@ -1265,13 +1393,27 @@ impl RevisionWriter {
         self.chunk.extend(object);
     }
 
-    fn write_catalog(&mut self, catalog_ref: Ref, pages_root_ref: Ref, links: CatalogLinks) {
+    fn write_catalog(
+        &mut self,
+        catalog_ref: Ref,
+        pages_root_ref: Ref,
+        links: CatalogLinks,
+        acroform: Option<(&[Ref], Ref)>,
+    ) {
         self.mark(catalog_ref);
         let mut catalog = self.chunk.indirect(catalog_ref).dict();
         catalog.pair(Name(b"Type"), Name(b"Catalog"));
         catalog.pair(Name(b"Pages"), pages_root_ref);
         links.write_into(&mut catalog);
+        if let Some((field_refs, helv_ref)) = acroform {
+            write_catalog_acroform(&mut catalog, field_refs, helv_ref);
+        }
         catalog.finish();
+    }
+
+    fn write_helv_font(&mut self, font_ref: Ref) {
+        self.mark(font_ref);
+        write_helv_font(&mut self.chunk, font_ref);
     }
 
     fn write_ext_gstate(&mut self, gs_ref: Ref, key: AlphaStateKey) {
@@ -1560,6 +1702,24 @@ impl RevisionWriter {
         Ok(())
     }
 
+    fn write_widget_annot(
+        &mut self,
+        refs: &WidgetRefs,
+        page_ref: Ref,
+        helv_font_ref: Ref,
+        collected: &CollectedFormField,
+    ) {
+        let recorded = &mut self.recorded;
+        write_widget_and_appearances(
+            &mut self.chunk,
+            refs,
+            page_ref,
+            helv_font_ref,
+            collected,
+            |obj_ref, offset| recorded.push((obj_ref.get(), offset)),
+        );
+    }
+
     fn write_pages_branch(&mut self, branch: &PagesBranch) {
         self.mark(branch.obj_ref);
         let mut pages = self.chunk.pages(branch.obj_ref);
@@ -1602,8 +1762,8 @@ impl RevisionWriter {
         refs.write_into(&mut resources);
         resources.finish();
 
-        if !meta.annot_refs.is_empty() {
-            page.annotations(meta.annot_refs.iter().copied());
+        if !meta.annot_refs.is_empty() || !meta.widget_refs.is_empty() {
+            page.annotations(meta.annot_refs.iter().chain(&meta.widget_refs).copied());
         }
         page.finish();
         Ok(())

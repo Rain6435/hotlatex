@@ -169,6 +169,85 @@ fn hlx_compile_multipage_with_input_passes_qpdf() {
 }
 
 #[test]
+fn hlx_compile_subsets_fonts_and_matches_standard_export() {
+    let dir = TempDir::new("compile_subset");
+    let main_tex = dir.path().join("main.tex");
+    let chap_tex = dir.path().join("chapter1.tex");
+    let compile_pdf = dir.path().join("compile.pdf");
+    let export_pdf = dir.path().join("export.pdf");
+
+    fs::write(&main_tex, multipage_tex()).unwrap();
+    fs::write(&chap_tex, chapter1_tex()).unwrap();
+
+    let compile_out = Command::new(HLX_BIN)
+        .args(["compile", "--backend", "rust"])
+        .arg(&main_tex)
+        .args(["-o"])
+        .arg(&compile_pdf)
+        .output()
+        .expect("run hlx compile");
+    assert!(
+        compile_out.status.success(),
+        "hlx compile failed\nstderr:\n{}",
+        String::from_utf8_lossy(&compile_out.stderr)
+    );
+
+    let export_out = Command::new(HLX_BIN)
+        .args(["export", "--backend", "rust", "--profile", "standard"])
+        .arg(&main_tex)
+        .args(["-o"])
+        .arg(&export_pdf)
+        .output()
+        .expect("run hlx export standard");
+    assert!(
+        export_out.status.success(),
+        "hlx export failed\nstderr:\n{}",
+        String::from_utf8_lossy(&export_out.stderr)
+    );
+
+    let compiled_bytes = fs::read(&compile_pdf).unwrap();
+    let exported_bytes = fs::read(&export_pdf).unwrap();
+    assert!(compiled_bytes.starts_with(b"%PDF-2.0"));
+    assert_eq!(
+        count_eof_markers(&compiled_bytes),
+        1,
+        "compiled PDF must be compacted with exactly one %%EOF marker"
+    );
+    assert_eq!(
+        compiled_bytes, exported_bytes,
+        "hlx compile output must match hlx export --profile standard"
+    );
+    assert_qpdf_check_file(&compile_pdf, "cli_compile_subset");
+    assert_qpdf_pure_xref_streams(&compile_pdf, "cli_compile_subset");
+
+    // Verify embedded fonts are smaller than the uncompacted watch-mode Revision 0 PDF.
+    let mut engine = HotLatexEngine::new(EngineConfig::default()).unwrap();
+    let raw_main = multipage_tex().replace("\\input{chapter1}\n", "");
+    engine
+        .mount_file("main.tex", raw_main.as_bytes().to_vec())
+        .unwrap();
+    let init = engine.open_root("main.tex").unwrap();
+    let single_tex = dir.path().join("single.tex");
+    let single_pdf = dir.path().join("single.pdf");
+    fs::write(&single_tex, raw_main).unwrap();
+    let single_out = Command::new(HLX_BIN)
+        .args(["compile", "--backend", "rust"])
+        .arg(&single_tex)
+        .args(["-o"])
+        .arg(&single_pdf)
+        .output()
+        .expect("run hlx compile on single.tex");
+    assert!(single_out.status.success());
+    let single_bytes = fs::read(&single_pdf).unwrap();
+    assert!(
+        single_bytes.len() < init.pdf_bytes.len(),
+        "compiled subsetted PDF ({} B) must be smaller than watch-mode PDF ({} B)",
+        single_bytes.len(),
+        init.pdf_bytes.len()
+    );
+}
+
+#[test]
 fn hlx_compile_default_output_and_diagnostics_exit_codes() {
     let dir = TempDir::new("diag");
     let ok_tex = dir.path().join("paper.tex");

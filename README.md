@@ -9,7 +9,7 @@ An embeddable **Rust** (with a stable **C ABI**) hot-reloading LaTeX-to-PDF engi
 - **Dual-Track Pluggable Compiler Backends (`hlx-backend`):**
   1. **Pure-Rust Incremental Frontend (`hlx-backend-rust`):** `tree-sitter-latex` + `comemo` constrained memoization for sub-20 ms cross-platform & WASM-ready hot-reloading.
   2. **Checkpointed TeX Bridge (`hlx-backend-tex`):** TeXpresso-style `fork()`/CoW snapshot orchestration + XDV-to-Scene translation, for documents that need real LaTeX packages, TikZ or journal templates. Runs on Linux and macOS, and needs a TeX installation with TeXpresso's `texpresso-xetex`.
-  3. **TeX in WebAssembly (`hlx-backend-wasmtex`):** the pdfTeX, LuaHBTeX and XeTeX of the web editor in a [Wasmtime](https://wasmtime.dev) sandbox, for full LaTeX without an installed TeX. The default of `hlx`, which downloads the engines, packages and fonts that a document needs. Compiling it needs Rust 1.98. Tested on Linux only.
+  3. **TeX in WebAssembly (`hlx-backend-wasmtex`):** the pdfTeX, LuaHBTeX and XeTeX of the web editor in a [Wasmtime](https://wasmtime.dev) sandbox, for full LaTeX without an installed TeX. The default of `hlx`, which downloads the engines, packages and fonts that a document needs. Compiling it needs Rust 1.98.
 - **Standards-Compliant Export (`hlx-pdf-inc`):** Compacted single-xref export supporting **ISO 32000-2 (PDF 2.0)**, **PDF/A-4 (ISO 19005-4)**, and **PDF/UA-2 (ISO 14289-2)** Tagged PDFs with proper font subsetting.
 - **Embeddable C SDK (`hlx-ffi`):** Opaque-handle C ABI with auto-generated `include/hotlatex.h` for embedding in C/C++, Swift, Electron/Node, Python, or custom native viewers.
 
@@ -30,6 +30,21 @@ cargo build --release -p hlx-cli
 `hlx` typesets with real pdfLaTeX, XeLaTeX or LuaLaTeX, whichever the document needs. It downloads the engine, packages and fonts when a document first uses them, often about 25 MB, and keeps them, so later runs work offline. To use your own copy, build it with [`tools/xetex-wasm`](tools/xetex-wasm/README.md) and name its folder with `--tex-dir`, or its server with `HLX_TEX_URL`.
 
 `--backend rust` chooses the built-in backend instead, which needs no files but covers only a part of LaTeX. `hlx` also uses it, with a warning, while it can't download anything. [CHANGELOG.md](CHANGELOG.md) lists the known limits of each backend.
+
+### Platform Requirements (Full LaTeX)
+
+`hlx` with the default `wasmtex` backend runs on Linux, macOS, and Windows (checked in CI on `macos-latest` and `windows-latest` via [`.github/workflows/cross-platform.yml`](.github/workflows/cross-platform.yml)). Each system needs:
+
+| Requirement | Linux | macOS | Windows |
+| --- | --- | --- | --- |
+| **Build tools** | Rust 1.98+, C compiler (`gcc`/`cc`) | Rust 1.98+, Xcode Command Line Tools (`cc`) | Rust 1.98+, MSVC C compiler (`aws-lc-rs` uses `prebuilt-nasm`, so NASM is not required) |
+| **TLS certificates** | System CA bundle (e.g. `ca-certificates`) via `rustls` platform verifier | System keychain / Security framework via `rustls` platform verifier | Windows certificate store via `rustls` platform verifier |
+| **TeX file cache** (`HLX_TEX_CACHE` overrides) | `$XDG_CACHE_HOME/hotlatex` or `$HOME/.cache/hotlatex` | `~/Library/Caches/hotlatex` | `%LOCALAPPDATA%\hotlatex` |
+| **Wasmtime module cache** | `$XDG_CACHE_HOME/wasmtime` or `$HOME/.cache/wasmtime` | `~/Library/Caches/BytecodeAlliance.wasmtime` | `%LOCALAPPDATA%\BytecodeAlliance\wasmtime\cache` |
+| **Proxy settings** | `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` | `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` | `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`, plus Windows system proxy (`win-system-proxy`) |
+| **`hlx watch`** | Polling (50 ms) + `Ctrl-C`; atomic temp-file rename | Polling (50 ms) + `Ctrl-C`; atomic temp-file rename | Polling (50 ms) + `Ctrl-C`; avoid PDF viewers that hold an exclusive lock on the output PDF |
+
+Set `HLX_TEX_URL` to use a mirror or empty (`HLX_TEX_URL=""`) to disable downloads, or pass `--tex-dir` / `HLX_TEX_DIR` to point to a local bundle. The optional native `--backend tex` (`hlx-backend-tex`) is Unix-only (Linux and macOS).
 
 ## Documentation
 

@@ -17,7 +17,7 @@ use crate::macros::{
 use crate::parser::{ParsedFile, RawBlock, RawBlockKind};
 use crate::text::{
     decode_escape, ignored_command_args, is_ignored_command, ligature, space_after_command,
-    verb_argument,
+    unsupported_layout_setting, verb_argument,
 };
 
 /// Macro expansions allowed per compile in running text, against macros that double at every level.
@@ -771,6 +771,14 @@ impl<V: VfsRead> EvalCtx<'_, V> {
             return;
         }
         let Some(parsed) = self.parsed_files.get(&file_id) else {
+            self.diagnostics.push(Diagnostic::new(
+                Severity::Warning,
+                DiagnosticCode::MissingFile,
+                SpanId::DETACHED,
+                None,
+                format!("included file {file_id} was not loaded and is missing from the output"),
+                None,
+            ));
             return;
         };
 
@@ -1078,7 +1086,7 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                 };
             }
         } else if let Some((definition, _)) = parse_definition(trimmed, &self.macros) {
-            self.macros.define(definition);
+            self.apply_definition(parsed, block, block.range.start, definition);
         } else if !trimmed.starts_with("\\definecolor") {
             self.warn_ignored_definition(parsed, block, block.range.start, trimmed);
         }
@@ -1237,8 +1245,22 @@ impl<V: VfsRead> EvalCtx<'_, V> {
         } else if let Some(r) = trimmed.strip_prefix("\\section") {
             (1u8, false, r)
         } else if let Some(r) = trimmed.strip_prefix("\\chapter*") {
+            self.warn(
+                parsed,
+                block,
+                block.range.start,
+                DiagnosticCode::Unsupported,
+                "`\\chapter*` does not start a new page in the built-in backend".to_owned(),
+            );
             (1u8, true, r)
         } else if let Some(r) = trimmed.strip_prefix("\\chapter") {
+            self.warn(
+                parsed,
+                block,
+                block.range.start,
+                DiagnosticCode::Unsupported,
+                "`\\chapter` is numbered with `\\section` and does not start a new page in the built-in backend".to_owned(),
+            );
             (1u8, false, r)
         } else {
             (1u8, false, trimmed)
@@ -1355,6 +1377,17 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                 vec![(lead, math.text.trim())]
             }
         };
+
+        if numbered_env && raw_rows.len() > 1 && trimmed.starts_with("\\begin{multline}") {
+            self.warn(
+                parsed,
+                block,
+                trimmed_abs,
+                DiagnosticCode::Unsupported,
+                "environment `multline` is numbered on every row instead of only the last"
+                    .to_owned(),
+            );
+        }
 
         for (rel_off, row_str) in raw_rows {
             let row_abs_start = body_abs_start + math.to_source(rel_off);
@@ -1537,8 +1570,23 @@ impl<V: VfsRead> EvalCtx<'_, V> {
             ("lll".to_owned(), trimmed)
         };
 
-        let (col_specs, vrules) =
-            parse_tabular_col_specs(&col_spec_str, self.config.base_font_size_pt);
+        let mut unknown_specs = Vec::new();
+        let (col_specs, vrules) = parse_tabular_col_specs_reporting(
+            &col_spec_str,
+            self.config.base_font_size_pt,
+            &mut unknown_specs,
+        );
+        for ch in unknown_specs {
+            self.warn(
+                parsed,
+                block,
+                body_offset,
+                DiagnosticCode::Unsupported,
+                format!(
+                    "column specifier `{ch}` in tabular is not supported by the built-in backend"
+                ),
+            );
+        }
         let style = TextStyle::body(self.config.base_font_size_pt * 0.94);
         let mut rows = Vec::new();
 
@@ -1571,6 +1619,7 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                 for cell_src in split_top_level_table_cells(r_trimmed) {
                     let cell_t = cell_src.trim();
                     let cell_offset = body_offset + offset_in(body, cell_t);
+                    self.warn_table_row_break_macros(parsed, block, cell_t, cell_offset);
                     let cell =
                         if let Some((span_cols, spec_str, inner_src)) = parse_multicolumn(cell_t) {
                             let (mc_cols, mc_vrules) =
@@ -1638,6 +1687,49 @@ impl<V: VfsRead> EvalCtx<'_, V> {
         }
     }
 
+    /// Warns when a table cell invokes a user macro whose body contains `\\` (since table rows
+    /// are split before macro expansion).
+    fn warn_table_row_break_macros(
+        &mut self,
+        parsed: &ParsedFile,
+        block: &RawBlock,
+        cell_src: &str,
+        cell_offset: usize,
+    ) {
+        let mut pos = 0usize;
+        while let Some(rest) = cell_src.get(pos..).filter(|r| !r.is_empty()) {
+            let step = rest.find(['\\', '%']).unwrap_or(rest.len());
+            if step > 0 {
+                pos += step;
+                continue;
+            }
+            if rest.starts_with('%') {
+                pos += rest.find('\n').map_or(rest.len(), |n| n + 1);
+                continue;
+            }
+            let after = &rest[1..];
+            let name = control_word(after);
+            if name.is_empty() {
+                pos += 1 + after.chars().next().map_or(0, char::len_utf8);
+                continue;
+            }
+            if let Some(def) = self.macros.get(name)
+                && def.body.contains("\\\\")
+            {
+                self.warn(
+                    parsed,
+                    block,
+                    cell_offset + pos,
+                    DiagnosticCode::Unsupported,
+                    format!(
+                        "macro `\\{name}` expands to `\\\\` inside a table, which does not start a new row in the built-in backend"
+                    ),
+                );
+            }
+            pos += 1 + name.len();
+        }
+    }
+
     pub(crate) fn eval_figure(
         &mut self,
         parsed: &ParsedFile,
@@ -1655,7 +1747,7 @@ impl<V: VfsRead> EvalCtx<'_, V> {
         let mut caption_text: Option<(String, usize)> = None;
         let mut labels = Vec::new();
 
-        if let Some(pos) = body.find("\\includegraphics") {
+        if let Some(pos) = find_command_uncommented(body, "\\includegraphics") {
             let after = &body[pos + "\\includegraphics".len()..];
             let (opts, arg) = parse_opt_and_braced(after);
             if let Some(img_path) = arg {
@@ -1705,7 +1797,7 @@ impl<V: VfsRead> EvalCtx<'_, V> {
             }
         }
 
-        if let Some((pos, _)) = body.match_indices("\\includegraphics").nth(1) {
+        if let Some(pos) = find_nth_command_uncommented(body, "\\includegraphics", 1) {
             self.warn(
                 parsed,
                 block,
@@ -1715,7 +1807,7 @@ impl<V: VfsRead> EvalCtx<'_, V> {
             );
         }
 
-        if let Some(pos) = body.find("\\caption") {
+        if let Some(pos) = find_command_uncommented(body, "\\caption") {
             let after = &body[pos + "\\caption".len()..];
             let (_, arg) = parse_opt_and_braced(after);
             caption_text = arg.map(|cap| {
@@ -1826,7 +1918,7 @@ impl<V: VfsRead> EvalCtx<'_, V> {
         let tab_num = format!("{}", self.counters.table);
         self.counters.last_label_num = tab_num.clone();
 
-        let cap_pos = body.find("\\caption");
+        let cap_pos = find_command_uncommented(body, "\\caption");
         let caption_text = cap_pos.and_then(|pos| {
             let after = &body[pos + "\\caption".len()..];
             let (_, arg) = parse_opt_and_braced(after);
@@ -2250,12 +2342,28 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                             pos = next_pos + consumed;
                         }
                         "textcolor" => {
-                            let (col_name, c1) = take_braced_or_recover(cmd_rest);
-                            let after_col = cmd_rest.get(c1..).unwrap_or("");
+                            let mut args = ArgReader::new(cmd_rest);
+                            if let Some(model) = args.optional() {
+                                self.warn(
+                                    parsed,
+                                    block,
+                                    abs_off,
+                                    DiagnosticCode::Unsupported,
+                                    format!(
+                                        "color model `[{model}]` in `\\textcolor` is not supported; using the default color"
+                                    ),
+                                );
+                            }
+                            let c_before_col = args.pos;
+                            let after_opt = cmd_rest.get(c_before_col..).unwrap_or("");
+                            let (col_name, c1) = take_braced_or_recover(after_opt);
+                            let after_col = after_opt.get(c1..).unwrap_or("");
                             let (arg, c2) = take_braced_or_recover(after_col);
                             let mut st = cur_style;
-                            st.color = parse_named_color(&col_name);
-                            let arg_off = abs_off + 1 + cmd_len + c1 + 1;
+                            if args.pos == 0 {
+                                st.color = parse_named_color(&col_name);
+                            }
+                            let arg_off = abs_off + 1 + cmd_len + c_before_col + c1 + 1;
                             self.lower_inline_text(
                                 parsed,
                                 block,
@@ -2266,12 +2374,28 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                                 labels,
                                 macro_depth,
                             );
-                            pos = next_pos + c1 + c2;
+                            pos = next_pos + c_before_col + c1 + c2;
                         }
                         "color" => {
-                            let (col_name, c1) = take_braced_or_recover(cmd_rest);
-                            cur_style.color = parse_named_color(&col_name);
-                            pos = next_pos + c1;
+                            let mut args = ArgReader::new(cmd_rest);
+                            if let Some(model) = args.optional() {
+                                self.warn(
+                                    parsed,
+                                    block,
+                                    abs_off,
+                                    DiagnosticCode::Unsupported,
+                                    format!(
+                                        "color model `[{model}]` in `\\color` is not supported; using the default color"
+                                    ),
+                                );
+                            }
+                            let c_before_col = args.pos;
+                            let after_opt = cmd_rest.get(c_before_col..).unwrap_or("");
+                            let (col_name, c1) = take_braced_or_recover(after_opt);
+                            if args.pos == 0 {
+                                cur_style.color = parse_named_color(&col_name);
+                            }
+                            pos = next_pos + c_before_col + c1;
                         }
                         "tiny" | "scriptsize" | "footnotesize" | "small" | "normalsize"
                         | "large" | "Large" | "LARGE" | "huge" | "Huge" => {
@@ -2544,6 +2668,23 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                                 &mut fn_labels,
                                 macro_depth,
                             );
+                            if fn_atoms.iter().any(|atom| {
+                                matches!(
+                                    atom,
+                                    InlineAtom::Ref { .. }
+                                        | InlineAtom::PageRef { .. }
+                                        | InlineAtom::Cite { .. }
+                                        | InlineAtom::InlineMath { .. }
+                                )
+                            }) {
+                                self.warn(
+                                    parsed,
+                                    block,
+                                    abs_off,
+                                    DiagnosticCode::Unsupported,
+                                    "references, citations, and math inside `\\footnote` are simplified in the built-in backend".to_owned(),
+                                );
+                            }
                             labels.extend(fn_labels);
                             atoms.push(InlineAtom::Footnote {
                                 number: num,
@@ -2601,6 +2742,17 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                             }
                             pos = next_pos + consumed;
                         }
+                        "vskip" => {
+                            let consumed = consume_tex_dimen_len(cmd_rest);
+                            self.warn(
+                                parsed,
+                                block,
+                                abs_off,
+                                DiagnosticCode::Unsupported,
+                                "`\\vskip` spacing is ignored by the built-in backend".to_owned(),
+                            );
+                            pos = next_pos + consumed;
+                        }
                         "newcommand"
                         | "renewcommand"
                         | "providecommand"
@@ -2614,7 +2766,7 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                         | "newenvironment"
                         | "renewenvironment" => match parse_definition(rest, &self.macros) {
                             Some((definition, len)) => {
-                                self.macros.define(definition);
+                                self.apply_definition(parsed, block, abs_off, definition);
                                 pos += len;
                             }
                             None => {
@@ -2650,6 +2802,15 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                             pos = next_pos + space_after_command(cmd_rest);
                         }
                         _ if ignored_command_args(cmd).is_some() => {
+                            if let Some(reason) = unsupported_layout_setting(cmd) {
+                                self.warn(
+                                    parsed,
+                                    block,
+                                    abs_off,
+                                    DiagnosticCode::Unsupported,
+                                    format!("`\\{cmd}`: {reason}"),
+                                );
+                            }
                             let mut args = ArgReader::new(cmd_rest);
                             let _ = args.optional();
                             for _ in 0..ignored_command_args(cmd).unwrap_or(0) {
@@ -2873,7 +3034,10 @@ fn resolve_tex_file_in_vfs(
 pub(crate) fn find_included_files(parsed: &ParsedFile, vfs: &impl VfsRead) -> Vec<FileId> {
     let mut out = Vec::new();
     for block in &parsed.blocks {
-        if block.kind != RawBlockKind::Command {
+        if !matches!(
+            block.kind,
+            RawBlockKind::Command | RawBlockKind::Environment
+        ) {
             continue;
         }
         let slice = parsed
@@ -2881,19 +3045,134 @@ pub(crate) fn find_included_files(parsed: &ParsedFile, vfs: &impl VfsRead) -> Ve
             .get(block.range.start..block.range.end)
             .unwrap_or("")
             .trim();
-        if let Some(rest) = slice
-            .strip_prefix("\\input")
-            .or_else(|| slice.strip_prefix("\\include"))
-        {
-            let (_, arg) = parse_opt_and_braced(rest);
-            if let Some(path) = arg
-                && let Some(fid) = resolve_tex_file_in_vfs(vfs, parsed.file_id, &path)
-            {
-                out.push(fid);
+        let mut pos = 0usize;
+        while let Some(rest) = slice.get(pos..).filter(|r| !r.is_empty()) {
+            let step = rest.find(['\\', '%']).unwrap_or(rest.len());
+            if step > 0 {
+                pos += step;
+                continue;
             }
+            if rest.starts_with('%') {
+                pos += rest.find('\n').map_or(rest.len(), |n| n + 1);
+                continue;
+            }
+            if let Some(after) = rest
+                .strip_prefix("\\input")
+                .or_else(|| rest.strip_prefix("\\include"))
+            {
+                let next_is_alpha = after
+                    .as_bytes()
+                    .first()
+                    .is_some_and(|b| b.is_ascii_alphabetic());
+                if !next_is_alpha {
+                    let (_, arg) = parse_opt_and_braced(after);
+                    if let Some(path) = arg
+                        && let Some(fid) = resolve_tex_file_in_vfs(vfs, parsed.file_id, &path)
+                        && !out.contains(&fid)
+                    {
+                        out.push(fid);
+                    }
+                }
+            }
+            pos += 1;
         }
     }
     out
+}
+
+/// Finds the byte offset of the first uncommented occurrence of `needle` (a LaTeX command such
+/// as `\caption` or `\includegraphics`) in `src`.
+fn find_command_uncommented(src: &str, needle: &str) -> Option<usize> {
+    find_nth_command_uncommented(src, needle, 0)
+}
+
+/// Finds the byte offset of the `nth` (0-indexed) uncommented occurrence of `needle` in `src`.
+fn find_nth_command_uncommented(src: &str, needle: &str, nth: usize) -> Option<usize> {
+    let mut seen = 0usize;
+    let mut pos = 0usize;
+    while let Some(rest) = src.get(pos..).filter(|r| !r.is_empty()) {
+        let step = rest.find(['\\', '%']).unwrap_or(rest.len());
+        if step > 0 {
+            pos += step;
+            continue;
+        }
+        if rest.starts_with('%') {
+            pos += rest.find('\n').map_or(rest.len(), |n| n + 1);
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix(needle) {
+            let needle_ends_alpha = needle
+                .as_bytes()
+                .last()
+                .is_some_and(|b| b.is_ascii_alphabetic());
+            let next_is_alpha = after
+                .as_bytes()
+                .first()
+                .is_some_and(|b| b.is_ascii_alphabetic());
+            if !needle_ends_alpha || !next_is_alpha {
+                if seen == nth {
+                    return Some(pos);
+                }
+                seen += 1;
+                pos += needle.len();
+                continue;
+            }
+        }
+        // Skip escaped character like `\%` or `\\`.
+        pos += 1 + rest[1..].chars().next().map_or(0, char::len_utf8);
+    }
+    None
+}
+
+/// Consumes a TeX dimension/glue argument like `1cm`, `-2.5pt plus 1pt minus 0.5pt`, or `{1em}`
+/// starting at `src`, returning the number of bytes consumed.
+fn consume_tex_dimen_len(src: &str) -> usize {
+    let mut pos = leading_space_len(src);
+    let rest = src.get(pos..).unwrap_or("");
+    if let Some(len) = group_len(rest) {
+        return pos + len;
+    }
+    // Optional sign.
+    if rest.starts_with(['+', '-']) {
+        pos += 1;
+    }
+    pos += leading_space_len(src.get(pos..).unwrap_or(""));
+    // Digits and decimal point.
+    let num_rest = src.get(pos..).unwrap_or("");
+    let num_len = num_rest
+        .bytes()
+        .take_while(|b| b.is_ascii_digit() || *b == b'.' || *b == b',')
+        .count();
+    pos += num_len;
+    pos += leading_space_len(src.get(pos..).unwrap_or(""));
+    // Two-letter unit (pt, pc, in, bp, cm, mm, dd, cc, sp, em, ex, mu) or optional `true`.
+    let unit_rest = src.get(pos..).unwrap_or("");
+    if let Some(after_true) = unit_rest.strip_prefix("true") {
+        pos += 4 + leading_space_len(after_true);
+    }
+    let unit_rest = src.get(pos..).unwrap_or("");
+    if unit_rest.len() >= 2
+        && unit_rest.as_bytes()[..2]
+            .iter()
+            .all(u8::is_ascii_alphabetic)
+    {
+        pos += 2;
+    }
+    // Consume optional `plus`/`minus` glue parts.
+    for kw in ["plus", "minus"] {
+        let ws = leading_space_len(src.get(pos..).unwrap_or(""));
+        let kw_rest = src.get(pos + ws..).unwrap_or("");
+        if let Some(after_kw) = kw_rest.strip_prefix(kw) {
+            let next_is_alpha = after_kw
+                .as_bytes()
+                .first()
+                .is_some_and(|b| b.is_ascii_alphabetic());
+            if !next_is_alpha {
+                pos += ws + kw.len() + consume_tex_dimen_len(after_kw);
+            }
+        }
+    }
+    pos
 }
 
 fn parse_opt_and_braced(src: &str) -> (Option<String>, Option<String>) {
@@ -3126,7 +3405,7 @@ fn find_tabular(body: &str) -> Option<(usize, &str)> {
     TABLE_ENVIRONMENTS
         .iter()
         .filter_map(|name| {
-            let begin = body.find(&format!("\\begin{{{name}}}"))?;
+            let begin = find_command_uncommented(body, &format!("\\begin{{{name}}}"))?;
             let rest = &body[begin..];
             let len = environment_len(rest)?;
             let (_, _, content, _) = strip_environment_with_opt(&rest[..len])?;
@@ -3201,9 +3480,25 @@ fn parse_tabular_col_specs(
     spec_str: &str,
     base_font_size_pt: f32,
 ) -> (Vec<TableColAlign>, Vec<u8>) {
+    let mut ignored = Vec::new();
+    parse_tabular_col_specs_reporting(spec_str, base_font_size_pt, &mut ignored)
+}
+
+fn parse_tabular_col_specs_reporting(
+    spec_str: &str,
+    base_font_size_pt: f32,
+    unknown_specs: &mut Vec<char>,
+) -> (Vec<TableColAlign>, Vec<u8>) {
     let mut cols = Vec::new();
     let mut vrules = vec![0u8];
-    parse_col_spec_into(spec_str, base_font_size_pt, &mut cols, &mut vrules, 0);
+    parse_col_spec_into(
+        spec_str,
+        base_font_size_pt,
+        &mut cols,
+        &mut vrules,
+        unknown_specs,
+        0,
+    );
     if cols.is_empty() {
         cols.push(TableColAlign::Left);
         vrules = vec![0, 0];
@@ -3225,6 +3520,7 @@ fn parse_col_spec_into(
     base_font_size_pt: f32,
     cols: &mut Vec<TableColAlign>,
     vrules: &mut Vec<u8>,
+    unknown_specs: &mut Vec<char>,
     depth: usize,
 ) {
     if depth > 8 {
@@ -3296,11 +3592,21 @@ fn parse_col_spec_into(
                 let (inner_spec, c2) = take_braced_or_recover(after2);
                 let count = count_str.trim().parse::<usize>().unwrap_or(0).min(64);
                 for _ in 0..count {
-                    parse_col_spec_into(&inner_spec, base_font_size_pt, cols, vrules, depth + 1);
+                    parse_col_spec_into(
+                        &inner_spec,
+                        base_font_size_pt,
+                        cols,
+                        vrules,
+                        unknown_specs,
+                        depth + 1,
+                    );
                 }
                 pos += c1 + c2;
             }
             _ => {
+                if !unknown_specs.contains(&ch) {
+                    unknown_specs.push(ch);
+                }
                 pos += ch.len_utf8();
             }
         }
