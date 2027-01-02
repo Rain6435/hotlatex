@@ -1,0 +1,113 @@
+name: Cross-Platform Full LaTeX
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  full-latex:
+    name: Full LaTeX CLI (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        shell: bash
+        run: (rustup install || true) && rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: cross-platform-${{ matrix.os }}
+
+      - name: Install qpdf (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install qpdf
+          qpdf --version
+
+      - name: Install qpdf (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          choco install qpdf -y --no-progress
+          qpdf --version
+
+      - name: Cache downloaded TeX files
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/hlx-tex-cache
+          key: hlx-tex-files-${{ runner.os }}-${{ hashFiles('crates/hlx-cli/tex-files.txt') }}
+
+      - name: Build hlx-cli (release)
+        shell: bash
+        run: cargo build --release -p hlx-cli
+
+      - name: Run hlx-cli unit and integration tests (paths, cache, downloads, watch)
+        shell: bash
+        run: cargo test -p hlx-cli
+
+      - name: Smoke-test download, platform TLS certs, cache reuse, and offline fallback
+        shell: bash
+        env:
+          HLX_TEX_CACHE: ${{ runner.temp }}/hlx-tex-cache
+        run: |
+          set -euo pipefail
+          BIN="target/release/hlx"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            BIN="target/release/hlx.exe"
+          fi
+          "$BIN" --version
+          "$BIN" --help >/dev/null
+
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "$WORK_DIR"' EXIT
+          MAIN_TEX="${WORK_DIR}/paper.tex"
+          cat > "$MAIN_TEX" <<'EOF'
+          \documentclass{article}
+          \begin{document}
+          Hello from cross-platform hlx.
+          \end{document}
+          EOF
+
+          # First run downloads required engine/format/blob files using platform TLS
+          # root certificates (and honors HTTP_PROXY/HTTPS_PROXY/system proxy settings).
+          "$BIN" compile --backend wasmtex "$MAIN_TEX" -o "${WORK_DIR}/first.pdf"
+          qpdf --check "${WORK_DIR}/first.pdf"
+          test -d "$HLX_TEX_CACHE"
+
+          # Second run must succeed offline using only the cached files.
+          HLX_TEX_URL="http://127.0.0.1:9/tex" \
+            "$BIN" compile --backend wasmtex "$MAIN_TEX" -o "${WORK_DIR}/second.pdf"
+          qpdf --check "${WORK_DIR}/second.pdf"
+
+          # When downloads are disabled and no local tex-dir is set, auto mode falls back
+          # to the pure-Rust backend with a warning.
+          FALLBACK_ERR="$(HLX_TEX_URL="" "$BIN" compile "$MAIN_TEX" -o "${WORK_DIR}/fallback.pdf" 2>&1)"
+          echo "$FALLBACK_ERR"
+          echo "$FALLBACK_ERR" | grep -q "The built-in engine is used instead"
+
+      - name: Run real-engine tests (when HLX_TEX_DIR is provided)
+        if: ${{ vars.HLX_TEX_DIR != '' }}
+        shell: bash
+        env:
+          HLX_TEX_DIR: ${{ vars.HLX_TEX_DIR }}
+        run: |
+          set -euo pipefail
+          cargo test -p hlx-cli --test t16_cli_tests -- --ignored
+          cargo test -p hlx-backend-wasmtex --test real_engine_tests -- --ignored

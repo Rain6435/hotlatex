@@ -466,3 +466,434 @@ pub(crate) fn reverse(path: &[Segment]) -> Vec<Segment> {
     finish(&mut part);
     result
 }
+
+/// Converts a path into the outline polygon of its stroke (in device space), honoring
+/// `line_width`, `cap`, `join`, `miter`, `dash`/`dash_phase`, and `ctm`.
+pub(crate) fn stroke_path(state: &GState) -> Vec<Segment> {
+    if state.path.is_empty() {
+        return Vec::new();
+    }
+    let flat = flatten(&state.path);
+    let uniform = state.ctm.uniform_scale();
+    let inverse = state.ctm.inverse();
+    let (half_width, to_work, from_work) = match (uniform, inverse) {
+        (Some(scale), _) => (state.line_width * 0.5 * scale, None, None),
+        (None, Some(inv)) => (state.line_width * 0.5, Some(inv), Some(state.ctm)),
+        (None, None) => return Vec::new(),
+    };
+    let hw = half_width.abs();
+    if hw == 0.0 || !hw.is_finite() {
+        return Vec::new();
+    }
+
+    let map_in = |p: Point| to_work.map_or(p, |m| m.apply(p.x, p.y));
+    let map_out = |p: Point| from_work.map_or(p, |m| m.apply(p.x, p.y));
+
+    let dash: Vec<f64> = if state.dash.iter().any(|&d| d > 0.0 && d.is_finite()) {
+        let scale = uniform.unwrap_or(1.0);
+        state.dash.iter().map(|&d| (d * scale).max(0.0)).collect()
+    } else {
+        Vec::new()
+    };
+    let dash_phase = state.dash_phase * uniform.unwrap_or(1.0);
+
+    // Split flattened path into (points, is_closed) subpaths.
+    let mut subpaths: Vec<(Vec<Point>, bool)> = Vec::new();
+    let mut current: Vec<Point> = Vec::new();
+    for seg in flat {
+        match seg {
+            Segment::Move(p) => {
+                if !current.is_empty() {
+                    subpaths.push((std::mem::take(&mut current), false));
+                }
+                current.push(map_in(p));
+            }
+            Segment::Line(p) => {
+                let p = map_in(p);
+                if current.last().is_none_or(|prev| dist(*prev, p) > 1e-9) {
+                    current.push(p);
+                }
+            }
+            Segment::Close => {
+                if !current.is_empty() {
+                    subpaths.push((std::mem::take(&mut current), true));
+                }
+            }
+            Segment::Curve(..) => {}
+        }
+    }
+    if !current.is_empty() {
+        subpaths.push((current, false));
+    }
+
+    let mut out = Vec::new();
+    for (points, closed) in subpaths {
+        if points.is_empty() {
+            continue;
+        }
+        if !dash.is_empty() && points.len() >= 2 {
+            let pieces = apply_dash(&points, closed, &dash, dash_phase);
+            for piece in pieces {
+                stroke_polyline(
+                    &piece,
+                    false,
+                    hw,
+                    state.cap,
+                    state.join,
+                    state.miter,
+                    &mut out,
+                    map_out,
+                );
+            }
+        } else {
+            stroke_polyline(
+                &points,
+                closed,
+                hw,
+                state.cap,
+                state.join,
+                state.miter,
+                &mut out,
+                map_out,
+            );
+        }
+    }
+    out
+}
+
+fn dist(a: Point, b: Point) -> f64 {
+    (b.x - a.x).hypot(b.y - a.y)
+}
+
+fn unit(dx: f64, dy: f64) -> Option<(f64, f64)> {
+    let len = dx.hypot(dy);
+    (len > 1e-12 && len.is_finite()).then_some((dx / len, dy / len))
+}
+
+fn apply_dash(points: &[Point], closed: bool, dash: &[f64], phase: f64) -> Vec<Vec<Point>> {
+    let total: f64 = dash.iter().sum();
+    if total <= 0.0 || !total.is_finite() {
+        return vec![points.to_vec()];
+    }
+    let mut phase = phase.rem_euclid(total);
+    let mut idx = 0usize;
+    let mut draw = true;
+    while phase > dash[idx] {
+        phase -= dash[idx];
+        idx = (idx + 1) % dash.len();
+        draw = !draw;
+    }
+    let mut remain = dash[idx] - phase;
+
+    let mut segments: Vec<(Point, Point)> = Vec::new();
+    for win in points.windows(2) {
+        segments.push((win[0], win[1]));
+    }
+    if closed && points.len() >= 2 {
+        segments.push((points[points.len() - 1], points[0]));
+    }
+
+    let mut result: Vec<Vec<Point>> = Vec::new();
+    let mut active: Vec<Point> = Vec::new();
+    for (a, b) in segments {
+        let seg_len = dist(a, b);
+        if seg_len <= 1e-9 {
+            continue;
+        }
+        let mut t = 0.0;
+        let mut cur = a;
+        while t < seg_len - 1e-9 {
+            let left = seg_len - t;
+            let step = left.min(remain);
+            let frac = (t + step) / seg_len;
+            let next = Point {
+                x: a.x + (b.x - a.x) * frac,
+                y: a.y + (b.y - a.y) * frac,
+            };
+            if draw {
+                if active.is_empty() {
+                    active.push(cur);
+                }
+                active.push(next);
+            }
+            t += step;
+            remain -= step;
+            cur = next;
+            if remain <= 1e-9 {
+                if draw && active.len() >= 2 {
+                    result.push(std::mem::take(&mut active));
+                }
+                idx = (idx + 1) % dash.len();
+                draw = !draw;
+                remain = dash[idx];
+            }
+        }
+    }
+    if draw && active.len() >= 2 {
+        result.push(active);
+    }
+    result
+}
+
+fn push_arc(center: Point, start_angle: f64, sweep: f64, radius: f64, target: &mut Vec<Point>) {
+    let steps = ((sweep.abs() / (std::f64::consts::FRAC_PI_4 / 2.0)).ceil() as usize).clamp(2, 16);
+    for step in 1..=steps {
+        let angle = start_angle + sweep * (step as f64 / steps as f64);
+        target.push(Point {
+            x: center.x + radius * angle.cos(),
+            y: center.y + radius * angle.sin(),
+        });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_join(
+    corner: Point,
+    in_dir: (f64, f64),
+    out_dir: (f64, f64),
+    hw: f64,
+    side: f64,
+    join: i64,
+    miter_limit: f64,
+    target: &mut Vec<Point>,
+) {
+    let n1 = (-in_dir.1 * side, in_dir.0 * side);
+    let n2 = (-out_dir.1 * side, out_dir.0 * side);
+    let p1 = Point {
+        x: corner.x + n1.0 * hw,
+        y: corner.y + n1.1 * hw,
+    };
+    let p2 = Point {
+        x: corner.x + n2.0 * hw,
+        y: corner.y + n2.1 * hw,
+    };
+    let cross = in_dir.0 * out_dir.1 - in_dir.1 * out_dir.0;
+    let is_outer = cross * side < 0.0;
+    target.push(p1);
+    if !is_outer {
+        target.push(p2);
+        return;
+    }
+    match join {
+        1 => {
+            let a1 = n1.1.atan2(n1.0);
+            let a2 = n2.1.atan2(n2.0);
+            let mut sweep = a2 - a1;
+            if side > 0.0 && sweep > 0.0 {
+                sweep -= std::f64::consts::TAU;
+            } else if side < 0.0 && sweep < 0.0 {
+                sweep += std::f64::consts::TAU;
+            }
+            push_arc(corner, a1, sweep, hw, target);
+        }
+        0 => {
+            // Intersect lines p1 + t * in_dir and p2 + u * out_dir.
+            let denom = in_dir.0 * out_dir.1 - in_dir.1 * out_dir.0;
+            if denom.abs() > 1e-12 {
+                let dx = p2.x - p1.x;
+                let dy = p2.y - p1.y;
+                let t = (dx * out_dir.1 - dy * out_dir.0) / denom;
+                let miter_pt = Point {
+                    x: p1.x + in_dir.0 * t,
+                    y: p1.y + in_dir.1 * t,
+                };
+                let ratio = dist(miter_pt, corner) / hw;
+                if ratio <= miter_limit && ratio.is_finite() {
+                    target.push(miter_pt);
+                }
+            }
+            target.push(p2);
+        }
+        _ => {
+            target.push(p2);
+        }
+    }
+}
+
+fn push_cap(end: Point, dir: (f64, f64), hw: f64, cap: i64, target: &mut Vec<Point>) {
+    let n_left = (-dir.1, dir.0);
+    let n_right = (dir.1, -dir.0);
+    match cap {
+        1 => {
+            let a_start = n_left.1.atan2(n_left.0);
+            push_arc(end, a_start, -std::f64::consts::PI, hw, target);
+        }
+        2 => {
+            target.push(Point {
+                x: end.x + (n_left.0 + dir.0) * hw,
+                y: end.y + (n_left.1 + dir.1) * hw,
+            });
+            target.push(Point {
+                x: end.x + (n_right.0 + dir.0) * hw,
+                y: end.y + (n_right.1 + dir.1) * hw,
+            });
+        }
+        _ => {
+            target.push(Point {
+                x: end.x + n_left.0 * hw,
+                y: end.y + n_left.1 * hw,
+            });
+            target.push(Point {
+                x: end.x + n_right.0 * hw,
+                y: end.y + n_right.1 * hw,
+            });
+        }
+    }
+}
+
+fn emit_contour(contour: &[Point], out: &mut Vec<Segment>, map_out: impl Fn(Point) -> Point) {
+    let Some((&first, rest)) = contour.split_first() else {
+        return;
+    };
+    out.push(Segment::Move(map_out(first)));
+    for &pt in rest {
+        out.push(Segment::Line(map_out(pt)));
+    }
+    out.push(Segment::Close);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stroke_polyline(
+    points: &[Point],
+    closed: bool,
+    hw: f64,
+    cap: i64,
+    join: i64,
+    miter_limit: f64,
+    out: &mut Vec<Segment>,
+    map_out: impl Fn(Point) -> Point,
+) {
+    // Strip trailing duplicate of start on closed paths.
+    let mut pts = points;
+    while closed && pts.len() > 1 && dist(pts[0], pts[pts.len() - 1]) <= 1e-9 {
+        pts = &pts[..pts.len() - 1];
+    }
+    if pts.len() < 2 {
+        let Some(&p) = pts.first() else {
+            return;
+        };
+        let mut contour = Vec::new();
+        if cap == 1 {
+            contour.push(Point {
+                x: p.x + hw,
+                y: p.y,
+            });
+            push_arc(p, 0.0, std::f64::consts::TAU, hw, &mut contour);
+        } else if cap == 2 {
+            contour.extend_from_slice(&[
+                Point {
+                    x: p.x - hw,
+                    y: p.y - hw,
+                },
+                Point {
+                    x: p.x + hw,
+                    y: p.y - hw,
+                },
+                Point {
+                    x: p.x + hw,
+                    y: p.y + hw,
+                },
+                Point {
+                    x: p.x - hw,
+                    y: p.y + hw,
+                },
+            ]);
+        }
+        emit_contour(&contour, out, map_out);
+        return;
+    }
+
+    let seg_count = if closed { pts.len() } else { pts.len() - 1 };
+    let mut dirs = Vec::with_capacity(seg_count);
+    for i in 0..seg_count {
+        let a = pts[i];
+        let b = pts[(i + 1) % pts.len()];
+        if let Some(d) = unit(b.x - a.x, b.y - a.y) {
+            dirs.push(d);
+        }
+    }
+    if dirs.is_empty() {
+        return;
+    }
+
+    if closed && pts.len() == dirs.len() && pts.len() >= 2 {
+        let mut left = Vec::new();
+        let mut right = Vec::new();
+        for i in 0..pts.len() {
+            let prev_dir = dirs[(i + dirs.len() - 1) % dirs.len()];
+            let next_dir = dirs[i];
+            push_join(
+                pts[i],
+                prev_dir,
+                next_dir,
+                hw,
+                1.0,
+                join,
+                miter_limit,
+                &mut left,
+            );
+            push_join(
+                pts[i],
+                prev_dir,
+                next_dir,
+                hw,
+                -1.0,
+                join,
+                miter_limit,
+                &mut right,
+            );
+        }
+        right.reverse();
+        emit_contour(&left, out, &map_out);
+        emit_contour(&right, out, &map_out);
+    } else {
+        let mut contour = Vec::new();
+        let first = pts[0];
+        let first_dir = dirs[0];
+        contour.push(Point {
+            x: first.x - first_dir.1 * hw,
+            y: first.y + first_dir.0 * hw,
+        });
+        for i in 1..pts.len() - 1 {
+            let Some(prev_dir) = unit(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y) else {
+                continue;
+            };
+            let Some(next_dir) = unit(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y) else {
+                continue;
+            };
+            push_join(
+                pts[i],
+                prev_dir,
+                next_dir,
+                hw,
+                1.0,
+                join,
+                miter_limit,
+                &mut contour,
+            );
+        }
+        let last = pts[pts.len() - 1];
+        let last_dir = dirs[dirs.len() - 1];
+        push_cap(last, last_dir, hw, cap, &mut contour);
+        for i in (1..pts.len() - 1).rev() {
+            let Some(prev_dir) = unit(pts[i].x - pts[i + 1].x, pts[i].y - pts[i + 1].y) else {
+                continue;
+            };
+            let Some(next_dir) = unit(pts[i - 1].x - pts[i].x, pts[i - 1].y - pts[i].y) else {
+                continue;
+            };
+            push_join(
+                pts[i],
+                prev_dir,
+                next_dir,
+                hw,
+                1.0,
+                join,
+                miter_limit,
+                &mut contour,
+            );
+        }
+        push_cap(first, (-first_dir.0, -first_dir.1), hw, cap, &mut contour);
+        emit_contour(&contour, out, map_out);
+    }
+}

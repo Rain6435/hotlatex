@@ -2,14 +2,19 @@ use std::ops::Range;
 use std::path::Path;
 use std::time::Instant;
 
-use hlx_engine::{CompactionPolicy, DocumentMetadata, EngineError, ExportConfig};
+use hlx_backend_wasmtex::BundleSource;
+use hlx_engine::{CompactionPolicy, DocumentMetadata, EngineError, ExportConfig, ExportProfile};
 use hlx_pdf_inc::PdfError;
 use hlx_span::LineIndex;
 
-use crate::cli::{BackendArgs, ProfileArg, default_output_path, new_engine};
+use crate::cli::{BackendArg, BackendArgs, ProfileArg, default_output_path, new_engine};
 use crate::diagnostics::print_diagnostics;
 use crate::error::CliError;
 use crate::project::{ProjectWorkspace, deterministic_doc_seed};
+use crate::tex_files::{
+    TexFiles, cache_dir_from_environment, checksum_entries, clear_cache_dir,
+    parse_blob_names_from_index,
+};
 use crate::watch::write_file_atomic;
 
 pub(crate) fn run_compile(
@@ -24,15 +29,31 @@ pub(crate) fn run_compile(
     let mut workspace = ProjectWorkspace::load_into(input, &mut engine, backend)?;
     let root_vpath = workspace.root_vpath().to_owned();
     let init = engine.open_root(&root_vpath)?;
-    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-
     let mut diagnostics = workspace.take_encoding_notes();
     diagnostics.extend(init.diagnostics);
     let (error_count, warning_count) = print_diagnostics(&diagnostics, &workspace);
     // As with TeX, a document with errors still has pages to look at.
-    if error_count == 0 || init.page_count > 0 {
-        write_file_atomic(&output_path, &init.pdf_bytes)?;
-    }
+    let pdf_len = if error_count == 0 || init.page_count > 0 {
+        // Compact and subset fonts so `hlx compile` embeds only used glyphs (like `hlx export`),
+        // without changing `hlx watch`, which keeps full fonts for fast incremental updates.
+        let export_bytes;
+        let pdf_bytes = if init.page_count > 0 {
+            let export_cfg = ExportConfig {
+                profile: ExportProfile::StandardPdf20,
+                doc_seed: seed,
+                ..ExportConfig::default()
+            };
+            export_bytes = engine.export_pdf(export_cfg)?;
+            export_bytes.as_slice()
+        } else {
+            init.pdf_bytes.as_slice()
+        };
+        write_file_atomic(&output_path, pdf_bytes)?;
+        pdf_bytes.len()
+    } else {
+        0
+    };
+    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
     let page_word = if init.page_count == 1 {
         "page"
     } else {
@@ -54,11 +75,10 @@ pub(crate) fn run_compile(
         String::new()
     };
     println!(
-        "Compiled {} -> {} ({} {page_word}, {} B{warn_suffix}) in {elapsed_ms:.2} ms",
+        "Compiled {} -> {} ({} {page_word}, {pdf_len} B{warn_suffix}) in {elapsed_ms:.2} ms",
         input.display(),
         output_path.display(),
-        init.page_count,
-        init.pdf_bytes.len()
+        init.page_count
     );
     Ok(())
 }
@@ -265,6 +285,92 @@ pub(crate) fn run_bench(
         );
     }
     println!("+----------------------------------+--------------------+--------------------+");
+    Ok(())
+}
+
+pub(crate) fn run_fetch(input: Option<&Path>, backend: &BackendArgs) -> Result<(), CliError> {
+    match input {
+        Some(path) => run_fetch_document(path, backend),
+        None => run_fetch_all(),
+    }
+}
+
+fn run_fetch_document(input: &Path, backend: &BackendArgs) -> Result<(), CliError> {
+    let start = Instant::now();
+    let mut fetch_backend = backend.clone();
+    if fetch_backend.backend == BackendArg::Auto {
+        fetch_backend.backend = BackendArg::WasmTex;
+    }
+    let seed = deterministic_doc_seed(input);
+    let (mut engine, kind) = new_engine(&fetch_backend, CompactionPolicy::default(), Some(seed))?;
+    let mut workspace = ProjectWorkspace::load_into(input, &mut engine, kind)?;
+    let root_vpath = workspace.root_vpath().to_owned();
+    let init = engine.open_root(&root_vpath)?;
+    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+
+    let mut diagnostics = workspace.take_encoding_notes();
+    diagnostics.extend(init.diagnostics);
+    let _ = print_diagnostics(&diagnostics, &workspace);
+    println!(
+        "Fetched TeX files for {} in {elapsed_ms:.2} ms",
+        input.display()
+    );
+    Ok(())
+}
+
+fn run_fetch_all() -> Result<(), CliError> {
+    let start = Instant::now();
+    let tex_files = TexFiles::from_environment()?;
+    let top_level: Vec<String> = checksum_entries()
+        .into_iter()
+        .map(|(_, name)| name.to_owned())
+        .collect();
+    let top_summary = tex_files
+        .fetch_all(&top_level)
+        .map_err(|err| CliError::TexFiles {
+            reason: err.to_string(),
+        })?;
+
+    let index_bytes = tex_files
+        .read("index.json")
+        .map_err(|err| CliError::TexFiles {
+            reason: err.to_string(),
+        })?
+        .ok_or_else(|| CliError::TexFiles {
+            reason: format!("index.json was not found at {}", tex_files.url()),
+        })?;
+    let blobs = parse_blob_names_from_index(&index_bytes)?;
+    let blob_summary = tex_files
+        .fetch_all(&blobs)
+        .map_err(|err| CliError::TexFiles {
+            reason: err.to_string(),
+        })?;
+
+    let downloaded = top_summary.downloaded + blob_summary.downloaded;
+    let already_cached = top_summary.already_cached + blob_summary.already_cached;
+    let missing = top_summary.missing + blob_summary.missing;
+    let bytes = top_summary.bytes + blob_summary.bytes;
+    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let missing_note = if missing > 0 {
+        format!(", {missing} missing")
+    } else {
+        String::new()
+    };
+    println!(
+        "Fetched {downloaded} file(s) ({bytes} B, {already_cached} already cached{missing_note}) \
+         into {} in {elapsed_ms:.2} ms",
+        tex_files.cache_dir().display()
+    );
+    Ok(())
+}
+
+pub(crate) fn run_cache_clear() -> Result<(), CliError> {
+    let cache = cache_dir_from_environment()?;
+    if clear_cache_dir(&cache)? {
+        println!("Cleared TeX cache at {}", cache.display());
+    } else {
+        println!("TeX cache at {} is already empty", cache.display());
+    }
     Ok(())
 }
 

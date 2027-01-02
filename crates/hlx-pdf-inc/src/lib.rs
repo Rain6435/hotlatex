@@ -4,6 +4,7 @@
 //! All fallible operations in this crate return typed [`PdfError`] values rather than panicking
 //! on corrupt PDFs, invalid fonts, or compliance violations.
 
+mod acroform;
 mod allocator;
 mod compactor;
 mod content;

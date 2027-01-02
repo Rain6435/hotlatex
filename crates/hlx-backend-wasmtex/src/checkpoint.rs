@@ -5,7 +5,8 @@
 //! first one is a full copy, which lives in the engine's own memory above its heap; the others
 //! hold the pages of memory that differ from it. See `tools/xetex-wasm/src/host.c`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hlx_backend::CancelToken;
@@ -282,24 +283,28 @@ pub(crate) fn safe_point(mut caller: Caller<'_, HostState>, events: i32) -> Resu
     // The engine got here, so it could do without the memory that it was denied.
     caller.data_mut().limiter.denied = false;
     let now = Instant::now();
-    let functions = pass(caller.data_mut())?.functions()?;
     if events == EVENT_PAGE_ONLY {
+        let functions = pass(caller.data_mut())?.functions()?;
         caller.data_mut().watchdog.progress(now);
         return ship(&mut caller, &functions);
     }
-    if pass(caller.data_mut())?.stack.is_none() {
-        let stack = functions.stack.call(&mut caller, ())?;
-        pass(caller.data_mut())?.stack = Some(stack);
-    }
-    if events != 0 {
-        caller.data_mut().watchdog.progress(now);
-        if events & EVENT_PAGE != 0 {
-            ship(&mut caller, &functions)?;
+    let need_stack = pass(caller.data_mut())?.stack.is_none();
+    if need_stack || events != 0 {
+        let functions = pass(caller.data_mut())?.functions()?;
+        if need_stack {
+            let stack = functions.stack.call(&mut caller, ())?;
+            pass(caller.data_mut())?.stack = Some(stack);
         }
-        if pass(caller.data_mut())?.checkpointing
-            && let Some(place) = checkpoint_place(&mut caller, &functions, events, now)?
-        {
-            take_checkpoint(&mut caller, &functions, place)?;
+        if events != 0 {
+            caller.data_mut().watchdog.progress(now);
+            if events & EVENT_PAGE != 0 {
+                ship(&mut caller, &functions)?;
+            }
+            if pass(caller.data_mut())?.checkpointing
+                && let Some(place) = checkpoint_place(&mut caller, &functions, events, now)?
+            {
+                take_checkpoint(&mut caller, &functions, place)?;
+            }
         }
     }
     let pass = pass(caller.data_mut())?;
@@ -431,6 +436,11 @@ fn checkpoint_place(
     if events & EVENT_LINE == 0 && !is_due {
         return Ok(None);
     }
+    let has_checkpoints = !pass.checkpoints.is_empty();
+    let has_edit = pass.last_edit.is_some();
+    if has_checkpoints && !has_edit {
+        return Ok(is_due.then_some(Place::Later));
+    }
     functions.positions.call(&mut *caller, ())?;
 
     let state = caller.data();
@@ -439,29 +449,83 @@ fn checkpoint_place(
     };
     let mut project = lock(&state.project);
     for (path, position) in state.files.open_sources() {
+        if !has_checkpoints {
+            let Ok(Some(source)) = project.read(path) else {
+                continue;
+            };
+            let rest = source.get(position..).unwrap_or_default();
+            if pass.is_plain || begins_document(rest) {
+                return Ok(Some(Place::Start));
+            }
+            continue;
+        }
+        let Some(edit) = &pass.last_edit else {
+            continue;
+        };
+        if edit.path != path || edit.offset < position {
+            continue;
+        }
         let Ok(Some(source)) = project.read(path) else {
             continue;
         };
         let rest = source.get(position..).unwrap_or_default();
-        if begins_document(rest) || pass.is_plain && pass.checkpoints.is_empty() {
-            return Ok(Some(Place::Start));
-        }
-        let is_edited = pass.last_edit.as_ref().is_some_and(|edit| {
-            let line = rest.iter().position(|byte| *byte == b'\n');
-            let end = position + line.map_or(rest.len() + 1, |line| line + 1);
-            edit.path == path && (position..end).contains(&edit.offset)
-        });
-        if is_edited && !pass.checkpoints.is_empty() {
+        let line = rest.iter().position(|byte| *byte == b'\n');
+        let end = position + line.map_or(rest.len() + 1, |line| line + 1);
+        if edit.offset < end {
             return Ok(Some(Place::Edit));
         }
     }
-    Ok((is_due && !pass.checkpoints.is_empty()).then_some(Place::Later))
+    Ok((is_due && has_checkpoints).then_some(Place::Later))
 }
 
-fn begins_document(line: &[u8]) -> bool {
-    line.trim_ascii_start()
-        .strip_prefix(b"\\begin")
-        .is_some_and(|rest| rest.trim_ascii_start().starts_with(b"{document}"))
+fn begins_document(rest: &[u8]) -> bool {
+    let line = match rest.iter().position(|&byte| byte == b'\n' || byte == b'\r') {
+        Some(end) => &rest[..end],
+        None => rest,
+    };
+    let mut i = 0;
+    while i < line.len() {
+        match line[i] {
+            b'%' => return false,
+            b'\\' => {
+                let Some(&after) = line.get(i + 1) else {
+                    break;
+                };
+                if matches!(after, b'\\' | b'%') {
+                    i += 2;
+                    continue;
+                }
+                if let Some(tail) = line[i..].strip_prefix(b"\\begin") {
+                    if tail.trim_ascii_start().starts_with(b"{document}") {
+                        return true;
+                    }
+                    i += 6;
+                    continue;
+                }
+                let word_start = i + 1;
+                i += 2;
+                if after.is_ascii_alphabetic() {
+                    while i < line.len() && line[i].is_ascii_alphabetic() {
+                        i += 1;
+                    }
+                    // `\string\begin{document}` yields characters rather than starting the body.
+                    if &line[word_start..i] == b"string" && line.get(i) == Some(&b'\\') {
+                        i += 1;
+                        if let Some(&next) = line.get(i) {
+                            i += 1;
+                            if next.is_ascii_alphabetic() {
+                                while i < line.len() && line[i].is_ascii_alphabetic() {
+                                    i += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    false
 }
 
 fn take_checkpoint(
@@ -659,12 +723,19 @@ pub(crate) fn rewind(store: &mut Store<HostState>, edit: Option<Change>) -> Resu
         pass.last_edit = edit;
     }
     let mut project = lock(&state.project);
+    let mut cached: BTreeMap<String, Option<Arc<[u8]>>> = BTreeMap::new();
     let mut replaced = Vec::new();
     while let Some(checkpoint) = pass.checkpoints.last() {
         let mut valid = true;
         for (path, record) in &checkpoint.files.state.reads {
-            let now = project.read(path).map_err(WasmTexError::from);
-            let now = now.map_err(Signal::Fault)?;
+            let now = match cached.get(path) {
+                Some(now) => now,
+                None => {
+                    let read = project.read(path).map_err(WasmTexError::from);
+                    let read = read.map_err(Signal::Fault)?;
+                    cached.entry(path.clone()).or_insert(read)
+                }
+            };
             if !record.allows(now.as_ref()) {
                 valid = false;
                 break;
@@ -694,7 +765,9 @@ pub(crate) fn rewind(store: &mut Store<HostState>, edit: Option<Change>) -> Resu
     // From here on, the run depends on the files as they are now.
     let mut project = lock(&state.project);
     for (path, record) in &mut state.files.reads {
-        if let Ok(now) = project.read(path) {
+        if let Some(now) = cached.get(path) {
+            record.contents = now.clone();
+        } else if let Ok(now) = project.read(path) {
             record.contents = now;
         }
     }
@@ -755,8 +828,32 @@ mod tests {
     #[test]
     fn the_start_of_the_document_is_found() {
         assert!(begins_document(b"  \\begin {document}\nx"));
+        assert!(begins_document(b"x \\begin{document}"));
+        assert!(begins_document(
+            b"\\documentclass{article}\\begin{document}Hello"
+        ));
+        assert!(begins_document(b"\\usepackage{amsmath} \\begin{document}"));
+        assert!(begins_document(b"\\input{preamble} \\begin{document}"));
+        assert!(begins_document(b"\\begin{document}\r\n"));
+        assert!(begins_document(b"\\begin{document} % trailing comment"));
+        assert!(begins_document(b"\\% \\begin{document}"));
+        assert!(begins_document(b"\\\\\\begin{document}"));
+        assert!(begins_document(b"caf\xc3\xa9 \\begin{document}"));
+
         assert!(!begins_document(b"\\begin{documents}"));
-        assert!(!begins_document(b"x \\begin{document}"));
+        assert!(!begins_document(b"\\beginx{document}"));
+        assert!(!begins_document(b"\\mybegin{document}"));
+        assert!(!begins_document(b"\\input{preamble}"));
+        assert!(!begins_document(
+            b"\\documentclass{article}\n\\begin{document}"
+        ));
+        assert!(!begins_document(b"% \\begin{document}"));
+        assert!(!begins_document(
+            b"\\documentclass{article} % \\begin{document}"
+        ));
+        assert!(!begins_document(b"\\\\% \\begin{document}"));
+        assert!(!begins_document(b"\\\\begin{document}"));
+        assert!(!begins_document(b"\\string\\begin{document}"));
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::SceneError;
+use crate::form::{FormField, FormFieldAppearance, FormFieldKind};
 use crate::geometry::{Color, Point, Rect, Size, Transform2D};
 use crate::resource::{FontId, ImageId, ResourceRegistry};
 use crate::scene::{
@@ -81,6 +82,13 @@ pub fn compute_page_hashes(
             hash_item_visual(&mut visual_hasher, item, resources, true)?;
         }
     }
+    if !page.form_fields.is_empty() {
+        visual_hasher.update(b"hlx-scene:form-fields-visual:v1");
+        hash_usize(&mut visual_hasher, page.form_fields.len());
+        for field in &page.form_fields {
+            hash_form_field_visual(&mut visual_hasher, field)?;
+        }
+    }
 
     let mut pdf_hasher = Hasher::new();
     pdf_hasher.update(b"hlx-scene:page-pdf:v1");
@@ -88,6 +96,13 @@ pub fn compute_page_hashes(
     hash_usize(&mut pdf_hasher, page.items.len());
     for item in &page.items {
         hash_item_pdf(&mut pdf_hasher, item, resources, true)?;
+    }
+    if !page.form_fields.is_empty() {
+        pdf_hasher.update(b"hlx-scene:form-fields-pdf:v1");
+        hash_usize(&mut pdf_hasher, page.form_fields.len());
+        for field in &page.form_fields {
+            hash_form_field_pdf(&mut pdf_hasher, field)?;
+        }
     }
 
     Ok(PageHashes {
@@ -428,6 +443,128 @@ fn hash_link_annotation(hasher: &mut Hasher, link: &LinkAnnotation) -> Result<()
         }
     }
     Ok(())
+}
+
+fn hash_form_field_visual(hasher: &mut Hasher, field: &FormField) -> Result<(), SceneError> {
+    hash_rect(hasher, field.rect)?;
+    hash_form_appearance(hasher, &field.appearance)?;
+    match &field.kind {
+        FormFieldKind::Text {
+            multiline,
+            password,
+            default_value,
+            ..
+        } => {
+            hasher.update(&[0u8, u8::from(*multiline), u8::from(*password)]);
+            match default_value {
+                None => hasher.update(&[0u8]),
+                Some(v) => {
+                    hasher.update(&[1u8]);
+                    hash_str(hasher, v);
+                }
+            }
+        }
+        FormFieldKind::CheckBox { checked, .. } => {
+            hasher.update(&[1u8, u8::from(*checked)]);
+        }
+        FormFieldKind::Choice {
+            options,
+            selected,
+            combo,
+            ..
+        } => {
+            hasher.update(&[2u8, u8::from(*combo)]);
+            hash_usize(hasher, options.len());
+            for opt in options {
+                hash_str(hasher, opt);
+            }
+            match selected {
+                None => hasher.update(&[0u8]),
+                Some(s) => {
+                    hasher.update(&[1u8]);
+                    hash_str(hasher, s);
+                }
+            }
+        }
+        FormFieldKind::PushButton { caption } => {
+            hasher.update(&[3u8]);
+            match caption {
+                None => hasher.update(&[0u8]),
+                Some(c) => {
+                    hasher.update(&[1u8]);
+                    hash_str(hasher, c);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn hash_form_field_pdf(hasher: &mut Hasher, field: &FormField) -> Result<(), SceneError> {
+    hash_form_field_visual(hasher, field)?;
+    hash_str(hasher, &field.name);
+    match &field.tooltip {
+        None => hasher.update(&[0u8]),
+        Some(t) => {
+            hasher.update(&[1u8]);
+            hash_str(hasher, t);
+        }
+    }
+    hasher.update(&field.flags.to_pdf_ff(&field.kind).to_le_bytes());
+    match &field.kind {
+        FormFieldKind::Text { max_len, .. } => {
+            hasher.update(&[0u8]);
+            match max_len {
+                None => hasher.update(&[0u8]),
+                Some(n) => {
+                    hasher.update(&[1u8]);
+                    hasher.update(&n.to_le_bytes());
+                }
+            }
+        }
+        FormFieldKind::CheckBox { export_value, .. } => {
+            hasher.update(&[1u8]);
+            hash_str(hasher, export_value);
+        }
+        FormFieldKind::Choice {
+            editable,
+            multi_select,
+            ..
+        } => {
+            hasher.update(&[2u8, u8::from(*editable), u8::from(*multi_select)]);
+        }
+        FormFieldKind::PushButton { .. } => {
+            hasher.update(&[3u8]);
+        }
+    }
+    Ok(())
+}
+
+fn hash_form_appearance(
+    hasher: &mut Hasher,
+    appearance: &FormFieldAppearance,
+) -> Result<(), SceneError> {
+    match appearance.border_color {
+        None => hasher.update(&[0u8]),
+        Some(c) => {
+            hasher.update(&[1u8]);
+            hash_color(hasher, c)?;
+        }
+    }
+    hash_quantized(hasher, appearance.border_width_pt, COORD_QUANT_SCALE)?;
+    match appearance.fill_color {
+        None => hasher.update(&[0u8]),
+        Some(c) => {
+            hasher.update(&[1u8]);
+            hash_color(hasher, c)?;
+        }
+    }
+    hash_color(hasher, appearance.text_color)?;
+    hash_quantized(
+        hasher,
+        f64::from(appearance.font_size_pt),
+        COORD_QUANT_SCALE,
+    )
 }
 
 fn hash_group_header(hasher: &mut Hasher, group: &GroupItem) -> Result<(), SceneError> {

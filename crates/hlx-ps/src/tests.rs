@@ -450,3 +450,100 @@ fn global_memory_outlives_restore() {
          globaldict /c b put restore a 1 get 2 same c 1 get 6 same",
     );
 }
+
+#[test]
+fn triangle_and_patch_shadings_with_array_datasource() {
+    // Type 4 free-form Gouraud triangle mesh with points and RGB colors in an array.
+    let type4 = "\
+        << /ShadingType 4 /ColorSpace /DeviceRGB \
+           /DataSource [ 0 0 0 1 0 0  0 50 0 0 1 0  0 25 50 0 0 1 ] >> shfill";
+    let figure = convert(
+        format!("%!PS-Adobe-3.0\n%%BoundingBox: 0 0 60 60\n{type4}\n").as_bytes(),
+        &NoFonts,
+    )
+    .unwrap();
+    assert_eq!(figure.warnings, Vec::<String>::new());
+    let pdf = String::from_utf8_lossy(&figure.pdf);
+    assert!(pdf.contains("/ShadingType 4"), "{pdf}");
+    assert!(pdf.contains("/BitsPerCoordinate 32"), "{pdf}");
+    assert!(pdf.contains("/BitsPerComponent 16"), "{pdf}");
+    assert!(pdf.contains("/BitsPerFlag 8"), "{pdf}");
+    assert!(pdf.contains("/Decode[0 50 0 50 0 1 0 1 0 1 ]"), "{pdf}");
+
+    // Type 5 lattice-form Gouraud triangle mesh (no flag).
+    let type5 = "\
+        << /ShadingType 5 /ColorSpace /DeviceGray /VerticesPerRow 2 \
+           /DataSource [ 0 0 0  10 0 1  0 10 0.5  10 10 1 ] >> shfill";
+    let figure = convert(
+        format!("%!PS-Adobe-3.0\n%%BoundingBox: 0 0 20 20\n{type5}\n").as_bytes(),
+        &NoFonts,
+    )
+    .unwrap();
+    assert_eq!(figure.warnings, Vec::<String>::new());
+    let pdf = String::from_utf8_lossy(&figure.pdf);
+    assert!(pdf.contains("/ShadingType 5"), "{pdf}");
+    assert!(!pdf.contains("/BitsPerFlag"), "{pdf}");
+
+    // Type 6 Coons patch mesh (flag 0: 12 control points + 4 RGB colors).
+    let mut pts = String::from("0 ");
+    for i in 0..12 {
+        pts.push_str(&format!("{} {} ", (i % 4) * 10, (i / 4) * 10));
+    }
+    pts.push_str("1 0 0  0 1 0  0 0 1  1 1 0");
+    let type6 = format!("<< /ShadingType 6 /ColorSpace /DeviceRGB /DataSource [ {pts} ] >> shfill");
+    let figure = convert(
+        format!("%!PS-Adobe-3.0\n%%BoundingBox: 0 0 40 40\n{type6}\n").as_bytes(),
+        &NoFonts,
+    )
+    .unwrap();
+    assert_eq!(figure.warnings, Vec::<String>::new());
+    let pdf = String::from_utf8_lossy(&figure.pdf);
+    assert!(pdf.contains("/ShadingType 6"), "{pdf}");
+    assert!(pdf.contains("/BitsPerFlag 8"), "{pdf}");
+}
+
+#[test]
+fn strokepath_builds_outline_for_clip_and_bbox() {
+    // Butt cap: 10pt line from (10,20) to (50,20) -> bbox [10, 15, 50, 25].
+    passes(
+        "10 setlinewidth 0 setlinecap newpath 10 20 moveto 50 20 lineto strokepath \
+         pathbbox 25 same 50 same 15 same 10 same",
+    );
+    // Projecting square cap: extends by half-width (5pt) at both ends -> [5, 15, 55, 25].
+    passes(
+        "10 setlinewidth 2 setlinecap newpath 10 20 moveto 50 20 lineto strokepath \
+         pathbbox 25 same 55 same 15 same 5 same",
+    );
+    // Clipping along strokepath emits no warning and emits a clip operator in the PDF.
+    let program = "6 setlinewidth 1 setlinecap 1 setlinejoin newpath \
+                   10 10 moveto 40 10 lineto 40 40 lineto strokepath clip \
+                   0 0 50 50 rectfill";
+    let figure = convert(
+        format!("%!PS-Adobe-3.0\n%%BoundingBox: 0 0 50 50\n{program}\n").as_bytes(),
+        &NoFonts,
+    )
+    .unwrap();
+    assert_eq!(figure.warnings, Vec::<String>::new());
+}
+
+#[test]
+fn filter_on_procedure_stops_at_eod() {
+    // A procedure that always returns the same ASCIIHex string with EOD `>` must stop after one
+    // call rather than looping to the 64 MB limit.
+    passes("{ (4142>) } /ASCIIHexDecode filter 2 string readstring true same (AB) same");
+    // ASCII85Decode stops at `~>`.
+    passes("{ (87cURDZ~>) } /ASCII85Decode filter 5 string readstring true same (Hello) same");
+    // RunLengthDecode stops at 0x80.
+    passes("{ <016162fe6380> } /RunLengthDecode filter 5 string readstring true same (abccc) same");
+    // SubFileDecode stops at its EOD string.
+    passes(
+        "{ (helloENDworld) } 0 (END) /SubFileDecode filter 5 string readstring \
+         true same (hello) same",
+    );
+    // Stateful procedure feeding 1 byte at a time stops at `>` without consuming trailing bytes.
+    passes(
+        "/src (4142>garbage) def /i 0 def \
+         { src i 1 getinterval /i i 1 add def } /ASCIIHexDecode filter \
+         2 string readstring true same (AB) same i 5 same",
+    );
+}

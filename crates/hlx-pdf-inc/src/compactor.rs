@@ -316,7 +316,14 @@ pub fn compact_export(
     }
 
     // Optional uncompressed XMP metadata stream.
-    let emit_xmp = config.profile.requires_xmp() || config.metadata.has_descriptive_fields();
+    let emit_xmp = config.profile.requires_xmp()
+        || config.metadata.has_descriptive_fields()
+        || doc
+            .properties
+            .info
+            .producer
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
     let metadata_ref = if emit_xmp { Some(alloc.alloc()?) } else { None };
 
     // Embedded sRGB ICC profile for PDF/A-4 OutputIntent.
@@ -332,15 +339,38 @@ pub fn compact_export(
     } else {
         None
     };
+    let page_struct_dests: Option<Vec<Ref>> = struct_alloc.as_ref().map(|sa| {
+        lowered_pages
+            .iter()
+            .enumerate()
+            .map(|(page_idx, lowered)| {
+                lowered
+                    .struct_capture
+                    .as_ref()
+                    .and_then(|c| c.root_children.first().copied())
+                    .and_then(|elem_idx| sa.page_elem_refs[page_idx].get(elem_idx).copied())
+                    .unwrap_or(sa.doc_elem_ref)
+            })
+            .collect()
+    });
 
-    let info = if config.profile.is_pdf_a4() {
+    let mut info = if config.profile.is_pdf_a4() {
         InfoTexts::default()
     } else {
         config.metadata.info_texts()
     };
+    if !config.profile.is_pdf_a4() {
+        info.extend_from_document(&doc.properties);
+    }
     let mut property_refs = PropertyRefs::default();
-    let properties =
-        PropertyObjects::build(doc, &page_tree, &info, &mut property_refs, &mut alloc)?;
+    let properties = PropertyObjects::build_with_struct_dests(
+        doc,
+        &page_tree,
+        &info,
+        &mut property_refs,
+        &mut alloc,
+        page_struct_dests.as_deref(),
+    )?;
 
     // 5. Serialize clean single-revision PDF 2.0.
     let mut out_buf = Vec::new();
@@ -362,7 +392,12 @@ pub fn compact_export(
     // Emit clear-text, UNCOMPRESSED XMP metadata stream (no /Filter, ISO 16684).
     if let Some(meta_ref) = metadata_ref {
         let doc_fingerprint = compute_doc_fingerprint(doc, &properties, config);
-        let xmp_bytes = build_xmp_metadata(config, &doc_fingerprint);
+        let xmp_bytes = build_xmp_metadata(
+            config,
+            &doc.properties.info,
+            !doc.properties.attachments.is_empty(),
+            &doc_fingerprint,
+        );
         direct.write_xmp_metadata(meta_ref, &xmp_bytes);
     }
 
@@ -402,6 +437,13 @@ pub fn compact_export(
         direct.emit_chunk(*id, &chunk);
     }
 
+    // Embedded file streams must be written top-level, never inside /Type /ObjStm.
+    for (id, object) in &properties.objects {
+        if properties.stream_ids.contains(&id.get()) {
+            direct.emit_chunk(*id, object);
+        }
+    }
+
     let mut xref_entries = direct.into_entries();
 
     // 6. Pack non-stream dictionaries/arrays into Flate-compressed /Type /ObjStm streams.
@@ -421,9 +463,11 @@ pub fn compact_export(
         });
     }
 
-    // Bookmarks, page labels, named destinations and the information dictionary.
+    // Bookmarks, page labels, named destinations, embedded file specs/trees and /Info dict.
     for (id, object) in &properties.objects {
-        packer.push_chunk(*id, object);
+        if !properties.stream_ids.contains(&id.get()) {
+            packer.push_chunk(*id, object);
+        }
     }
 
     // Link annotations (with /StructParent when tagged).
@@ -453,6 +497,7 @@ pub fn compact_export(
                 *page_ref,
                 &printable,
                 struct_parent,
+                page_struct_dests.as_deref(),
                 &page_tree,
                 doc,
             )?;
@@ -1204,12 +1249,14 @@ fn pack_subset_font_dicts(packer: &mut ObjStmPacker, sub: &SubsetFont) {
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn pack_link_annot(
     packer: &mut ObjStmPacker,
     annot_ref: Ref,
     page_ref: Ref,
     link: &CollectedLink,
     struct_parent: Option<i32>,
+    struct_dests: Option<&[Ref]>,
     tree: &BalancedPageTree,
     doc: &DocumentScene,
 ) -> Result<(), PdfError> {
@@ -1227,7 +1274,22 @@ fn pack_link_annot(
             .pages
             .get(target_idx)
             .map_or(0.0f32, |p| canon_f32((p.size.height - *y_pt).max(0.0)));
-        Some((target_ref, top_pdf))
+        let struct_ref = struct_dests.and_then(|s| s.get(target_idx).copied());
+        Some((target_ref, top_pdf, struct_ref))
+    } else {
+        None
+    };
+    let named_struct_dest = if let LinkTarget::NamedDest(name) = &target {
+        struct_dests.and_then(|s| {
+            let &(page, y_pt) = doc.properties.destinations.get(name)?;
+            let target_idx = page as usize;
+            let struct_ref = s.get(target_idx).copied()?;
+            let top_pdf = doc
+                .pages
+                .get(target_idx)
+                .map_or(0.0f32, |p| canon_f32((p.size.height - y_pt).max(0.0)));
+            Some((struct_ref, top_pdf))
+        })
     } else {
         None
     };
@@ -1247,20 +1309,50 @@ fn pack_link_annot(
         }
         match &target {
             LinkTarget::InternalPage { page, .. } => {
-                if let Some((target_ref, top_pdf)) = internal_dest {
-                    let mut dest = annot.insert(Name(b"Dest")).array();
-                    dest.item(target_ref);
-                    dest.item(Name(b"XYZ"));
-                    dest.item(Null);
-                    dest.item(top_pdf);
-                    dest.item(Null);
+                if let Some((target_ref, top_pdf, struct_ref)) = internal_dest {
+                    if let Some(sref) = struct_ref {
+                        let mut act = annot.insert(Name(b"A")).dict();
+                        act.pair(Name(b"S"), Name(b"GoTo"));
+                        let mut dest = act.insert(Name(b"D")).array();
+                        dest.item(target_ref);
+                        dest.item(Name(b"XYZ"));
+                        dest.item(Null);
+                        dest.item(top_pdf);
+                        dest.item(Null);
+                        drop(dest);
+                        let mut sd = act.insert(Name(b"SD")).array();
+                        sd.item(sref);
+                        sd.item(Name(b"XYZ"));
+                        sd.item(Null);
+                        sd.item(top_pdf);
+                        sd.item(Null);
+                    } else {
+                        let mut dest = annot.insert(Name(b"Dest")).array();
+                        dest.item(target_ref);
+                        dest.item(Name(b"XYZ"));
+                        dest.item(Null);
+                        dest.item(top_pdf);
+                        dest.item(Null);
+                    }
                 }
                 if struct_parent.is_some() {
                     annot.contents(TextStr(&format!("Link to page {}", page + 1)));
                 }
             }
             LinkTarget::NamedDest(name) => {
-                annot.pair(Name(b"Dest"), Str(name.as_bytes()));
+                if let Some((sref, top_pdf)) = named_struct_dest {
+                    let mut act = annot.insert(Name(b"A")).dict();
+                    act.pair(Name(b"S"), Name(b"GoTo"));
+                    act.pair(Name(b"D"), Str(name.as_bytes()));
+                    let mut sd = act.insert(Name(b"SD")).array();
+                    sd.item(sref);
+                    sd.item(Name(b"XYZ"));
+                    sd.item(Null);
+                    sd.item(top_pdf);
+                    sd.item(Null);
+                } else {
+                    annot.pair(Name(b"Dest"), Str(name.as_bytes()));
+                }
                 if struct_parent.is_some() {
                     annot.contents(TextStr(name));
                 }

@@ -54,7 +54,35 @@ static bool replace_token(char *buf, size_t *len, size_t cap, const char *needle
     return true;
 }
 
-int main(void) {
+static HlxEngine *create_full_latex_engine(const HlxEngineConfig *cfg, const char *tex_dir) {
+    HlxWasmTexConfig wt_cfg = hlx_wasmtex_config_default();
+    /* Pass a local folder built by tools/xetex-wasm, or NULL to download files on demand. */
+    wt_cfg.tex_dir = tex_dir;
+    wt_cfg.use_module_cache = true;
+
+    HlxEngine *engine = NULL;
+    HlxStatus st = hlx_engine_new_wasmtex(cfg, &wt_cfg, &engine);
+    if (st != HLX_OK || engine == NULL) {
+        fail("hlx_engine_new_wasmtex failed", st);
+    }
+    return engine;
+}
+
+int main(int argc, char **argv) {
+    const char *tex_dir = NULL;
+    bool use_wasmtex = false;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--wasmtex") == 0) {
+            use_wasmtex = true;
+        } else if (strcmp(argv[i], "--tex-dir") == 0 && i + 1 < argc) {
+            use_wasmtex = true;
+            tex_dir = argv[++i];
+        } else {
+            fprintf(stderr, "Usage: %s [--wasmtex | --tex-dir <path>]\n", argv[0]);
+            return 2;
+        }
+    }
+
     /* 1. Verify NULL-safety of free helpers and error reporting. */
     hlx_engine_free(NULL);
     hlx_patch_free(NULL);
@@ -79,9 +107,19 @@ int main(void) {
     cfg.max_dead_byte_ratio = 10.0f;
 
     HlxEngine *engine = NULL;
-    st = hlx_engine_new(&cfg, &engine);
-    if (st != HLX_OK || engine == NULL) {
-        fail("hlx_engine_new failed", st);
+    if (use_wasmtex) {
+        engine = create_full_latex_engine(&cfg, tex_dir);
+    } else {
+        /*
+         * To use full LaTeX (pdfTeX, XeTeX, LuaHBTeX in WebAssembly) instead of the built-in
+         * engine, call create_full_latex_engine(&cfg, tex_dir) or set:
+         *   cfg.backend_kind = HLX_BACKEND_WASM_TEX;
+         * Run this example with `--wasmtex` (downloads on demand) or `--tex-dir <path>`.
+         */
+        st = hlx_engine_new(&cfg, &engine);
+        if (st != HLX_OK || engine == NULL) {
+            fail("hlx_engine_new failed", st);
+        }
     }
 
     /* 3. Mount a 4-page LaTeX document. */

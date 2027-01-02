@@ -3,7 +3,8 @@ name = "hlx-ffi"
 description = "Stable C ABI (extern \"C\") and cbindgen bindings for hotlatex."
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+# Wasmtime needs a newer compiler than the rest of the workspace.
+rust-version = "1.98"
 license.workspace = true
 repository.workspace = true
 
@@ -11,11 +12,18 @@ repository.workspace = true
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
+aws-lc-rs.workspace = true
+directories.workspace = true
+flate2.workspace = true
+hlx-backend-wasmtex.workspace = true
 hlx-engine.workspace = true
 hlx-pdf-inc.workspace = true
 hlx-render.workspace = true
 hlx-spatial.workspace = true
+rustls.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
+ureq.workspace = true
 
 [build-dependencies]
 cbindgen.workspace = true

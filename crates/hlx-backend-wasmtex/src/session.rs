@@ -517,7 +517,7 @@ impl Session {
         };
         let mut project = lock(&self.project);
         for (path, record) in &store.data().files.reads {
-            if project.read(path)? != record.contents {
+            if !same_contents(&project.read(path)?, &record.contents) {
                 return Ok(false);
             }
         }
@@ -587,7 +587,7 @@ impl Session {
             .iter()
             .flat_map(|store| &store.data().files.reads)
         {
-            if project.read_vfs(path)? == record.contents {
+            if same_contents(&project.read_vfs(path)?, &record.contents) {
                 reads.push((path.clone(), record.clone()));
             }
         }
@@ -1215,6 +1215,32 @@ fn setup_lines(source: &[u8]) -> impl Iterator<Item = &[u8]> {
     })
 }
 
+fn same_contents(a: &Option<Arc<[u8]>>, b: &Option<Arc<[u8]>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 #[path = "session_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod content_tests {
+    use super::*;
+
+    #[test]
+    fn same_contents_handles_shared_equal_and_distinct_arcs() {
+        let a: Arc<[u8]> = Arc::from(&b"hello"[..]);
+        let a_clone = Arc::clone(&a);
+        let b: Arc<[u8]> = Arc::from(&b"hello"[..]);
+        let c: Arc<[u8]> = Arc::from(&b"world"[..]);
+        assert!(same_contents(&Some(a.clone()), &Some(a_clone)));
+        assert!(same_contents(&Some(a.clone()), &Some(b)));
+        assert!(!same_contents(&Some(a.clone()), &Some(c)));
+        assert!(same_contents(&None, &None));
+        assert!(!same_contents(&Some(a), &None));
+    }
+}

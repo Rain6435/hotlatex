@@ -958,6 +958,7 @@ fn dirty_rect_precision_and_edge_cases() {
         visual_hash: hlx_scene::SceneHash([1u8; 32]),
         pdf_hash: hlx_scene::SceneHash([1u8; 32]),
         items: vec![nested],
+        form_fields: Vec::new(),
     };
     assert!(matches!(
         PageSpatialIndex::from_page(&deep_page),

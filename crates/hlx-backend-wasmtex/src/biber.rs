@@ -62,17 +62,67 @@ pub(crate) fn resume(
     resume.call(store, ())
 }
 
+/// Formats a clear, actionable warning for `\addbibresource[location=remote]{...}` without
+/// performing any network fetch.
+pub(crate) fn remote_resource_warning(url: &str) -> String {
+    let filename = url
+        .rsplit('/')
+        .next()
+        .and_then(|segment| segment.split(['?', '#']).next())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("refs.bib");
+    format!(
+        "Biber: remote bibliography `{url}` is not fetched automatically; download it, add it to the project as `{filename}`, and replace `\\addbibresource[location=remote]{{{url}}}` with `\\addbibresource{{{filename}}}`"
+    )
+}
+
+/// Extracts a remote bibliography URL from a Biber log line, if present.
+fn extract_remote_url(line: &str) -> Option<&str> {
+    if let Some(rest) = line.strip_prefix("INFO - Data source '")
+        && let Some((url, _)) = rest.split_once("' is remote")
+    {
+        return Some(url);
+    }
+    if let Some(rest) = line.strip_prefix("INFO - Trying to download remote data source '")
+        && let Some((url, _)) = rest.split_once('\'')
+    {
+        return Some(url);
+    }
+    let url = line
+        .strip_prefix("WARN - Unable to download '")
+        .or_else(|| line.strip_prefix("ERROR - Cannot find '"))
+        .and_then(|rest| rest.split_once('\'').map(|(url, _)| url))?;
+    if is_remote_url(url) { Some(url) } else { None }
+}
+
+fn is_remote_url(value: &str) -> bool {
+    ["https://", "http://", "ftp://"]
+        .iter()
+        .any(|scheme| value.starts_with(scheme))
+}
+
 /// Returns what Biber said about problems. Without a bibliography, the last thing that it said is
 /// the reason, if there is no other.
 pub(crate) fn warnings(terminal: &str, has_output: bool) -> Vec<String> {
     let mut messages: Vec<String> = Vec::new();
+    let mut reported_remote: Vec<String> = Vec::new();
     for line in terminal.lines() {
         if let Some(glob) = line.strip_prefix("INFO - Globbed data source '")
             && let Some(pattern) = glob.strip_suffix("' to ''")
         {
-            messages.push(format!(
-                "Biber: cannot look for the databases `{pattern}'; name each one"
-            ));
+            let message =
+                format!("Biber: cannot look for the databases `{pattern}'; name each one");
+            if !messages.contains(&message) {
+                messages.push(message);
+            }
+            continue;
+        }
+        if let Some(url) = extract_remote_url(line) {
+            if !reported_remote.iter().any(|seen| seen == url) {
+                reported_remote.push(url.to_owned());
+                messages.push(remote_resource_warning(url));
+            }
+            continue;
         }
         let message = line
             .strip_prefix("ERROR - ")
@@ -154,6 +204,48 @@ mod tests {
         assert_eq!(
             messages.last().map(String::as_str),
             Some("Biber: 10 more messages")
+        );
+    }
+
+    #[test]
+    fn remote_resource_warning_explains_how_to_add_the_file() {
+        assert_eq!(
+            remote_resource_warning("https://example.com/bib/refs.bib"),
+            "Biber: remote bibliography `https://example.com/bib/refs.bib` is not fetched automatically; download it, add it to the project as `refs.bib`, and replace `\\addbibresource[location=remote]{https://example.com/bib/refs.bib}` with `\\addbibresource{refs.bib}`"
+        );
+        assert_eq!(
+            remote_resource_warning("https://example.com/refs.bib?v=2#top"),
+            "Biber: remote bibliography `https://example.com/refs.bib?v=2#top` is not fetched automatically; download it, add it to the project as `refs.bib`, and replace `\\addbibresource[location=remote]{https://example.com/refs.bib?v=2#top}` with `\\addbibresource{refs.bib}`"
+        );
+        assert_eq!(
+            remote_resource_warning("https://example.com/bib/"),
+            "Biber: remote bibliography `https://example.com/bib/` is not fetched automatically; download it, add it to the project as `refs.bib`, and replace `\\addbibresource[location=remote]{https://example.com/bib/}` with `\\addbibresource{refs.bib}`"
+        );
+    }
+
+    #[test]
+    fn remote_resources_in_logs_produce_one_actionable_warning() {
+        let terminal = "\
+            INFO - Data source 'https://example.com/refs.bib' is remote\n\
+            WARN - Unable to download 'https://example.com/refs.bib'\n\
+            ERROR - Cannot find 'https://example.com/refs.bib'!\n";
+        assert_eq!(
+            warnings(terminal, false),
+            [remote_resource_warning("https://example.com/refs.bib")]
+        );
+
+        let terminal = "INFO - Trying to download remote data source 'http://host.test/a.bib'\n";
+        assert_eq!(
+            warnings(terminal, false),
+            [remote_resource_warning("http://host.test/a.bib")]
+        );
+
+        let terminal = "ERROR - Cannot find 'https://example.com/only-error.bib'!\n";
+        assert_eq!(
+            warnings(terminal, false),
+            [remote_resource_warning(
+                "https://example.com/only-error.bib"
+            )]
         );
     }
 }

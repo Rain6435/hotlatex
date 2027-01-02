@@ -1,18 +1,23 @@
 """Packs a TeX Live installation into static files that the web app downloads piece by piece.
 
-Usage: pack.py OUTPUT_DIRECTORY [FOLDER...]
+Usage: pack.py [OPTIONS] OUTPUT_DIRECTORY [FOLDER...]
 
 The folders are those that make-fonts.py, ../luatex-wasm/make-font-cache.py and
 ../biber-wasm/pack-perl.py filled. All are optional.
 
-Small files that are used together, such as a LaTeX package, share one blob; font outlines get a
-blob each. Blobs are gzip files named after their contents, so they can be cached forever.
+Small files that are used together, such as a LaTeX package, share one blob; font outlines start
+in a blob each. When the blob count would exceed `--max-blobs` (default 15,000, leaving headroom
+below Cloudflare's 20,000-file limit), small blobs sharing a directory prefix are deterministically
+merged together. Use `--extra-dir` to overlay packages or fonts that TeX Live lacks (such as
+`svjour3`). Blobs are gzip files named after their contents, so they can be cached forever.
 `index.json` maps every path of the tree to its blob.
 """
 
+import argparse
 import concurrent.futures
 import gzip
 import hashlib
+import heapq
 import json
 import pathlib
 import re
@@ -44,19 +49,40 @@ UNWANTED = re.compile(
 )
 
 BLOB_LIMIT = 700_000
+# Leaves headroom under Cloudflare's 20,000-file limit for wasm, formats, licenses, and sources.
+DEFAULT_MAX_BLOBS = 15_000
+MAX_MERGED_BLOB = 4_000_000
 REQUIRE = re.compile(rb"\\(?:RequirePackage|usepackage|LoadClass)\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}")
 
 
-def collect(roots):
+def collect(roots, *, overwrite=False):
     """Returns the files of the tree, as {path: source}."""
     files = {}
     for root in roots:
-        for source in root.rglob("*"):
+        if not root.exists():
+            continue
+        for source in sorted(root.rglob("*")):
             path = source.relative_to(root).as_posix()
             if not WANTED.match(path) or UNWANTED.search(path) or not source.is_file():
                 continue
-            files.setdefault(path, source)
+            if overwrite:
+                files[path] = source
+            else:
+                files.setdefault(path, source)
     return files
+
+
+def collect_extra(folders):
+    """Collects overlay packages and fonts from extra TDS directories.
+
+    Each folder may either be a TDS root directly (e.g. containing `tex/latex/...` or
+    `fonts/opentype/...`) or contain a `texmf/` subdirectory.
+    """
+    roots = [
+        folder / "texmf" if (folder / "texmf").is_dir() else folder
+        for folder in folders
+    ]
+    return collect(roots, overwrite=True)
 
 
 def cache_name(font):
@@ -66,9 +92,12 @@ def cache_name(font):
 
 def collect_font_cache(folder):
     """Returns what luaotfload has read from the fonts and compiled, as {path: source}."""
+    cache_dir = folder / "texmf/luatex-cache"
+    if not cache_dir.exists():
+        return {}
     return {
         source.relative_to(folder / "texmf").as_posix(): source
-        for source in (folder / "texmf/luatex-cache").rglob("*.luc")
+        for source in sorted(cache_dir.rglob("*.luc"))
     }
 
 
@@ -77,16 +106,85 @@ def collect_perl(folder):
     return {
         f"perl/{source.relative_to(folder).as_posix()}": source
         for part in ["bin", "lib"]
-        for source in (folder / part).rglob("*")
+        for source in sorted((folder / part).rglob("*"))
         if source.is_file()
     }
 
 
-def group(files):
+def _merge_groups(groups, files, max_blobs, merge_limit=None):
+    """Deterministically merges small groups until `len(groups) <= max_blobs`."""
+    if max_blobs is None or max_blobs <= 0 or len(groups) <= max_blobs:
+        return groups
+
+    cap = merge_limit if merge_limit is not None else max(BLOB_LIMIT, MAX_MERGED_BLOB)
+    current = [
+        (sorted(paths), sum(files[path].stat().st_size for path in paths))
+        for paths in groups
+        if paths
+    ]
+    remaining = len(current)
+
+    # Pass 1: merge consecutive small groups sharing a common directory prefix (deepest first)
+    # so files that are used together stay in the same blob whenever possible.
+    for depth in (4, 3, 2, 1, 0):
+        if remaining <= max_blobs:
+            break
+        buckets = {}
+        for paths, size in current:
+            key = "/".join(paths[0].split("/")[:depth]) if depth > 0 else ""
+            buckets.setdefault(key, []).append((paths, size))
+        next_current = []
+        for key in sorted(buckets):
+            bucket = sorted(buckets[key], key=lambda item: item[0][0])
+            acc_paths, acc_size = bucket[0]
+            for paths, size in bucket[1:]:
+                if remaining > max_blobs and acc_size + size <= cap:
+                    acc_paths = acc_paths + paths
+                    acc_size += size
+                    remaining -= 1
+                else:
+                    next_current.append((acc_paths, acc_size))
+                    acc_paths, acc_size = paths, size
+            next_current.append((acc_paths, acc_size))
+        current = next_current
+
+    # Pass 2: if still above max_blobs, merge the smallest pairs until the limit is met.
+    if len(current) > max_blobs:
+        counter = 0
+        heap = []
+        entries = {}
+        for paths, size in current:
+            entry_id = counter
+            counter += 1
+            entries[entry_id] = (paths, size)
+            heapq.heappush(heap, (size, paths[0], entry_id))
+        while len(entries) > max_blobs:
+            size_a, _, id_a = heapq.heappop(heap)
+            while id_a not in entries:
+                size_a, _, id_a = heapq.heappop(heap)
+            paths_a, _ = entries.pop(id_a)
+
+            size_b, _, id_b = heapq.heappop(heap)
+            while id_b not in entries:
+                size_b, _, id_b = heapq.heappop(heap)
+            paths_b, _ = entries.pop(id_b)
+
+            merged_paths = sorted(paths_a + paths_b)
+            merged_size = size_a + size_b
+            new_id = counter
+            counter += 1
+            entries[new_id] = (merged_paths, merged_size)
+            heapq.heappush(heap, (merged_size, merged_paths[0], new_id))
+        current = sorted(entries.values(), key=lambda item: item[0][0])
+
+    return [sorted(paths) for paths, _ in current]
+
+
+def group(files, blob_limit=BLOB_LIMIT, max_blobs=None, merge_limit=None):
     """Splits the paths into lists that become one blob each."""
 
     def split(paths, depth):
-        if len(paths) == 1 or sum(files[path].stat().st_size for path in paths) <= BLOB_LIMIT:
+        if len(paths) == 1 or sum(files[path].stat().st_size for path in paths) <= blob_limit:
             yield paths
             return
         parts = {}
@@ -95,7 +193,7 @@ def group(files):
         if len(parts) == len(paths):
             # Files of one directory: large ones on their own, the rest in groups.
             # Metrics shrink to a fifth, and a document needs those of many sizes and shapes.
-            limit = BLOB_LIMIT if paths[0].startswith("fonts/tfm/") else BLOB_LIMIT / 4
+            limit = blob_limit if paths[0].startswith("fonts/tfm/") else blob_limit / 4
             rest, size = [], 0
             for path in paths:
                 length = files[path].stat().st_size
@@ -133,13 +231,15 @@ def group(files):
         else:
             depth = 4 if path.startswith("fonts/") else 3
             units.setdefault("/".join(path.split("/")[:depth]), []).append(path)
+    groups = []
     if perl:
-        yield perl
+        groups.append(perl)
     for paths in units.values():
         if any(path.startswith("luatex-cache/") for path in paths):
-            yield paths
+            groups.append(paths)
         else:
-            yield from split(paths, 4)
+            groups.extend(split(paths, 4))
+    yield from _merge_groups(groups, files, max_blobs, merge_limit=merge_limit)
 
 
 def write_blob(output, files, paths):
@@ -178,7 +278,7 @@ def font_list(files):
     return "\n".join(sorted(set(lines))) + "\n"
 
 
-def write_licenses(output, sources):
+def write_licenses(output, sources, *, has_extra=False):
     """Copies the licence texts of all packages with one of `sources`, and lists the packages."""
     licenses = output / "licenses"
     licenses.mkdir(exist_ok=True)
@@ -198,22 +298,89 @@ def write_licenses(output, sources):
         (licenses / f"{source}.txt").write_bytes(text)
         rows.append(f"{package} {version}\n    licences: {source}.txt\n"
                     f"    source: https://launchpad.net/ubuntu/+source/{source}/{version}\n")
+    extra_note = (
+        "Custom packages and fonts added with --extra-dir keep their own licences.\n"
+        if has_extra
+        else ""
+    )
     (licenses / "PACKAGES.txt").write_text(
         "The fonts, macros and styles in ../blobs come unchanged from these Ubuntu packages.\n"
         "Only the documentation inside Biber's Perl modules is left out.\n"
-        "Metafont made the pictures in fonts/pk and the metrics in fonts/tfm/public/cm-super from them.\n\n"
+        "Metafont made the pictures in fonts/pk and the metrics in fonts/tfm/public/cm-super from them.\n"
+        + extra_note
+        + "\n"
         + "\n".join(rows),
         encoding="utf-8",
     )
 
 
-def main():
-    output = pathlib.Path(sys.argv[1])
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Pack a TeX Live installation into static gzip blobs and index.json."
+    )
+    parser.add_argument("output", type=pathlib.Path, help="Output directory (site root)")
+    parser.add_argument(
+        "folders",
+        nargs="*",
+        type=pathlib.Path,
+        help="Optional folders from make-fonts.py, make-font-cache.py, or pack-perl.py",
+    )
+    parser.add_argument(
+        "--root",
+        dest="roots",
+        action="append",
+        type=pathlib.Path,
+        default=None,
+        help="TeX Live texmf root directory (repeatable; overrides the default Ubuntu paths)",
+    )
+    parser.add_argument(
+        "--extra-dir",
+        dest="extra_dirs",
+        action="append",
+        type=pathlib.Path,
+        default=[],
+        help="Overlay TDS directory with custom packages or fonts (repeatable; overrides TeX Live files)",
+    )
+    parser.add_argument(
+        "--blob-limit",
+        type=int,
+        default=BLOB_LIMIT,
+        help=f"Target uncompressed size per blob in bytes before merging (default: {BLOB_LIMIT})",
+    )
+    parser.add_argument(
+        "--max-blobs",
+        type=int,
+        default=DEFAULT_MAX_BLOBS,
+        help=(
+            f"Maximum number of blobs to emit; small blobs are merged when exceeded "
+            f"(default: {DEFAULT_MAX_BLOBS}; 0 disables merging)"
+        ),
+    )
+    parser.add_argument(
+        "--merge-limit",
+        type=int,
+        default=MAX_MERGED_BLOB,
+        help=(
+            f"Soft uncompressed size cap in bytes when merging small blobs "
+            f"(default: {MAX_MERGED_BLOB})"
+        ),
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    output = args.output
     (output / "blobs").mkdir(parents=True, exist_ok=True)
-    folders = [pathlib.Path(argument).resolve() for argument in sys.argv[2:]]
-    files = collect(ROOTS + [folder / "texmf" for folder in folders])
+    roots = [root.resolve() for root in args.roots] if args.roots else ROOTS
+    folders = [folder.resolve() for folder in args.folders]
+    extra_dirs = [folder.resolve() for folder in args.extra_dirs]
+
+    files = collect(roots + [folder / "texmf" for folder in folders])
     for folder in folders:
         files.update(collect_font_cache(folder))
+    if extra_dirs:
+        files.update(collect_extra(extra_dirs))
 
     generated = output / "generated"
     generated.mkdir(exist_ok=True)
@@ -228,14 +395,23 @@ def main():
             files.update(collect_perl(perl))
             sources.update((perl / "origins.txt").read_text(encoding="utf-8").splitlines())
 
-    write_licenses(output, sources)
-    groups = list(group(files))
+    write_licenses(output, sources, has_extra=bool(extra_dirs))
+    max_blobs = args.max_blobs if args.max_blobs > 0 else None
+    groups = list(
+        group(
+            files,
+            blob_limit=args.blob_limit,
+            max_blobs=max_blobs,
+            merge_limit=args.merge_limit,
+        )
+    )
     with concurrent.futures.ThreadPoolExecutor() as pool:
         names = list(pool.map(lambda paths: write_blob(output, files, paths), groups))
 
     # Blobs of earlier runs whose files have changed since.
+    live_names = set(names)
     for path in (output / "blobs").iterdir():
-        if path.name.removesuffix(".gz") not in names:
+        if path.name.removesuffix(".gz") not in live_names:
             path.unlink()
 
     owner = {path: number for number, paths in enumerate(groups) for path in paths}
@@ -276,4 +452,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])

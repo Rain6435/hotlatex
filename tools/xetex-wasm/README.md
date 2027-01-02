@@ -37,6 +37,52 @@ optional too, for LuaLaTeX documents. Run `pack-source.sh` after that.
 
 Run all of these after a change of the engine or of the packages. Formats only fit the engine that made them.
 
+### Updating TeX Live
+
+The default paths in `pack.py` point at Ubuntu 24.04's TeX Live 2023 installation. To pack a newer
+TeX Live release (for example TeX Live 2025 or 2026 installed under `/usr/local/texlive/2025`),
+pass one or more `--root` flags (which override the default Ubuntu paths):
+
+```bash
+python3 pack.py --root /usr/local/texlive/2025/texmf-dist \
+    --root /usr/local/texlive/2025/texmf-config \
+    --root /usr/local/texlive/2025/texmf-var \
+    $site fonts
+```
+
+After re-packing, rebuild the formats (`node build-format.ts $site`), refresh
+`crates/hlx-cli/tex-files.txt` as shown below, and upload the new site folder (for example to
+Cloudflare).
+
+### Adding custom packages and fonts
+
+Use `--extra-dir` (repeatable) to overlay packages, document classes (such as `svjour3`), or fonts
+that TeX Live does not include or where you need a newer version. Each directory should follow the
+standard TDS layout (either directly, or inside a `texmf/` subdirectory):
+
+```text
+extra/
+  tex/latex/svjour3/svjour3.cls
+  fonts/opentype/custom/MyFont.otf
+```
+
+Files in `--extra-dir` override TeX Live files at the same path and are picked up by `fonts.list`
+automatically when placed under `fonts/`. Custom files keep their own licences (a note is added to
+`licenses/PACKAGES.txt`).
+
+```bash
+python3 pack.py --extra-dir ./extra $site fonts
+```
+
+### Staying below Cloudflare's 20,000-file limit
+
+Cloudflare's free plan allows at most 20,000 static files. By default, `pack.py` caps the number of
+emitted blobs with `--max-blobs 15000` (leaving headroom for the WebAssembly engines, formats,
+licences, and source archives). When the natural grouping exceeds `--max-blobs`, small blobs that
+share a directory prefix are deterministically merged together up to `--merge-limit` bytes
+uncompressed (default 4,000,000, well below per-file limits), falling back to merging the smallest
+pairs if needed. Pass `--max-blobs 0` to disable merging.
+
 ## Use
 
 The web app offers "Full LaTeX" if it finds the files at `tex/`, next to its
@@ -73,7 +119,7 @@ HLX_TEX_DIR=/tmp/xetex-wasm/site hlx compile main.tex
 | LuaHBTeX | see [its sizes](../luatex-wasm/README.md) | for documents that need it |
 | `index.json` | 0.5 MB with gzip | on the first visit |
 | One of the formats | 1 to 11 MB, 7 MB for pdfLaTeX | on the first visit |
-| Packages and fonts | 1.7 GB in 18,822 files | as documents need them, often 1 to 3 MB |
+| Packages and fonts | 1.7 GB in 18,822 files (capped via `--max-blobs`) | as documents need them, often 1 to 3 MB |
 
 ## How it works
 
@@ -97,7 +143,8 @@ HLX_TEX_DIR=/tmp/xetex-wasm/site hlx compile main.tex
   `minted` needs; see [`hlx-shell`](../../crates/hlx-shell/src/lib.rs).
 - `hlx-latex.tex` lets TikZ draw externalized pictures in place, since they cannot get a run of their own.
 - `microtype` stretches no fonts with XeTeX. With pdfTeX, it does.
-- The full set has about 18,800 files. Some free hosts, such as Cloudflare, allow 20,000.
+- Free hosts such as Cloudflare limit total static files (20,000 on the free plan). `pack.py` uses
+  `--max-blobs` (default `15000`) to merge small blobs and stay below that limit as TeX Live grows.
 
 ## Licences
 

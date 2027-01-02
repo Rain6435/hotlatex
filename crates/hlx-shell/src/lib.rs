@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+mod latexminted;
 mod plain;
 mod pygmentize;
 mod words;
@@ -135,11 +136,12 @@ fn run_simple<F: Files>(words: &[String], files: &mut F) -> Result<Option<Outcom
     };
     let outcome = match program {
         "pygmentize" => return pygmentize::run(arguments, files),
+        "latexminted" => return latexminted::run(arguments, files),
         "mkdir" => Outcome::new(0),
         "command" | "which" => {
             let is_known = |name: &str| {
                 let name = name.rsplit('/').next().unwrap_or_default();
-                name == "pygmentize" || PYTHONS.contains(&name)
+                matches!(name, "pygmentize" | "latexminted") || PYTHONS.contains(&name)
             };
             Outcome::new(i32::from(!names().all(is_known)))
         }

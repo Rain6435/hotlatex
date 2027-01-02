@@ -1,21 +1,24 @@
 use std::ffi::{CStr, c_char};
+use std::path::Path;
 use std::ptr;
 use std::slice;
 use std::sync::Arc;
 
+use hlx_backend_wasmtex::{ENGINE_DATE, ModuleCache, WasmTexBackend, WasmTexConfig};
 use hlx_engine::{
-    CompactionPolicy, DocumentMetadata, EngineConfig, EngineEvent, ExportConfig, FileId,
-    HotLatexEngine, PdfDate, Rect,
+    BackendKind, CompactionPolicy, DocumentMetadata, EngineConfig, EngineEvent, ExportConfig,
+    FileId, HotLatexEngine, PdfDate, Rect, TexWorkerConfig,
 };
 use hlx_render::{IncrementalPdfRenderer, RenderConfig};
 
 use crate::error::{
     HlxStatus, ffi_guard, ffi_guard_val, last_error_ptr, map_engine_error, map_render_error,
 };
+use crate::tex_files::TexFiles;
 use crate::types::{
-    HlxByteBuf, HlxDiagnosticList, HlxDiagnosticView, HlxDirtyRect, HlxEngine, HlxEngineConfig,
-    HlxExportConfig, HlxLocationList, HlxPatch, HlxPdfDate, HlxPdfLocation, HlxPixmap, HlxRect,
-    HlxSourceHit, OwnedDiagnostic,
+    HlxBackendKind, HlxByteBuf, HlxDiagnosticList, HlxDiagnosticView, HlxDirtyRect, HlxEngine,
+    HlxEngineConfig, HlxExportConfig, HlxLocationList, HlxPatch, HlxPdfDate, HlxPdfLocation,
+    HlxPixmap, HlxRect, HlxSourceHit, HlxWasmTexConfig, OwnedDiagnostic,
 };
 
 // ---------------------------------------------------------------------------
@@ -186,6 +189,12 @@ pub extern "C" fn hlx_engine_config_default() -> HlxEngineConfig {
     ffi_guard_val(HlxEngineConfig::default(), HlxEngineConfig::default)
 }
 
+/// Returns default values for [`HlxWasmTexConfig`].
+#[unsafe(no_mangle)]
+pub extern "C" fn hlx_wasmtex_config_default() -> HlxWasmTexConfig {
+    ffi_guard_val(HlxWasmTexConfig::default(), HlxWasmTexConfig::default)
+}
+
 /// Returns default values for [`HlxExportConfig`].
 #[unsafe(no_mangle)]
 pub extern "C" fn hlx_export_config_default() -> HlxExportConfig {
@@ -196,10 +205,127 @@ pub extern "C" fn hlx_export_config_default() -> HlxExportConfig {
 // Engine lifecycle
 // ---------------------------------------------------------------------------
 
+unsafe fn convert_engine_config(
+    config: *const HlxEngineConfig,
+) -> (EngineConfig, RenderConfig, HlxBackendKind) {
+    if config.is_null() {
+        (
+            EngineConfig::default(),
+            RenderConfig::default(),
+            HlxBackendKind::HLX_BACKEND_RUST_INCREMENTAL,
+        )
+    } else {
+        // SAFETY: `config` was checked non-null; caller provides a valid `HlxEngineConfig`.
+        let c = unsafe { &*config };
+        let backend_kind = match c.backend_kind {
+            HlxBackendKind::HLX_BACKEND_RUST_INCREMENTAL => BackendKind::RustIncremental,
+            HlxBackendKind::HLX_BACKEND_CHECKPOINTED_TEX => {
+                BackendKind::CheckpointedTex(TexWorkerConfig::default())
+            }
+            HlxBackendKind::HLX_BACKEND_WASM_TEX => BackendKind::RustIncremental,
+        };
+        let eng = EngineConfig {
+            backend_kind,
+            pdf_version: c.pdf_version.into(),
+            compaction_policy: CompactionPolicy {
+                max_revisions: c.max_revisions,
+                max_dead_byte_ratio: c.max_dead_byte_ratio,
+            },
+            dirty_rect_padding_pt: c.dirty_rect_padding_pt,
+            doc_seed: c.has_doc_seed.then_some(c.doc_seed),
+            enable_background_worker: false,
+            ..EngineConfig::default()
+        };
+        let ren = RenderConfig {
+            tile_size_px: c.render_tile_size_px,
+            cache_budget_bytes: c.render_cache_budget_bytes,
+            ..RenderConfig::default()
+        };
+        (eng, ren, c.backend_kind)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_wasmtex_engine(
+    eng_cfg: EngineConfig,
+    render_cfg: RenderConfig,
+    tex_dir: Option<String>,
+    url: Option<String>,
+    cache_dir: Option<String>,
+    has_date: bool,
+    date: u64,
+    use_module_cache: bool,
+) -> Result<HlxEngine, (HlxStatus, String)> {
+    let mut wasmtex_cfg = match tex_dir {
+        Some(dir) => {
+            if dir.is_empty() {
+                return Err((
+                    HlxStatus::HLX_ERR_INVALID_ARG,
+                    "tex_dir must not be empty".to_owned(),
+                ));
+            }
+            let path = Path::new(&dir);
+            if !path.exists() {
+                return Err((
+                    HlxStatus::HLX_ERR_VFS,
+                    format!("TeX bundle directory does not exist: {dir}"),
+                ));
+            }
+            if !path.is_dir() {
+                return Err((
+                    HlxStatus::HLX_ERR_INVALID_ARG,
+                    format!("tex_dir is not a directory: {dir}"),
+                ));
+            }
+            WasmTexConfig::new(dir)
+        }
+        None => {
+            if url.as_deref() == Some("") {
+                return Err((
+                    HlxStatus::HLX_ERR_INVALID_ARG,
+                    "url must not be empty".to_owned(),
+                ));
+            }
+            if cache_dir.as_deref() == Some("") {
+                return Err((
+                    HlxStatus::HLX_ERR_INVALID_ARG,
+                    "cache_dir must not be empty".to_owned(),
+                ));
+            }
+            let files = TexFiles::from_options(url.as_deref(), cache_dir.as_deref().map(Path::new))
+                .map_err(|msg| (HlxStatus::HLX_ERR_INVALID_ARG, msg))?;
+            WasmTexConfig::with_bundle(Arc::new(files))
+        }
+    };
+    wasmtex_cfg.date = if has_date { date } else { ENGINE_DATE };
+    wasmtex_cfg.module_cache = if use_module_cache {
+        ModuleCache::User
+    } else {
+        ModuleCache::Off
+    };
+
+    let backend = WasmTexBackend::new(wasmtex_cfg)
+        .map_err(|err| (HlxStatus::HLX_ERR_COMPILE, err.to_string()))?;
+    let engine =
+        HotLatexEngine::with_backend(eng_cfg, Box::new(backend)).map_err(map_engine_error)?;
+    let renderer = IncrementalPdfRenderer::new(render_cfg).map_err(map_render_error)?;
+    Ok(HlxEngine {
+        engine,
+        renderer,
+        renderer_needs_full_reload: false,
+        pending_render_dirty: Vec::new(),
+        has_document: false,
+    })
+}
+
 /// Creates a new `HlxEngine` instance and stores its owning handle in `*out_engine`.
 ///
-/// If `config` is `NULL`, default engine and renderer settings are used. On success, the caller
-/// owns `*out_engine` and must release it with [`hlx_engine_free`].
+/// If `config` is `NULL`, default engine and renderer settings are used. When
+/// `config->backend_kind` is `HLX_BACKEND_WASM_TEX`, creates a full LaTeX engine using
+/// on-demand downloads with default settings (see [`hlx_engine_new_wasmtex`] for explicit
+/// folder, URL, cache, date, or module-cache configuration).
+///
+/// On success, the caller owns `*out_engine` and must release it with [`hlx_engine_free`].
 ///
 /// # Safety
 /// All non-null pointer arguments must be valid, properly aligned, and satisfy the
@@ -216,41 +342,85 @@ pub unsafe extern "C" fn hlx_engine_new(
         }
         // SAFETY: `require_mut` checks for null before dereferencing.
         let out = unsafe { require_mut(out_engine, "out_engine")? };
+        // SAFETY: `convert_engine_config` handles null and caller guarantees valid non-null config.
+        let (eng_cfg, render_cfg, kind) = unsafe { convert_engine_config(config) };
 
-        let (eng_cfg, render_cfg) = if config.is_null() {
-            (EngineConfig::default(), RenderConfig::default())
+        let handle = if kind == HlxBackendKind::HLX_BACKEND_WASM_TEX {
+            create_wasmtex_engine(eng_cfg, render_cfg, None, None, None, false, 0, true)?
         } else {
-            // SAFETY: `config` was checked non-null; caller provides a valid `HlxEngineConfig`.
-            let c = unsafe { &*config };
-            let eng = EngineConfig {
-                backend_kind: c.backend_kind.into(),
-                pdf_version: c.pdf_version.into(),
-                compaction_policy: CompactionPolicy {
-                    max_revisions: c.max_revisions,
-                    max_dead_byte_ratio: c.max_dead_byte_ratio,
-                },
-                dirty_rect_padding_pt: c.dirty_rect_padding_pt,
-                doc_seed: c.has_doc_seed.then_some(c.doc_seed),
-                enable_background_worker: false,
-                ..EngineConfig::default()
-            };
-            let ren = RenderConfig {
-                tile_size_px: c.render_tile_size_px,
-                cache_budget_bytes: c.render_cache_budget_bytes,
-                ..RenderConfig::default()
-            };
-            (eng, ren)
+            let engine = HotLatexEngine::new(eng_cfg).map_err(map_engine_error)?;
+            let renderer = IncrementalPdfRenderer::new(render_cfg).map_err(map_render_error)?;
+            HlxEngine {
+                engine,
+                renderer,
+                renderer_needs_full_reload: false,
+                pending_render_dirty: Vec::new(),
+                has_document: false,
+            }
+        };
+        *out = Box::into_raw(Box::new(handle));
+        Ok(())
+    })
+}
+
+/// Creates a new `HlxEngine` backed by full LaTeX in WebAssembly (pdfTeX, XeTeX, and LuaHBTeX
+/// run via Wasmtime) and stores its owning handle in `*out_engine`.
+///
+/// If `engine_config` is `NULL`, default engine and renderer settings are used.
+/// If `wasmtex_config` is `NULL`, files are downloaded on demand using `HLX_TEX_URL` (or the
+/// built-in default URL) and cached in `HLX_TEX_CACHE` (or the user cache directory), with
+/// module caching enabled and the deterministic default `ENGINE_DATE`.
+///
+/// Returns `HLX_ERR_VFS` if `tex_dir` does not exist, `HLX_ERR_INVALID_ARG` if `tex_dir` is
+/// empty or not a directory (or `url`/`cache_dir` is empty), and `HLX_ERR_COMPILE` if the TeX
+/// bundle files are missing, corrupt, or rejected by Wasmtime.
+///
+/// On success, the caller owns `*out_engine` and must release it with [`hlx_engine_free`].
+///
+/// # Safety
+/// All non-null pointer arguments must be valid, properly aligned, and satisfy the
+/// ownership and lifetime requirements described above (mut pointers must be exclusive).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hlx_engine_new_wasmtex(
+    engine_config: *const HlxEngineConfig,
+    wasmtex_config: *const HlxWasmTexConfig,
+    out_engine: *mut *mut HlxEngine,
+) -> HlxStatus {
+    ffi_guard(|| {
+        if !out_engine.is_null() {
+            // SAFETY: Checked non-null; caller provides writable storage for the output handle.
+            unsafe { *out_engine = ptr::null_mut() };
+        }
+        // SAFETY: `require_mut` checks for null before dereferencing.
+        let out = unsafe { require_mut(out_engine, "out_engine")? };
+        // SAFETY: `convert_engine_config` handles null and caller guarantees valid non-null config.
+        let (eng_cfg, render_cfg, _) = unsafe { convert_engine_config(engine_config) };
+
+        let wt = if wasmtex_config.is_null() {
+            HlxWasmTexConfig::default()
+        } else {
+            // SAFETY: Checked non-null; caller provides a valid `HlxWasmTexConfig`.
+            unsafe { *wasmtex_config }
         };
 
-        let engine = HotLatexEngine::new(eng_cfg).map_err(map_engine_error)?;
-        let renderer = IncrementalPdfRenderer::new(render_cfg).map_err(map_render_error)?;
-        *out = Box::into_raw(Box::new(HlxEngine {
-            engine,
-            renderer,
-            renderer_needs_full_reload: false,
-            pending_render_dirty: Vec::new(),
-            has_document: false,
-        }));
+        // SAFETY: `optional_cstr` checks null and validates UTF-8.
+        let tex_dir = unsafe { optional_cstr(wt.tex_dir, "wasmtex_config.tex_dir")? };
+        // SAFETY: `optional_cstr` checks null and validates UTF-8.
+        let url = unsafe { optional_cstr(wt.url, "wasmtex_config.url")? };
+        // SAFETY: `optional_cstr` checks null and validates UTF-8.
+        let cache_dir = unsafe { optional_cstr(wt.cache_dir, "wasmtex_config.cache_dir")? };
+
+        let handle = create_wasmtex_engine(
+            eng_cfg,
+            render_cfg,
+            tex_dir,
+            url,
+            cache_dir,
+            wt.has_date,
+            wt.date,
+            wt.use_module_cache,
+        )?;
+        *out = Box::into_raw(Box::new(handle));
         Ok(())
     })
 }

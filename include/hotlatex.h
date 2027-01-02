@@ -23,6 +23,15 @@ typedef enum HlxBackendKind {
      Checkpointed XeTeX/Tectonic worker backend (Unix only).
      */
     HLX_BACKEND_CHECKPOINTED_TEX = 1,
+    /*
+     Full LaTeX in WebAssembly (pdfTeX, XeTeX, and LuaHBTeX) run via Wasmtime.
+
+     When passed to `hlx_engine_new`, downloads bundle files on demand using `HLX_TEX_URL`
+     (or the default URL) and caches them in `HLX_TEX_CACHE` (or the user cache directory).
+     For explicit folder, URL, cache, date, or module-cache settings, use
+     `hlx_engine_new_wasmtex`.
+     */
+    HLX_BACKEND_WASM_TEX = 2,
 } HlxBackendKind;
 
 /*
@@ -218,6 +227,45 @@ typedef struct HlxEngineConfig {
      */
     uint8_t doc_seed[16];
 } HlxEngineConfig;
+
+/*
+ Configuration passed to `hlx_engine_new_wasmtex` for full LaTeX in WebAssembly
+ (pdfTeX, XeTeX, and LuaHBTeX run via Wasmtime).
+ */
+typedef struct HlxWasmTexConfig {
+    /*
+     Optional null-terminated UTF-8 path to a local folder containing the TeX engines,
+     formats, and packages. When `NULL`, files are downloaded on demand using `url`
+     (or `HLX_TEX_URL` / the built-in default URL) and cached in `cache_dir` (or
+     `HLX_TEX_CACHE` / the user cache directory).
+     */
+    const char *tex_dir;
+    /*
+     Optional null-terminated UTF-8 base URL for downloading TeX bundle files when
+     `tex_dir` is `NULL`.
+     */
+    const char *url;
+    /*
+     Optional null-terminated UTF-8 directory for caching downloaded TeX bundle files
+     when `tex_dir` is `NULL`.
+     */
+    const char *cache_dir;
+    /*
+     When `true`, `date` is passed to TeX as seconds since 1970-01-01T00:00:00Z.
+     When `false`, the deterministic default `ENGINE_DATE` (2024-01-01 12:00:00 UTC)
+     is used.
+     */
+    bool has_date;
+    /*
+     TeX clock override in seconds since 1970-01-01T00:00:00Z (ignored when `has_date`
+     is `false`).
+     */
+    uint64_t date;
+    /*
+     When `true`, caches compiled Wasmtime engine modules in the user cache directory.
+     */
+    bool use_module_cache;
+} HlxWasmTexConfig;
 
 /*
  Deterministic, timezone-aware timestamp for XMP and PDF metadata.
@@ -455,6 +503,11 @@ const char *hlx_last_error_message(void);
 struct HlxEngineConfig hlx_engine_config_default(void);
 
 /*
+ Returns default values for [`HlxWasmTexConfig`].
+ */
+struct HlxWasmTexConfig hlx_wasmtex_config_default(void);
+
+/*
  Returns default values for [`HlxExportConfig`].
  */
 struct HlxExportConfig hlx_export_config_default(void);
@@ -462,14 +515,41 @@ struct HlxExportConfig hlx_export_config_default(void);
 /*
  Creates a new `HlxEngine` instance and stores its owning handle in `*out_engine`.
 
- If `config` is `NULL`, default engine and renderer settings are used. On success, the caller
- owns `*out_engine` and must release it with [`hlx_engine_free`].
+ If `config` is `NULL`, default engine and renderer settings are used. When
+ `config->backend_kind` is `HLX_BACKEND_WASM_TEX`, creates a full LaTeX engine using
+ on-demand downloads with default settings (see [`hlx_engine_new_wasmtex`] for explicit
+ folder, URL, cache, date, or module-cache configuration).
+
+ On success, the caller owns `*out_engine` and must release it with [`hlx_engine_free`].
 
  # Safety
  All non-null pointer arguments must be valid, properly aligned, and satisfy the
  ownership and lifetime requirements described above (mut pointers must be exclusive).
  */
 enum HlxStatus hlx_engine_new(const struct HlxEngineConfig *config, struct HlxEngine **out_engine);
+
+/*
+ Creates a new `HlxEngine` backed by full LaTeX in WebAssembly (pdfTeX, XeTeX, and LuaHBTeX
+ run via Wasmtime) and stores its owning handle in `*out_engine`.
+
+ If `engine_config` is `NULL`, default engine and renderer settings are used.
+ If `wasmtex_config` is `NULL`, files are downloaded on demand using `HLX_TEX_URL` (or the
+ built-in default URL) and cached in `HLX_TEX_CACHE` (or the user cache directory), with
+ module caching enabled and the deterministic default `ENGINE_DATE`.
+
+ Returns `HLX_ERR_VFS` if `tex_dir` does not exist, `HLX_ERR_INVALID_ARG` if `tex_dir` is
+ empty or not a directory (or `url`/`cache_dir` is empty), and `HLX_ERR_COMPILE` if the TeX
+ bundle files are missing, corrupt, or rejected by Wasmtime.
+
+ On success, the caller owns `*out_engine` and must release it with [`hlx_engine_free`].
+
+ # Safety
+ All non-null pointer arguments must be valid, properly aligned, and satisfy the
+ ownership and lifetime requirements described above (mut pointers must be exclusive).
+ */
+enum HlxStatus hlx_engine_new_wasmtex(const struct HlxEngineConfig *engine_config,
+                                      const struct HlxWasmTexConfig *wasmtex_config,
+                                      struct HlxEngine **out_engine);
 
 /*
  Frees an `HlxEngine` handle created by [`hlx_engine_new`].

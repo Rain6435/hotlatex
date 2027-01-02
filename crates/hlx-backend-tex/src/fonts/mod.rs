@@ -9,6 +9,7 @@ mod map;
 mod opentype;
 mod pk;
 mod tfm;
+mod variation;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -24,6 +25,7 @@ pub(crate) use self::map::MapEntry;
 use self::opentype::ConvertedFont;
 pub(crate) use self::tfm::VfCommand;
 use self::tfm::{Tfm, VirtualFont};
+use self::variation::{FontTransform, VariationInstance, resolve_named_instance, split_face_index};
 
 /// Font map that `xdvipdfmx` and pdfTeX read.
 const FONT_MAP: &str = "pdftex.map";
@@ -50,30 +52,60 @@ pub(crate) struct OutlineFont {
     units_per_em: f32,
     /// See [`ConvertedFont::first_glyph`].
     first_glyph: u16,
+    /// Selected variable font instance coordinates, if a non-default `fvar` instance was asked for.
+    #[allow(dead_code)]
+    variation: Option<VariationInstance>,
+    /// Synthetic slant, stretch, and bold factors requested by `fontspec` / XDV flags.
+    #[allow(dead_code)]
+    transform: FontTransform,
     /// Lowest and highest point per glyph in em, computed on first use.
     extents: Mutex<HashMap<u32, Option<(f32, f32)>>>,
 }
 
 impl OutlineFont {
     fn new(bytes: Arc<[u8]>, name: &str) -> Result<Self, String> {
+        Self::new_with_options(bytes, name, None, FontTransform::IDENTITY)
+    }
+
+    fn new_with_options(
+        bytes: Arc<[u8]>,
+        name: &str,
+        variation: Option<VariationInstance>,
+        transform: FontTransform,
+    ) -> Result<Self, String> {
         let face = Face::parse(&bytes, 0).map_err(|err| err.to_string())?;
         let tables = face.tables();
         if tables.glyf.is_none() && tables.cff.is_none() {
             return Err("it has no TrueType or CFF outlines".to_owned());
         }
-        let style = if face.is_italic() {
+        let mut style = if face.is_italic() {
             FontStyle::Italic
         } else if face.is_oblique() {
             FontStyle::Oblique
         } else {
             FontStyle::Normal
         };
+        let mut weight = face.weight().to_number().clamp(1, 1000);
+        if let Some(instance) = &variation {
+            if let Some(var_weight) = instance.weight() {
+                weight = var_weight;
+            }
+            if instance.is_italic() {
+                style = FontStyle::Italic;
+            } else if instance.is_oblique() && style == FontStyle::Normal {
+                style = FontStyle::Oblique;
+            }
+        }
+        if transform.slant != 0.0 && style == FontStyle::Normal {
+            style = FontStyle::Oblique;
+        }
+        weight = transform.effective_weight(weight);
         let units_per_em = face.units_per_em().max(1);
         let descriptor = FontDescriptor {
             family_name: name.to_owned(),
             postscript_name: name.to_owned(),
             style,
-            weight: face.weight().to_number().clamp(1, 1000),
+            weight,
             content_hash: ContentHash::hash_bytes(&bytes),
             units_per_em,
         };
@@ -81,6 +113,8 @@ impl OutlineFont {
             descriptor,
             units_per_em: f32::from(units_per_em),
             first_glyph: 0,
+            variation,
+            transform,
             bytes,
             extents: Mutex::new(HashMap::new()),
         })
@@ -193,10 +227,12 @@ impl<T> Clone for Loaded<T> {
     }
 }
 
+type NativeKey = (String, u32, (u32, u32, u32));
+
 /// Loads each font once and keeps the bytes that a PDF has to embed.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct FontLoader {
-    native: BTreeMap<(String, u32), Loaded<OutlineFont>>,
+    native: BTreeMap<NativeKey, Loaded<OutlineFont>>,
     tex: BTreeMap<String, Option<Loaded<TexFont>>>,
     /// Outlines shared by TeX fonts that only differ in their encoding.
     outlines: BTreeMap<(String, u32, u32), Option<SharedOutline>>,
@@ -214,15 +250,29 @@ impl FontLoader {
     }
 
     /// Loads face `index` of the OpenType file at `path`.
+    ///
+    /// The upper 16 bits of `index` select a 1-based named instance of a variable font (`fvar`),
+    /// matching FreeType and XeTeX's XDV `define_native_font` encoding.
     pub(crate) fn load_native(
         &mut self,
         path: &str,
         index: u32,
         files: &mut dyn FontFiles,
     ) -> Loaded<OutlineFont> {
-        // The upper half selects a named instance of a variable font.
-        let index = index & 0xFFFF;
-        let key = (path.to_owned(), index);
+        self.load_native_with_transform(path, index, FontTransform::IDENTITY, files)
+    }
+
+    /// Loads face `index` of the OpenType file at `path` with optional artificial slant, stretch,
+    /// and emboldening factors.
+    pub(crate) fn load_native_with_transform(
+        &mut self,
+        path: &str,
+        index: u32,
+        transform: FontTransform,
+        files: &mut dyn FontFiles,
+    ) -> Loaded<OutlineFont> {
+        let (collection_index, instance_index) = split_face_index(index);
+        let key = (path.to_owned(), index, transform.cache_key());
         if let Some(found) = self.native.get(&key) {
             return found.clone();
         }
@@ -232,18 +282,20 @@ impl FontLoader {
             .and_then(|bytes| {
                 let mut first_glyph = 0;
                 let bytes = if bytes.starts_with(b"ttcf") {
-                    opentype::from_collection(&bytes, index)
+                    opentype::from_collection(&bytes, collection_index)
                         .ok_or("the font collection is damaged")?
                         .into()
                 } else if bytes.starts_with(b"%!") || bytes.starts_with(&[0x80, 1]) {
-                    let converted = opentype::from_type1(&bytes, 0.0, 1.0)
+                    let converted = opentype::from_type1(&bytes, transform.slant, transform.extend)
                         .ok_or("the Type 1 font is damaged")?;
                     first_glyph = converted.first_glyph;
                     converted.bytes.into()
                 } else {
                     bytes
                 };
-                let font = OutlineFont::new(bytes, path)?;
+                let variation =
+                    instance_index.and_then(|instance| resolve_named_instance(&bytes, instance));
+                let font = OutlineFont::new_with_options(bytes, path, variation, transform)?;
                 Ok(OutlineFont {
                     first_glyph,
                     ..font
@@ -475,6 +527,8 @@ impl FontLoader {
             },
             units_per_em: f32::from(units_per_em),
             first_glyph: 0,
+            variation: None,
+            transform: FontTransform::IDENTITY,
             bytes,
             extents: Mutex::new(HashMap::new()),
         })

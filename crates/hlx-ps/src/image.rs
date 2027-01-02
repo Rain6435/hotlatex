@@ -289,6 +289,33 @@ impl Interpreter<'_> {
         }
     }
 
+    /// Reads from a procedure source for a filter, stopping as soon as the procedure returns
+    /// an empty string or the filter's end-of-data marker is observed.
+    pub(crate) fn read_procedure_for_filter(
+        &mut self,
+        source: &Object,
+        filter: &crate::stream::Filter,
+    ) -> Res<(File, bool)> {
+        const MAX_BYTES: usize = 64 << 20;
+        let mut bytes = Vec::new();
+        let mut saw_eod = false;
+        while bytes.len() < MAX_BYTES {
+            self.call(source)?;
+            let more = self.pop_bytes()?;
+            self.reserve(more.len())?;
+            if more.is_empty() {
+                break;
+            }
+            bytes.extend(more);
+            if crate::stream::has_eod(filter, &bytes) {
+                saw_eod = true;
+                break;
+            }
+        }
+        bytes.truncate(MAX_BYTES);
+        Ok((File::new(bytes), saw_eod))
+    }
+
     // ----- Drawing --------------------------------------------------------------------------
 
     /// Maps the unit square of a PDF image to the page.

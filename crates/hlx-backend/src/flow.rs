@@ -9,18 +9,21 @@ use std::sync::Arc;
 use hlx_span::{ByteRange, SpanId};
 use hlx_vfs::VfsRead;
 
-use crate::diagnostics::{Diagnostic, DiagnosticCode, Severity};
+use crate::diagnostics::{Diagnostic, DiagnosticCode, Severity, is_known_command};
 use crate::eval::{
     BibEntryBlock, DocBlock, EvalCacheValue, EvalCtx, FloatPlacement, HashedParagraph, InlineAtom,
     LabelDef, TABLE_ENVIRONMENTS, TableDim, TextStyle, environment_len, extract_plain_text,
     offset_in, parse_table_dim, strip_environment_with_opt, table_content,
 };
-use crate::macros::{ArgReader, EnvDef, MathSource, parse_definition, read_arguments, substitute};
+use crate::macros::{
+    ArgReader, Definition, EnvDef, MathSource, parse_definition, read_arguments, substitute,
+};
 use crate::parser::{ExtractedBlock, ParsedFile, RawBlock, RawBlockKind};
 use crate::parser_pure::PureSyntaxTree;
 use crate::text::{
     EnumLabel, is_harmless_preamble_command, number_to_math, split_items, split_options,
-    strip_braces, undrawable_environment, unit_to_math,
+    strip_braces, undrawable_environment, unit_to_math, unsupported_counter_command,
+    unsupported_layout_setting,
 };
 
 /// Maximum nesting of environments evaluated as blocks.
@@ -134,6 +137,46 @@ impl<V: VfsRead> EvalCtx<'_, V> {
             DiagnosticCode::Unsupported,
             format!("this form of `\\{command}` is not supported; the definition is ignored"),
         );
+    }
+
+    pub(crate) fn apply_definition(
+        &mut self,
+        parsed: &ParsedFile,
+        block: &RawBlock,
+        offset: usize,
+        definition: Definition,
+    ) {
+        if let Definition::Macro {
+            def,
+            only_if_missing,
+        } = &definition
+        {
+            if *only_if_missing && is_known_command(&def.name) {
+                self.warn(
+                    parsed,
+                    block,
+                    offset,
+                    DiagnosticCode::Unsupported,
+                    format!(
+                        "`\\providecommand{{\\{}}}` overrides the built-in command in the built-in backend",
+                        def.name
+                    ),
+                );
+            }
+            if unsupported_counter_command(&def.name) {
+                self.warn(
+                    parsed,
+                    block,
+                    offset,
+                    DiagnosticCode::Unsupported,
+                    format!(
+                        "redefining `\\{}` is ignored; the built-in backend uses its own numbering",
+                        def.name
+                    ),
+                );
+            }
+        }
+        self.macros.define(definition);
     }
 
     pub(crate) fn report_runaway_macro(
@@ -287,7 +330,7 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                 continue;
             }
             if let Some((definition, len)) = parse_definition(rest, &self.macros) {
-                self.macros.define(definition);
+                self.apply_definition(parsed, block, block.range.start + pos, definition);
                 pos += len;
                 continue;
             }
@@ -330,7 +373,15 @@ impl<V: VfsRead> EvalCtx<'_, V> {
                 pos += end.max(after_name);
                 continue;
             }
-            if !is_harmless_preamble_command(command) {
+            if let Some(reason) = unsupported_layout_setting(command) {
+                self.warn(
+                    parsed,
+                    block,
+                    block.range.start + pos,
+                    DiagnosticCode::Unsupported,
+                    format!("`\\{command}`: {reason}"),
+                );
+            } else if !is_harmless_preamble_command(command) {
                 self.warn_ignored_preamble(parsed, block, block.range.start + pos, command);
             }
             pos += args.pos;
@@ -807,7 +858,14 @@ impl<V: VfsRead> EvalCtx<'_, V> {
             _ => {
                 let mut args = ArgReader::new(plain_body);
                 match name {
-                    "subequations" | "small" | "footnotesize" | "singlespace" | "doublespace"
+                    "subequations" => self.warn(
+                        parsed,
+                        block,
+                        start,
+                        DiagnosticCode::Unsupported,
+                        "environment `subequations` is not supported; equations are numbered sequentially".to_owned(),
+                    ),
+                    "small" | "footnotesize" | "singlespace" | "doublespace"
                     | "onehalfspace" | "sloppypar" | "titlepage" | "landscape" | "appendices" => {}
                     "spacing" => {
                         let _ = args.group();

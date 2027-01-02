@@ -401,12 +401,24 @@ impl Interpreter<'_> {
     /// cannot be shown.
     pub(crate) fn write_shading(&mut self, shading: &Dict) -> Res<Option<usize>> {
         let kind = self.number_entry(shading, "ShadingType").ok_or(UNDEFINED)?;
-        let space = self.entry(shading, "ColorSpace").ok_or(UNDEFINED)?;
-        let Some(space) = self.write_space(&space, 0)? else {
+        let space_object = self.entry(shading, "ColorSpace").ok_or(UNDEFINED)?;
+        let Some(space) = self.write_space(&space_object, 0)? else {
             return Ok(None);
         };
+        let has_function = self.entry(shading, "Function").is_some();
+        let data_source = if kind >= 4.0 {
+            self.entry(shading, "DataSource")
+        } else {
+            None
+        };
+        let is_array_source = data_source
+            .as_ref()
+            .is_some_and(|data| matches!(data.value, Value::Array(_)));
         let mut dictionary = format!("/ShadingType {kind}/ColorSpace {space}");
         for name in ["Background", "BBox", "Domain", "Matrix", "Coords", "Decode"] {
+            if is_array_source && name == "Decode" {
+                continue;
+            }
             if let Some(numbers) = self
                 .entry(shading, name)
                 .and_then(|value| value.as_numbers())
@@ -424,6 +436,14 @@ impl Interpreter<'_> {
             "BitsPerFlag",
             "VerticesPerRow",
         ] {
+            if is_array_source
+                && matches!(
+                    name,
+                    "BitsPerCoordinate" | "BitsPerComponent" | "BitsPerFlag"
+                )
+            {
+                continue;
+            }
             if let Some(value) = self.number_entry(shading, name) {
                 let _ = write!(dictionary, "/{name} {value}");
             }
@@ -444,9 +464,37 @@ impl Interpreter<'_> {
             let shading = format!("<<{dictionary}>>").into_bytes();
             return self.output.add_object(shading).map(Some);
         }
-        let data = match self.entry(shading, "DataSource").map(|data| data.value) {
+        let data = match data_source.map(|data| data.value) {
             Some(Value::Str(text)) => text.bytes(),
             Some(Value::File(file)) => file.read(usize::MAX)?,
+            Some(Value::Array(array)) => {
+                let Some(numbers) = Object::new(Value::Array(array)).as_numbers() else {
+                    self.warn("a shading with its points in an array is missing".to_owned());
+                    return Ok(None);
+                };
+                let parsed_space = self.read_space(&space_object, 0)?;
+                let components = if has_function {
+                    1
+                } else {
+                    space_components(&parsed_space)
+                };
+                let Some((encoded, decode, has_flag)) =
+                    encode_shading_array(kind, components, &numbers)
+                else {
+                    self.warn("a shading with its points in an array is missing".to_owned());
+                    return Ok(None);
+                };
+                dictionary.push_str("/BitsPerCoordinate 32/BitsPerComponent 16");
+                if has_flag {
+                    dictionary.push_str("/BitsPerFlag 8");
+                }
+                dictionary.push_str("/Decode[");
+                decode
+                    .iter()
+                    .for_each(|value| write_number_precise(&mut dictionary, *value));
+                dictionary.push(']');
+                encoded
+            }
             _ => {
                 self.warn("a shading with its points in an array is missing".to_owned());
                 return Ok(None);
@@ -552,6 +600,192 @@ impl Interpreter<'_> {
 
 fn write_number_precise(content: &mut String, value: f64) {
     let _ = write!(content, "{} ", (value * 1e6).round() / 1e6);
+}
+
+fn space_components(space: &Space) -> usize {
+    match space {
+        Space::Gray => 1,
+        Space::Rgb | Space::Lab { .. } => 3,
+        Space::Cmyk => 4,
+        Space::Tint { count, .. } => *count,
+        Space::Indexed { .. } | Space::Pattern(_) => 1,
+    }
+}
+
+/// Encodes a PostScript shading `DataSource` array for types 4, 5, 6, and 7 into a
+/// byte-aligned PDF shading stream (`BitsPerFlag 8`, `BitsPerCoordinate 32`,
+/// `BitsPerComponent 16`) and returns `(stream_bytes, decode_array, has_flag)`.
+fn encode_shading_array(
+    kind: f64,
+    components: usize,
+    numbers: &[f64],
+) -> Option<(Vec<u8>, Vec<f64>, bool)> {
+    let kind_int = kind as i64;
+    if (kind - kind_int as f64).abs() > 1e-6 || components == 0 {
+        return None;
+    }
+    let has_flag = matches!(kind_int, 4 | 6 | 7);
+    if !matches!(kind_int, 4..=7) {
+        return None;
+    }
+    if numbers.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+
+    enum Record {
+        Vertex {
+            flag: Option<u8>,
+            x: f64,
+            y: f64,
+            colors: Vec<f64>,
+        },
+        Patch {
+            flag: u8,
+            coords: Vec<(f64, f64)>,
+            colors: Vec<f64>,
+        },
+    }
+
+    let mut records = Vec::new();
+    let mut at = 0usize;
+    while at < numbers.len() {
+        match kind_int {
+            4 | 5 => {
+                let flag = if kind_int == 4 {
+                    let f = *numbers.get(at)?;
+                    at += 1;
+                    Some(f.round().clamp(0.0, 2.0) as u8)
+                } else {
+                    None
+                };
+                let x = *numbers.get(at)?;
+                let y = *numbers.get(at + 1)?;
+                let colors = numbers.get(at + 2..at + 2 + components)?.to_vec();
+                at += 2 + components;
+                records.push(Record::Vertex { flag, x, y, colors });
+            }
+            6 | 7 => {
+                let flag = numbers.get(at)?.round().clamp(0.0, 3.0) as u8;
+                at += 1;
+                let (num_points, num_color_sets) = match (kind_int, flag) {
+                    (6, 0) => (12, 4),
+                    (6, _) => (8, 2),
+                    (7, 0) => (16, 4),
+                    (7, _) => (12, 2),
+                    _ => return None,
+                };
+                let mut coords = Vec::with_capacity(num_points);
+                for _ in 0..num_points {
+                    let x = *numbers.get(at)?;
+                    let y = *numbers.get(at + 1)?;
+                    at += 2;
+                    coords.push((x, y));
+                }
+                let color_len = num_color_sets * components;
+                let colors = numbers.get(at..at + color_len)?.to_vec();
+                at += color_len;
+                records.push(Record::Patch {
+                    flag,
+                    coords,
+                    colors,
+                });
+            }
+            _ => return None,
+        }
+    }
+    if records.is_empty() {
+        return None;
+    }
+
+    let mut x_min = f64::INFINITY;
+    let mut x_max = f64::NEG_INFINITY;
+    let mut y_min = f64::INFINITY;
+    let mut y_max = f64::NEG_INFINITY;
+    let mut c_min = vec![f64::INFINITY; components];
+    let mut c_max = vec![f64::NEG_INFINITY; components];
+    let mut update_coord = |x: f64, y: f64| {
+        x_min = x_min.min(x);
+        x_max = x_max.max(x);
+        y_min = y_min.min(y);
+        y_max = y_max.max(y);
+    };
+    let mut update_colors = |colors: &[f64]| {
+        for (i, &c) in colors.iter().enumerate() {
+            let slot = i % components;
+            c_min[slot] = c_min[slot].min(c);
+            c_max[slot] = c_max[slot].max(c);
+        }
+    };
+    for rec in &records {
+        match rec {
+            Record::Vertex { x, y, colors, .. } => {
+                update_coord(*x, *y);
+                update_colors(colors);
+            }
+            Record::Patch { coords, colors, .. } => {
+                for &(x, y) in coords {
+                    update_coord(x, y);
+                }
+                update_colors(colors);
+            }
+        }
+    }
+
+    let fix_range = |lo: f64, hi: f64| {
+        let lo = if lo == 0.0 { 0.0 } else { lo };
+        let hi = if hi == 0.0 { 0.0 } else { hi };
+        if hi <= lo { (lo, lo + 1.0) } else { (lo, hi) }
+    };
+    let (x_min, x_max) = fix_range(x_min, x_max);
+    let (y_min, y_max) = fix_range(y_min, y_max);
+    let mut decode = Vec::with_capacity(4 + 2 * components);
+    decode.extend_from_slice(&[x_min, x_max, y_min, y_max]);
+    let mut c_ranges = Vec::with_capacity(components);
+    for i in 0..components {
+        let (lo, hi) = fix_range(c_min[i], c_max[i]);
+        c_ranges.push((lo, hi));
+        decode.extend_from_slice(&[lo, hi]);
+    }
+
+    let quant_u32 = |v: f64, lo: f64, hi: f64| -> u32 {
+        (((v - lo) / (hi - lo)).clamp(0.0, 1.0) * f64::from(u32::MAX)).round() as u32
+    };
+    let quant_u16 = |v: f64, lo: f64, hi: f64| -> u16 {
+        (((v - lo) / (hi - lo)).clamp(0.0, 1.0) * f64::from(u16::MAX)).round() as u16
+    };
+
+    let mut out = Vec::new();
+    for rec in records {
+        match rec {
+            Record::Vertex { flag, x, y, colors } => {
+                if let Some(flag) = flag {
+                    out.push(flag);
+                }
+                out.extend_from_slice(&quant_u32(x, x_min, x_max).to_be_bytes());
+                out.extend_from_slice(&quant_u32(y, y_min, y_max).to_be_bytes());
+                for (i, c) in colors.into_iter().enumerate() {
+                    let (lo, hi) = c_ranges[i % components];
+                    out.extend_from_slice(&quant_u16(c, lo, hi).to_be_bytes());
+                }
+            }
+            Record::Patch {
+                flag,
+                coords,
+                colors,
+            } => {
+                out.push(flag);
+                for (x, y) in coords {
+                    out.extend_from_slice(&quant_u32(x, x_min, x_max).to_be_bytes());
+                    out.extend_from_slice(&quant_u32(y, y_min, y_max).to_be_bytes());
+                }
+                for (i, c) in colors.into_iter().enumerate() {
+                    let (lo, hi) = c_ranges[i % components];
+                    out.extend_from_slice(&quant_u16(c, lo, hi).to_be_bytes());
+                }
+            }
+        }
+    }
+    Some((out, decode, has_flag))
 }
 
 fn lab_to_rgb([l, a, b]: [f64; 3]) -> [f64; 3] {
